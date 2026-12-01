@@ -539,6 +539,7 @@ HDR 色调映射，把高动态范围压回 8 位显示区间，保留高光与�
 | 参数 | 说明 | 范围 | 默认 |
 |---|---|---|---|
 | `ksize` | 核边长 | 1 – 63 | 5 |
+| `normalize` | 是否归一化（除以核面积）。关闭即纯求和，亮部容易溢出，一般只用于求局部积分 | — | true |
 
 ---
 
@@ -718,13 +719,14 @@ LSD 线段检测器，亚像素精度输出线段端点，比 Hough 更少误检
 
 | 项 | 值 |
 |---|---|
-| OpenCV API | `cv::distanceTransform(bin, dst, cv::DIST_L2, 5)` |
+| OpenCV API | `cv::distanceTransform(bin, dst, cv::DIST_L2\|DIST_L1\|DIST_C, 5)` |
 | 输出 | 单通道 8U（可归一化显示） |
-| 耗时 | 60 ms |
+| 耗时 | 30–72 ms |
 
-| 参数 | 说明 | 默认 |
-|---|---|---|
-| `normalize` | 是否把距离归一化到 0–255 显示 | true |
+| 参数 | 说明 | 取值 | 默认 |
+|---|---|---|---|
+| `normalize` | 是否把距离归一化到 0–255 显示 | — | true |
+| `type` | 距离度量：`l2` 欧氏 / `l1` 曼哈顿 / `c` 棋盘 | — | `l2` |
 
 > 内部先用 Otsu 二值化，所以输入应为灰度图。
 
@@ -783,8 +785,11 @@ LSD 线段检测器，亚像素精度输出线段端点，比 Hough 更少误检
 | `mode` | `binary` 固定 / `otsu` 自动 / `adaptive` 局部 | — | `binary` |
 | `value` | 固定模式下的阈值 | 0 – 255 | 128 |
 | `maxval` | 通过阈值后的赋值 | 1 – 255 | 255 |
+| `invert` | 反相输出（THRESH_BINARY_INV）。深色目标、白底黑物时打开 | — | false |
+| `blockSize` | 自适应窗口边长，必须是奇数，越大越平滑 | 3 – 99 | 31 |
+| `adaptC` | 自适应偏移 C，从局部均值里减去，越大前景越少 | −20 – 20 | 5 |
 
-> 光照不均用 `adaptive`；整体双峰分布用 `otsu`。
+> 光照不均用 `adaptive`；整体双峰分布用 `otsu`。`blockSize` / `adaptC` 只在 `adaptive` 下生效，`value` 只在 `binary` 下生效。
 
 ---
 
@@ -924,12 +929,13 @@ LSD 线段检测器，亚像素精度输出线段端点，比 Hough 更少误检
 
 | 参数 | 说明 | 取值 / 范围 | 默认 |
 |---|---|---|---|
-| `mode` | `percent` 按比例 / `width` 指定宽度 | — | `percent` |
+| `mode` | `percent` 按比例 / `width` 指定宽度 / `height` 指定高度 | — | `percent` |
 | `percent` | 缩放百分比 | 10 – 400 | 100 |
 | `width` | 目标宽度（mode=width 时生效） | 64 – 4096 | 640 |
-| `interp` | 插值 | `linear` / `nearest` / `cubic` | `linear` |
+| `height` | 目标高度（mode=height 时生效） | 64 – 4096 | 480 |
+| `interp` | 插值 | `linear` / `nearest` / `cubic` / `area` / `lanczos` | `linear` |
 
-> 缩小用 `linear` 最快；放大用 `cubic` 更平滑；二值图必须用 `nearest`。
+> 缩小优先 `area`（不产生摩尔纹），放大用 `cubic` 或 `lanczos` 更锐利；二值图必须用 `nearest`，否则边缘会糊成灰。
 
 ---
 
@@ -1678,6 +1684,8 @@ K-means 把图像量化为 K 种主色，用于色板提取与区域粗分割。
 | `threshold` | 相似度阈值 | 0.0 – 1.0 | 0.7 |
 | `maxCount` | 最多命中数 | 1 – 50 | 5 |
 | `draw` | 画框 | — | true |
+
+**结果着色**：命中画**绿色**方框 + 绿色分数；一个都没命中时整帧画**红色**边框，左上角红字给出 `NO MATCH 最高分 < 阈值`，并先压暗一条底衬保证可读。线宽与字号按图像宽度自适应（`cols/460`、`cols/900`），缩放到预览尺寸后依然清楚。
 
 > `ccoeff` 对亮度线性变化不敏感，是默认首选；`sqdiff` 是越小越好，内部已转成相似度。模板大于输入图像时报错并原样返回。
 

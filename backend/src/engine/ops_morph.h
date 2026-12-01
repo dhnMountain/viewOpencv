@@ -59,15 +59,20 @@ class DistanceOp : public Node {
 public:
     const OpInfo& info() const override {
         static OpInfo i{"distance", "距离变换", "形态学",
-                        {mkBool("normalize", "归一化显示", true)}};
+                        {mkBool("normalize", "归一化显示", true),
+                         mkEnum("type", "距离类型", {"l2", "l1", "c"}, "l2", true)}};
         return i;
     }
-    void setParams(const json& p) override { norm_ = pBool(p, "normalize", true); }
+    void setParams(const json& p) override {
+        norm_ = pBool(p, "normalize", true);
+        type_ = pStr(p, "type", "l2");
+    }
 
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
         cv::Mat gray = asGray(in), bin, dst;
         cv::threshold(gray, bin, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
-        cv::distanceTransform(bin, dst, cv::DIST_L2, 5);
+        const int dt = type_ == "l1" ? cv::DIST_L1 : type_ == "c" ? cv::DIST_C : cv::DIST_L2;
+        cv::distanceTransform(bin, dst, dt, 5);
         if (norm_) cv::normalize(dst, out, 0, 255, cv::NORM_MINMAX, CV_8U);
         else dst.convertTo(out, CV_8U);
         double mx = 0;
@@ -77,6 +82,7 @@ public:
 
 private:
     bool norm_ = true;
+    std::string type_ = "l2";
 };
 
 // ---------- 连通域分析 ----------

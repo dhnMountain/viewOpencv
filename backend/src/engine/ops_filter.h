@@ -77,18 +77,21 @@ class BoxFilterOp : public Node {
 public:
     const OpInfo& info() const override {
         static OpInfo i{"box", "方框滤波", "滤波",
-                        {mkInt("ksize", "核大小", 1, 63, 5, "int", "slider", true, true)}};
+                        {mkInt("ksize", "核大小", 1, 63, 5, "int", "slider", true, true),
+                         mkBool("normalize", "归一化", true)}};
         return i;
     }
     void setParams(const json& p) override {
         ksize_ = oddInt(pInt(p, "ksize", 5, 1, 63), 1, 63);
+        normalize_ = pBool(p, "normalize", true);
     }
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
-        cv::boxFilter(in, out, -1, cv::Size(ksize_, ksize_));
+        cv::boxFilter(in, out, -1, cv::Size(ksize_, ksize_), cv::Point(-1, -1), normalize_);
         stats["ksize"] = ksize_;
     }
 private:
     int ksize_ = 5;
+    bool normalize_ = true;
 };
 
 // ---------- Gabor 纹理 ----------

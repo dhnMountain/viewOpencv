@@ -81,31 +81,39 @@ public:
         static OpInfo i{"threshold", "二值化", "阈值",
                         {mkEnum("mode", "模式", {"binary", "otsu", "adaptive"}, "binary", true),
                          mkInt("value", "阈值", 0, 255, 128, "int", "slider", true),
-                         mkInt("maxval", "最大值", 1, 255, 255)}};
+                         mkInt("maxval", "最大值", 1, 255, 255),
+                         mkBool("invert", "反相输出", false),
+                         mkInt("blockSize", "自适应窗口", 3, 99, 31, "int", "slider", false, true),
+                         mkInt("adaptC", "自适应偏移 C", -20, 20, 5)}};
         return i;
     }
     void setParams(const json& p) override {
         mode_ = pStr(p, "mode", "binary");
         value_ = pInt(p, "value", 128, 0, 255);
         maxval_ = pInt(p, "maxval", 255, 1, 255);
+        invert_ = pBool(p, "invert", false);
+        blockSize_ = oddInt(pInt(p, "blockSize", 31, 3, 99), 3, 99);
+        adaptC_ = pInt(p, "adaptC", 5, -20, 20);
     }
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
         cv::Mat gray;
         if (in.channels() == 3) cv::cvtColor(in, gray, cv::COLOR_BGR2GRAY);
         else gray = in;
+        const int type = invert_ ? cv::THRESH_BINARY_INV : cv::THRESH_BINARY;
         if (mode_ == "otsu") {
-            cv::threshold(gray, out, 0, maxval_, cv::THRESH_BINARY | cv::THRESH_OTSU);
+            cv::threshold(gray, out, 0, maxval_, type | cv::THRESH_OTSU);
         } else if (mode_ == "adaptive") {
             cv::adaptiveThreshold(gray, out, maxval_, cv::ADAPTIVE_THRESH_GAUSSIAN_C,
-                                  cv::THRESH_BINARY, 31, 5);
+                                  type, blockSize_, adaptC_);
         } else {
-            cv::threshold(gray, out, value_, maxval_, cv::THRESH_BINARY);
+            cv::threshold(gray, out, value_, maxval_, type);
         }
         stats["whitePixels"] = cv::countNonZero(out);
     }
 private:
     std::string mode_ = "binary";
-    int value_ = 128, maxval_ = 255;
+    int value_ = 128, maxval_ = 255, blockSize_ = 31, adaptC_ = 5;
+    bool invert_ = false;
 };
 
 // ---------- 缩放 ----------
@@ -113,24 +121,31 @@ class ResizeOp : public Node {
 public:
     const OpInfo& info() const override {
         static OpInfo i{"resize", "缩放", "几何",
-                        {mkEnum("mode", "模式", {"percent", "width"}, "percent", true),
+                        {mkEnum("mode", "模式", {"percent", "width", "height"}, "percent", true),
                          mkInt("percent", "百分比", 10, 400, 100, "int", "slider", true),
                          mkInt("width", "目标宽度", 64, 4096, 640),
-                         mkEnum("interp", "插值", {"linear", "nearest", "cubic"}, "linear")}};
+                         mkInt("height", "目标高度", 64, 4096, 480),
+                         mkEnum("interp", "插值", {"linear", "nearest", "cubic", "area", "lanczos"}, "linear")}};
         return i;
     }
     void setParams(const json& p) override {
         mode_ = pStr(p, "mode", "percent");
         percent_ = pInt(p, "percent", 100, 10, 400);
         width_ = pInt(p, "width", 640, 64, 4096);
+        height_ = pInt(p, "height", 480, 64, 4096);
         interp_ = pStr(p, "interp", "linear");
     }
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
         int method = interp_ == "nearest" ? cv::INTER_NEAREST
                    : interp_ == "cubic"   ? cv::INTER_CUBIC
+                   : interp_ == "area"    ? cv::INTER_AREA
+                   : interp_ == "lanczos" ? cv::INTER_LANCZOS4
                                           : cv::INTER_LINEAR;
         if (mode_ == "width") {
             double s = static_cast<double>(width_) / std::max(1, in.cols);
+            cv::resize(in, out, cv::Size(), s, s, method);
+        } else if (mode_ == "height") {
+            double s = static_cast<double>(height_) / std::max(1, in.rows);
             cv::resize(in, out, cv::Size(), s, s, method);
         } else {
             double s = percent_ / 100.0;
@@ -141,7 +156,7 @@ public:
     }
 private:
     std::string mode_ = "percent", interp_ = "linear";
-    int percent_ = 100, width_ = 640;
+    int percent_ = 100, width_ = 640, height_ = 480;
 };
 
 // ---------- 反色 ----------
@@ -213,6 +228,12 @@ public:
 
         json findings = json::array();
         double best = 0.0;
+        double topScore = 0.0;   // 不论是否过阈值，记录最高分，用于未命中提示
+
+        // 线宽与字号跟随图像宽度自适应，缩放到预览尺寸后仍然看得清
+        const int lineTh = std::max(2, static_cast<int>(canvas.cols / 460.0));
+        const double labelScale = std::max(0.55, canvas.cols / 900.0);
+        const int labelTh = std::max(1, static_cast<int>(labelScale * 2));
 
         for (int k = 0; k < maxCount_; ++k) {
             if (res.empty()) break;
@@ -221,6 +242,7 @@ public:
             cv::minMaxLoc(res, &minv, &maxv, &minl, &maxl);
             double score = higherBetter ? maxv : 1.0 - minv;
             cv::Point loc = higherBetter ? maxl : minl;
+            if (score > topScore) topScore = score;
             if (score < threshold_) break;
 
             cv::Rect r(loc.x, loc.y, tplGray.cols, tplGray.rows);
@@ -230,14 +252,15 @@ public:
             if (score > best) best = score;
 
             if (draw_) {
-                cv::rectangle(canvas, r, cv::Scalar(0, 220, 120), 2);
+                cv::rectangle(canvas, r, cv::Scalar(0, 220, 120), lineTh);
                 std::ostringstream oss;
                 oss.setf(std::ios::fixed);
                 oss.precision(2);
                 oss << score;
-                cv::putText(canvas, oss.str(), cv::Point(r.x, std::max(12, r.y - 6)),
-                            cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 220, 120), 1,
-                            cv::LINE_AA);
+                const int baseY = std::max(static_cast<int>(14 + labelScale * 18), r.y - 8);
+                cv::putText(canvas, oss.str(), cv::Point(r.x, baseY),
+                            cv::FONT_HERSHEY_SIMPLEX, labelScale, cv::Scalar(0, 220, 120),
+                            labelTh, cv::LINE_AA);
             }
 
             // 抑制邻域，避免重复命中同一目标
@@ -251,9 +274,33 @@ public:
             }
         }
 
+        // 未命中：整帧红色边框 + 分数提示，一眼能看出"这次没找到"
+        if (draw_ && findings.empty()) {
+            const cv::Scalar red(64, 64, 235);
+            cv::rectangle(canvas, cv::Rect(0, 0, canvas.cols - 1, canvas.rows - 1), red,
+                          lineTh + 2);
+            std::ostringstream oss;
+            oss.setf(std::ios::fixed);
+            oss.precision(2);
+            oss << "NO MATCH  " << topScore << " < " << threshold_;
+            // 文字垫一层暗底，避免落在亮背景上看不清
+            int baseline = 0;
+            const cv::Size ts = cv::getTextSize(oss.str(), cv::FONT_HERSHEY_SIMPLEX,
+                                                labelScale, labelTh, &baseline);
+            const cv::Rect band(10, 10, ts.width + 20, ts.height + 20);
+            cv::Mat roi = canvas(cv::Rect(band.x, band.y,
+                                          std::min(band.width, canvas.cols - band.x),
+                                          std::min(band.height, canvas.rows - band.y)));
+            roi.convertTo(roi, -1, 0.35, 0);           // 压暗一层
+            cv::putText(canvas, oss.str(), cv::Point(band.x + 10, band.y + ts.height + 8),
+                        cv::FONT_HERSHEY_SIMPLEX, labelScale, red, labelTh, cv::LINE_AA);
+        }
+
         out = canvas;
         stats["count"] = static_cast<int>(findings.size());
         stats["best"] = best;
+        stats["topScore"] = topScore;
+        stats["hit"] = !findings.empty();
         if (!assetId_.empty()) {
             auto meta = AssetStore::instance().meta(assetId_);
             if (meta.is_object()) stats["template"] = meta.value("name", assetId_);
