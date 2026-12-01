@@ -421,6 +421,27 @@ http::response<http::string_body> Server::route(const http::request<http::string
             return makeJson(session_.sourceState());
         }
 
+        // 源缩略图：图片取原图，视频取当前帧，供数据源节点显示小图
+        if (path == "/api/source/thumb" && method == http::verb::get) {
+            cv::Mat img = session_.sourceImage();
+            if (img.empty()) return makeJson({{"ok", false}, {"error", "当前没有图像"}}, 404);
+            double s = std::min(1.0, 360.0 / std::max(img.cols, img.rows));
+            cv::Mat thumb;
+            if (s < 1.0) cv::resize(img, thumb, cv::Size(), s, s, cv::INTER_AREA);
+            else thumb = img;
+            std::vector<uchar> buf;
+            std::vector<int> prm = {cv::IMWRITE_JPEG_QUALITY, 82};
+            if (!cv::imencode(".jpg", thumb, buf, prm)) {
+                return makeJson({{"ok", false}, {"error", "缩略图编码失败"}}, 500);
+            }
+            http::response<http::string_body> res{http::status::ok, 11};
+            res.set(http::field::content_type, "image/jpeg");
+            res.set("Cache-Control", "max-age=30");
+            res.body().assign(reinterpret_cast<const char*>(buf.data()), buf.size());
+            res.keep_alive(false);
+            return res;
+        }
+
         if (path == "/api/source/control" && method == http::verb::post) {
             auto body = json::parse(req.body());
             std::string action = body.value("action", "");

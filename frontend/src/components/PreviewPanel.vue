@@ -1,5 +1,6 @@
 <script setup>
 import { onMounted, onBeforeUnmount, ref, computed } from 'vue'
+import { Crop } from '@element-plus/icons-vue'
 import { state } from '../store'
 
 const emit = defineEmits(['crop'])
@@ -83,7 +84,7 @@ function localPoint(e) {
 }
 
 function onDown(e) {
-  if (!state.cropping) return
+  if (!state.cropping || !hasFrame.value) return
   syncOverlay()
   clearOverlay()
   const p = localPoint(e)
@@ -132,8 +133,21 @@ function onUp(e) {
   emit('crop', { x, y, w, h })
 }
 
-onMounted(connect)
+function onKey(e) {
+  if (e.key === 'Escape' && state.cropping) {
+    state.cropping = false
+    dragging.value = false
+    start = null
+    clearOverlay()
+  }
+}
+
+onMounted(() => {
+  connect()
+  window.addEventListener('keydown', onKey)
+})
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
   if (retry) clearTimeout(retry)
   if (ws) { try { ws.close() } catch (e) {} }
 })
@@ -145,6 +159,7 @@ onBeforeUnmount(() => {
       <span>结果预览</span>
       <span class="badge">最终输出</span>
       <span class="mini" />
+      <slot name="tools" />
       <span style="font-size:11px;color:#5b6474">{{ state.cropping ? '拖拽框选模板区域' : '' }}</span>
     </div>
     <div class="pv-stage">
@@ -160,7 +175,15 @@ onBeforeUnmount(() => {
           @mouseleave="onUp"
         ></canvas>
       </div>
-      <div v-if="!hasFrame" class="pv-hint">打开图片或视频后，处理结果显示在这里</div>
+      <div v-if="!hasFrame" class="pv-hint">在画布上添加数据源节点并选择文件后，处理结果显示在这里</div>
+      <div v-if="state.cropping && !dragging" class="pv-guide">
+        <div class="pv-guide-box">
+          <el-icon><Crop /></el-icon>
+          <span v-if="hasFrame">在图像上按住左键拖拽框选</span>
+          <span v-else>等待数据源图像…</span>
+          <small>松开后命名 · 按 Esc 取消</small>
+        </div>
+      </div>
       <div v-if="statsLine" class="pv-stat">{{ statsLine }}</div>
     </div>
   </div>

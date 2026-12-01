@@ -11,7 +11,8 @@ export const state = reactive({
   source: { type: 'none' },
   selectedId: null,
   connected: false,
-  cropping: false
+  cropping: false,
+  previewRequest: 0   // 自增即请求展开右侧预览面板
 })
 
 export const canvasApi = {
@@ -20,7 +21,8 @@ export const canvasApi = {
   removeNode: null,
   loadGraph: null,
   toGraph: null,
-  fit: null
+  fit: null,
+  onGraphChange: null   // 画布变化（同步到后端成功）后的回调，用于自动保存方案
 }
 
 export async function refreshTemplates() {

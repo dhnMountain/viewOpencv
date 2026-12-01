@@ -14,7 +14,8 @@ app.whenReady().then(async () => {
   await new Promise(r => setTimeout(r, 5000))
   console.log('READY')
   const img = await win.webContents.capturePage()
-  const out = path.join(__dirname, '..', '..', 'docs', 'ui-screenshot.png')
+  const out = process.env.VN_SHOT ||
+    path.join(__dirname, '..', '..', 'docs', 'ui-screenshot.png')
   fs.writeFileSync(out, img.toPNG())
   console.log('CAPTURED ' + out)
   app.exit(0)

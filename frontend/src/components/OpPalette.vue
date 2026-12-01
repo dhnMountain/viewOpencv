@@ -1,13 +1,20 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, watchEffect } from 'vue'
 import { ElMessage } from 'element-plus'
+import { Grid, Files, Star, StarFilled, Camera, Search } from '@element-plus/icons-vue'
 import { state, canvasApi, refreshTemplates, selectedNode } from '../store'
 import { api } from '../api'
+import { iconOf, CATEGORY_ICONS } from '../opIcons'
 
 const tab = ref('ops')
+const pinned = ref(localStorage.getItem('vn.palettePin') === '1')
 const uploadInput = ref(null)
+const query = ref('')
 
-const groups = computed(() => {
+watchEffect(() => localStorage.setItem('vn.palettePin', pinned.value ? '1' : '0'))
+
+// 全部分类（左侧图标条始终显示完整分类，不随搜索收缩）
+const allGroups = computed(() => {
   const map = new Map()
   for (const op of state.operators) {
     if (!map.has(op.category)) map.set(op.category, [])
@@ -16,8 +23,47 @@ const groups = computed(() => {
   return [...map.entries()].map(([name, items]) => ({ name, items }))
 })
 
+// 关键词匹配标题、算子 id、分类名，输入「阈值」也能命中「二值化」
+const groups = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  if (!q) return allGroups.value
+  return allGroups.value
+    .map(g => ({
+      name: g.name,
+      items: g.items.filter(op => `${op.title} ${op.op} ${g.name}`.toLowerCase().includes(q))
+    }))
+    .filter(g => g.items.length)
+})
+
+const total = computed(() => groups.value.reduce((n, g) => n + g.items.length, 0))
+
+// 点左侧分类图标 = 滚动到该分类位置并短暂高亮，不改动搜索条件
+const listRef = ref(null)
+const flashCat = ref('')
+
+function jumpTo(name) {
+  tab.value = 'ops'
+  query.value = ''
+  nextTick(() => {
+    const box = listRef.value
+    if (!box) return
+    const el = box.querySelector(`.cat[data-cat="${name}"]`)
+    if (!el) return
+    box.scrollTo({ top: Math.max(0, el.offsetTop - 2), behavior: 'smooth' })
+    flashCat.value = name
+    setTimeout(() => { if (flashCat.value === name) flashCat.value = '' }, 1200)
+  })
+}
+
+function catIcon(name) { return CATEGORY_ICONS[name] || '•' }
+
 function dragOp(e, op) {
   e.dataTransfer.setData('application/x-op', op.op)
+  e.dataTransfer.effectAllowed = 'copy'
+}
+
+function dragSource(e) {
+  e.dataTransfer.setData('application/x-source', '1')
   e.dataTransfer.effectAllowed = 'copy'
 }
 
@@ -28,6 +74,10 @@ function dragTpl(e, t) {
 
 function addOp(op) {
   if (canvasApi.addNode) canvasApi.addNode(op)
+}
+
+function addSource() {
+  if (canvasApi.addSourceNode) canvasApi.addSourceNode()
 }
 
 function useTemplate(t) {
@@ -41,8 +91,14 @@ function useTemplate(t) {
 }
 
 function startCrop() {
+  const s = state.source || {}
+  if (!s.type || s.type === 'none') {
+    ElMessage.warning('请先在画布上添加数据源节点并载入图片或视频')
+    return
+  }
   state.cropping = true
-  ElMessage.info('在右侧预览区拖拽框选模板区域')
+  state.previewRequest++     // 让右侧预览面板自动展开
+  ElMessage.info('在右侧预览图上按住左键拖拽框选，松开后命名')
 }
 
 function pickUpload() { uploadInput.value && uploadInput.value.click() }
@@ -71,49 +127,157 @@ async function removeTpl(t) {
 </script>
 
 <template>
-  <aside class="palette">
-    <el-tabs v-model="tab">
-      <el-tab-pane label="算子" name="ops">
-        <div v-for="g in groups" :key="g.name" class="cat">
-          <div class="cat-t">{{ g.name }}</div>
-          <div
-            v-for="op in g.items"
-            :key="op.op"
-            class="op-item"
-            draggable="true"
-            @dragstart="dragOp($event, op)"
-            @dblclick="addOp(op)"
-          >{{ op.title }}</div>
-        </div>
-        <div v-if="!groups.length" class="tpl-empty">正在加载算子…</div>
-      </el-tab-pane>
+  <aside class="palette" :class="{ pinned, open: tab }">
+    <!-- 收起时的图标条 -->
+    <div class="rail">
+      <el-tooltip content="算子库" placement="right" :show-after="260" :offset="10">
+        <button class="rail-btn" :class="{ active: tab === 'ops' }" @click="tab = 'ops'">
+          <el-icon><Grid /></el-icon>
+        </button>
+      </el-tooltip>
 
-      <el-tab-pane :label="`模板 ${state.templates.length}`" name="tpl">
+      <div class="rail-cats">
+        <el-tooltip
+          v-for="g in allGroups"
+          :key="g.name"
+          :content="`${g.name} · ${g.items.length} 个`"
+          placement="right"
+          :show-after="260"
+          :offset="10"
+        >
+          <span
+            class="rail-cat"
+            :class="{ active: flashCat === g.name }"
+            @click="jumpTo(g.name)"
+          ><el-icon><component :is="catIcon(g.name)" /></el-icon></span>
+        </el-tooltip>
+      </div>
+
+      <div class="rail-spacer"></div>
+
+      <el-tooltip :content="`模板库 · ${state.templates.length} 个`" placement="right" :show-after="260" :offset="10">
+        <button class="rail-btn" :class="{ active: tab === 'tpl' }" @click="tab = 'tpl'">
+          <el-icon><Files /></el-icon>
+          <span v-if="state.templates.length" class="rail-badge">{{ state.templates.length }}</span>
+        </button>
+      </el-tooltip>
+      <el-tooltip :content="pinned ? '取消固定' : '固定展开'" placement="right" :show-after="260" :offset="10">
+        <button class="rail-btn pin" :class="{ on: pinned }" @click="pinned = !pinned">
+          <el-icon><StarFilled v-if="pinned" /><Star v-else /></el-icon>
+        </button>
+      </el-tooltip>
+    </div>
+
+    <!-- 悬浮 / 固定时展开的面板 -->
+    <div class="panel">
+      <div class="panel-hd">
+        <span>{{ tab === 'ops' ? '算子库' : '模板库' }}</span>
+        <span class="hd-sub">{{ tab === 'ops' ? (query ? `${total} / ${state.operators.length} 个` : `${state.operators.length} 个`) : `${state.templates.length} 个` }}</span>
+        <el-tooltip :content="pinned ? '点击切换为悬浮显示' : '点击切换为固定显示'" placement="bottom" :show-after="300">
+          <button
+            class="pin-toggle"
+            :class="{ on: pinned }"
+            @click="pinned = !pinned"
+          >
+            <el-icon><StarFilled v-if="pinned" /><Star v-else /></el-icon>
+            {{ pinned ? '固定' : '悬浮' }}
+          </button>
+        </el-tooltip>
+      </div>
+
+      <div v-if="tab === 'ops'" class="panel-body is-ops">
+        <el-input
+          v-model="query"
+          class="op-search"
+          size="small"
+          placeholder="搜索算子 / 分类，如 阈值"
+          clearable
+          :prefix-icon="Search"
+        />
+
+        <div ref="listRef" class="op-list">
+          <div v-if="!query" class="cat" data-cat="数据源">
+            <div class="cat-t">数据源</div>
+            <el-tooltip content="拖入画布，或在画布上添加数据源节点" placement="right" :show-after="500" :offset="12">
+              <div
+                class="op-item src"
+                draggable="true"
+                @dragstart="dragSource"
+                @dblclick="addSource"
+              >
+                <el-icon class="ico"><Camera /></el-icon>
+                <span class="nm">图片 / 视频源</span>
+                <span class="tag">拖入</span>
+              </div>
+            </el-tooltip>
+          </div>
+
+          <div
+            v-for="g in groups"
+            :key="g.name"
+            class="cat"
+            :class="{ flash: flashCat === g.name }"
+            :data-cat="g.name"
+          >
+            <div class="cat-t"><el-icon><component :is="catIcon(g.name)" /></el-icon> {{ g.name }}</div>
+            <el-tooltip
+              v-for="op in g.items"
+              :key="op.op"
+              :content="`${op.title} · ${op.op}`"
+              placement="right"
+              :show-after="600"
+              :offset="12"
+            >
+              <div
+                class="op-item"
+                draggable="true"
+                @dragstart="dragOp($event, op)"
+                @dblclick="addOp(op)"
+              >
+                <el-icon class="ico"><component :is="iconOf(op.op, op.category)" /></el-icon>
+                <span class="nm">{{ op.title }}</span>
+              </div>
+            </el-tooltip>
+          </div>
+          <div v-if="query && !groups.length" class="tpl-empty">
+            没有匹配「{{ query }}」的算子
+          </div>
+          <div v-else-if="!state.operators.length" class="tpl-empty">正在加载算子…</div>
+        </div>
+      </div>
+
+      <div v-else class="panel-body">
         <div class="tpl-actions">
-          <button class="ghost" @click="startCrop">框选建模板</button>
-          <button class="ghost" @click="pickUpload">上传</button>
+          <el-button size="small" @click="startCrop">框选建模板</el-button>
+          <el-button size="small" @click="pickUpload">上传</el-button>
           <input ref="uploadInput" type="file" accept="image/*" style="display:none" @change="onUpload" />
         </div>
         <div v-if="state.templates.length" class="tpl-grid">
-          <div
+          <el-tooltip
             v-for="t in state.templates"
             :key="t.id"
-            class="tpl-card"
-            draggable="true"
-            :title="`${t.name} · ${t.width}×${t.height}`"
-            @dragstart="dragTpl($event, t)"
-            @click="useTemplate(t)"
+            :content="`${t.name} · ${t.width}×${t.height}`"
+            placement="right"
+            :show-after="500"
+            :offset="12"
           >
-            <img :src="`/api/templates/${t.id}/thumb`" alt="" />
-            <div class="name">{{ t.name }}</div>
-            <span class="del" @click.stop="removeTpl(t)">×</span>
-          </div>
+            <div
+              class="tpl-card"
+              draggable="true"
+              @dragstart="dragTpl($event, t)"
+              @click="useTemplate(t)"
+            >
+              <img :src="`/api/templates/${t.id}/thumb`" alt="" />
+              <div class="name">{{ t.name }}</div>
+              <span class="del" @click.stop="removeTpl(t)">×</span>
+            </div>
+          </el-tooltip>
         </div>
         <div v-else class="tpl-empty">
           还没有模板。<br />
           先在预览区框选一块区域，或上传一张图片作为模板。
         </div>
-      </el-tab-pane>
-    </el-tabs>
+      </div>
+    </div>
   </aside>
 </template>

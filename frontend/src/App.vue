@@ -1,6 +1,7 @@
 <script setup>
-import { onMounted, onBeforeUnmount, ref } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { Plus, Check, Delete, Download, Upload, VideoPlay, VideoPause, Picture, Star, StarFilled } from '@element-plus/icons-vue'
 import OpPalette from './components/OpPalette.vue'
 import FlowCanvas from './components/FlowCanvas.vue'
 import PreviewPanel from './components/PreviewPanel.vue'
@@ -9,50 +10,112 @@ import VideoBar from './components/VideoBar.vue'
 import { api } from './api'
 import { state, canvasApi, refreshTemplates } from './store'
 
-const fileInput = ref(null)
 const projInput = ref(null)
+const maximized = ref(false)
+const pinnedRight = ref(localStorage.getItem('vn.previewPin') === '1')
 let pollTimer = null
 
-function sourceLabel() {
-  const s = state.source
-  if (!s || s.type === 'none') return '未加载数据源'
-  const name = (s.name || '').split(/[\\/]/).pop()
-  if (s.type === 'video') {
-    return `视频 ${name} · ${s.width}×${s.height} · ${Math.round(s.fps || 0)}fps`
-  }
-  return `图片 ${name} · ${s.width}×${s.height} · ${s.channels} 通道`
+/* ---------------- 窗口控制（自绘标题栏） ---------------- */
+function winMin() { if (window.vnWin) window.vnWin.minimize() }
+function winMax() { if (window.vnWin) window.vnWin.toggleMax() }
+function winClose() { if (window.vnWin) window.vnWin.close() }
+
+/* ---------------- 方案管理 ---------------- */
+const SCHEME_KEY = 'vn.schemes'
+const ACTIVE_KEY = 'vn.activeScheme'
+
+function readSchemes() {
+  try { return JSON.parse(localStorage.getItem(SCHEME_KEY) || '[]') } catch (e) { return [] }
+}
+const schemes = ref(readSchemes())
+const activeId = ref(localStorage.getItem(ACTIVE_KEY) || '')
+const activeScheme = computed(() => schemes.value.find(s => s.id === activeId.value) || null)
+
+function persist() {
+  localStorage.setItem(SCHEME_KEY, JSON.stringify(schemes.value))
+  localStorage.setItem(ACTIVE_KEY, activeId.value || '')
 }
 
-function pickFile() { fileInput.value && fileInput.value.click() }
+function newId() { return `s${Date.now().toString(36)}` }
+function emptyGraph() { return { nodes: [], edges: [] } }
 
-async function onFile(e) {
-  const f = e.target.files && e.target.files[0]
-  e.target.value = ''
-  if (!f) return
+function currentGraph() {
+  return (canvasApi.toGraph && canvasApi.toGraph()) || emptyGraph()
+}
+
+function saveScheme(silent) {
+  const graph = currentGraph()
+  if (!activeScheme.value) {
+    const s = { id: newId(), name: `方案 ${schemes.value.length + 1}`, graph, updatedAt: Date.now() }
+    schemes.value.push(s)
+    activeId.value = s.id
+  } else {
+    activeScheme.value.graph = graph
+    activeScheme.value.updatedAt = Date.now()
+  }
+  persist()
+  if (!silent) ElMessage.success('方案已保存')
+}
+
+async function createScheme() {
   try {
-    const res = await api.upload(`/api/source/upload?name=${encodeURIComponent(f.name)}`, f)
-    state.source = res
-    ElMessage.success(`已加载 ${f.name}`)
-  } catch (err) {
-    ElMessage.error(err.message)
+    const { value } = await ElMessageBox.prompt('给方案起个名字', '新建方案', {
+      confirmButtonText: '创建',
+      cancelButtonText: '取消',
+      inputValue: `方案 ${schemes.value.length + 1}`
+    })
+    if (activeScheme.value) saveScheme(true)
+    const name = (value || '').trim() || `方案 ${schemes.value.length + 1}`
+    const s = { id: newId(), name, graph: emptyGraph(), updatedAt: Date.now() }
+    schemes.value.push(s)
+    activeId.value = s.id
+    persist()
+    if (canvasApi.loadGraph) canvasApi.loadGraph(s.graph)
+    ElMessage.success(`已创建「${name}」`)
+  } catch (e) { /* 用户取消 */ }
+}
+
+function switchScheme(id) {
+  if (!id || id === activeId.value) return
+  saveScheme(true)             // 先把当前画布存回旧方案，避免丢失
+  activeId.value = id
+  persist()
+  const s = schemes.value.find(x => x.id === id)
+  if (s && canvasApi.loadGraph) canvasApi.loadGraph(s.graph)
+}
+
+async function removeScheme() {
+  if (!activeScheme.value) {
+    ElMessage.info('当前没有方案')
+    return
   }
+  try {
+    await ElMessageBox.confirm(`删除方案「${activeScheme.value.name}」？此操作不可撤销。`, '删除方案', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消'
+    })
+  } catch (e) { return }
+
+  schemes.value = schemes.value.filter(s => s.id !== activeId.value)
+  activeId.value = schemes.value.length ? schemes.value[0].id : ''
+  persist()
+  const g = activeScheme.value ? activeScheme.value.graph : emptyGraph()
+  if (canvasApi.loadGraph) canvasApi.loadGraph(g)
+  ElMessage.success('方案已删除')
 }
 
-async function loadSource() {
-  try { state.source = await api.get('/api/source/state') } catch (e) { /* 静默 */ }
-}
-
-function saveProject() {
-  const graph = canvasApi.toGraph ? canvasApi.toGraph() : { nodes: [], edges: [] }
+function exportScheme() {
+  const graph = currentGraph()
   const blob = new Blob([JSON.stringify(graph, null, 2)], { type: 'application/json' })
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob)
-  a.download = `vision-project-${Date.now()}.json`
+  a.download = `${(activeScheme.value && activeScheme.value.name) || 'vision-project'}.json`
   a.click()
   URL.revokeObjectURL(a.href)
 }
 
-function loadProject() { projInput.value && projInput.value.click() }
+function importScheme() { projInput.value && projInput.value.click() }
 
 async function onProjectFile(e) {
   const f = e.target.files && e.target.files[0]
@@ -60,13 +123,37 @@ async function onProjectFile(e) {
   if (!f) return
   try {
     const graph = JSON.parse(await f.text())
-    canvasApi.loadGraph(graph)
-    ElMessage.success('方案已加载')
+    if (canvasApi.loadGraph) canvasApi.loadGraph(graph)
+    setTimeout(() => saveScheme(false), 400)
+    ElMessage.success('方案已导入')
   } catch (err) {
     ElMessage.error('方案文件无效: ' + err.message)
   }
 }
 
+/* ---------------- 运行控制 ---------------- */
+const running = computed(() => !!(state.source && state.source.playing))
+const hasSource = computed(() => !!(state.source && state.source.type && state.source.type !== 'none'))
+
+async function toggleRun() {
+  if (!hasSource.value) {
+    ElMessage.warning('先在画布上添加数据源节点并选择文件')
+    return
+  }
+  try {
+    if (state.source.type === 'video') {
+      await api.post('/api/source/control', { action: state.source.playing ? 'pause' : 'play' })
+    } else {
+      await api.post('/api/source/control', { action: 'reprocess' })
+      ElMessage.success('已重新运行方案')
+    }
+    state.source = await api.get('/api/source/state')
+  } catch (err) {
+    ElMessage.error(err.message)
+  }
+}
+
+/* ---------------- 预览框选建模板 ---------------- */
 async function onCrop(rect) {
   try {
     const { value } = await ElMessageBox.prompt('给模板起个名字', '从框选创建模板', {
@@ -84,17 +171,44 @@ async function onCrop(rect) {
   }
 }
 
+/* ---------------- 初始化 ---------------- */
+async function loadSource() {
+  try { state.source = await api.get('/api/source/state') } catch (e) { /* 静默 */ }
+}
+
+watch(pinnedRight, (v) => localStorage.setItem('vn.previewPin', v ? '1' : '0'))
+
+// 画布变动后自动存回当前方案，避免刷新 / 重启丢节点
+let autoSaveTimer = null
+function scheduleAutoSave() {
+  if (autoSaveTimer) clearTimeout(autoSaveTimer)
+  autoSaveTimer = setTimeout(() => {
+    if (canvasApi.toGraph) saveScheme(true)
+  }, 900)
+}
+
+// 「框选建模板」时自动把右侧预览面板固定展开，否则用户看不到可框选区域
+watch(() => state.previewRequest, () => { pinnedRight.value = true })
+
 onMounted(async () => {
+  if (window.vnWin && window.vnWin.onState) window.vnWin.onState(v => { maximized.value = v })
   try {
     state.operators = await api.get('/api/operators')
     await refreshTemplates()
     await loadSource()
-    const graph = await api.get('/api/pipeline')
-    if (canvasApi.loadGraph) canvasApi.loadGraph(graph)
+    if (activeScheme.value) {
+      if (canvasApi.loadGraph) canvasApi.loadGraph(activeScheme.value.graph)
+    } else {
+      const graph = await api.get('/api/pipeline')
+      if (canvasApi.loadGraph) canvasApi.loadGraph(graph)
+      // 首次使用：把后端当前图落成一个默认方案，避免顶栏显示"未命名"
+      setTimeout(() => { if (!activeScheme.value) saveScheme(true) }, 600)
+    }
   } catch (err) {
     ElMessage.error('初始化失败: ' + err.message)
   }
   pollTimer = setInterval(loadSource, 800)
+  canvasApi.onGraphChange = scheduleAutoSave
 })
 
 onBeforeUnmount(() => { if (pollTimer) clearInterval(pollTimer) })
@@ -102,24 +216,91 @@ onBeforeUnmount(() => { if (pollTimer) clearInterval(pollTimer) })
 
 <template>
   <div class="app">
-    <header class="topbar">
-      <div class="brand">Vision Node<span class="ver">v0.1</span></div>
-      <button class="ghost" @click="pickFile">打开图片 / 视频</button>
-      <input ref="fileInput" type="file" accept="image/*,video/*" style="display:none" @change="onFile" />
-      <div class="source">{{ sourceLabel() }}</div>
+    <header class="topbar" @dblclick.self="winMax">
+      <div class="brand">
+        <span class="logo">◈</span>
+        <span class="name">Vision Node</span>
+        <span class="ver">v0.2</span>
+      </div>
+
+      <div class="scheme-bar">
+        <el-select
+          :model-value="activeId"
+          class="scheme-sel"
+          size="small"
+          placeholder="未命名方案"
+          @change="switchScheme"
+        >
+          <el-option v-for="s in schemes" :key="s.id" :label="s.name" :value="s.id" />
+        </el-select>
+        <el-button size="small" :icon="Plus" @click="createScheme">新建</el-button>
+        <el-button size="small" :icon="Check" @click="saveScheme(false)">保存</el-button>
+        <el-button size="small" :icon="Delete" @click="removeScheme">删除</el-button>
+        <el-tooltip content="导出方案 JSON" placement="bottom" :show-after="400">
+          <el-button size="small" :icon="Download" circle @click="exportScheme" />
+        </el-tooltip>
+        <el-tooltip content="导入方案 JSON" placement="bottom" :show-after="400">
+          <el-button size="small" :icon="Upload" circle @click="importScheme" />
+        </el-tooltip>
+        <input ref="projInput" type="file" accept=".json" style="display:none" @change="onProjectFile" />
+      </div>
+
+      <el-button
+        size="small"
+        :type="running ? 'warning' : 'success'"
+        :icon="running ? VideoPause : VideoPlay"
+        @click="toggleRun"
+      >{{ running ? '暂停' : '运行' }}</el-button>
+
       <div class="spacer"></div>
-      <button class="ghost" @click="saveProject">保存方案</button>
-      <button class="ghost" @click="loadProject">加载方案</button>
-      <input ref="projInput" type="file" accept=".json" style="display:none" @change="onProjectFile" />
+
       <span class="conn"><i :class="{ ok: state.connected }"></i>{{ state.connected ? '已连接' : '未连接' }}</span>
+
+      <div class="win-ctrl">
+        <el-tooltip content="最小化" placement="bottom" :show-after="400">
+          <button class="wbtn" @click="winMin">–</button>
+        </el-tooltip>
+        <el-tooltip :content="maximized ? '还原' : '最大化'" placement="bottom" :show-after="400">
+          <button class="wbtn" @click="winMax">{{ maximized ? '❐' : '□' }}</button>
+        </el-tooltip>
+        <el-tooltip content="关闭" placement="bottom" :show-after="400">
+          <button class="wbtn close" @click="winClose">✕</button>
+        </el-tooltip>
+      </div>
     </header>
 
     <div class="body">
       <OpPalette />
       <FlowCanvas />
-      <aside class="right">
-        <PreviewPanel @crop="onCrop" />
-        <ParamPanel />
+      <aside class="right" :class="{ pinned: pinnedRight }">
+        <div class="rail">
+          <el-tooltip :content="pinnedRight ? '取消固定（恢复悬浮展开）' : '固定预览与参数面板'" placement="left" :show-after="260" :offset="10">
+            <button
+              class="rail-btn"
+              :class="{ active: pinnedRight }"
+              @click="pinnedRight = !pinnedRight"
+            >
+              <el-icon><Picture /></el-icon>
+            </button>
+          </el-tooltip>
+        </div>
+        <div class="panel">
+          <PreviewPanel @crop="onCrop">
+            <template #tools>
+              <el-tooltip :content="pinnedRight ? '点击切换为悬浮显示' : '点击切换为固定显示'" placement="bottom" :show-after="300">
+                <button
+                  class="pin-toggle"
+                  :class="{ on: pinnedRight }"
+                  @click="pinnedRight = !pinnedRight"
+                >
+                  <el-icon><StarFilled v-if="pinnedRight" /><Star v-else /></el-icon>
+                  {{ pinnedRight ? '固定' : '悬浮' }}
+                </button>
+              </el-tooltip>
+            </template>
+          </PreviewPanel>
+          <ParamPanel />
+        </div>
       </aside>
     </div>
 

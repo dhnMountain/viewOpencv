@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell } = require('electron')
+const { app, BrowserWindow, shell, ipcMain } = require('electron')
 const { spawn } = require('node:child_process')
 const path = require('node:path')
 const http = require('node:http')
@@ -53,10 +53,22 @@ function createWindow() {
     minHeight: 720,
     show: !SMOKE,
     backgroundColor: '#101218',
+    frame: false,          // 自绘标题栏，边框与按钮跟随主题
+    titleBarStyle: 'hidden',
     autoHideMenuBar: true,
     title: 'Vision Node',
-    webPreferences: { contextIsolation: true, nodeIntegration: false }
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      preload: path.join(__dirname, 'preload.cjs')
+    }
   })
+
+  const pushWinState = () => {
+    if (!win.isDestroyed()) win.webContents.send('win:state', win.isMaximized())
+  }
+  win.on('maximize', pushWinState)
+  win.on('unmaximize', pushWinState)
 
   win.loadURL(`http://127.0.0.1:${PORT}/`)
 
@@ -78,6 +90,17 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  // 窗口控制按钮（自绘标题栏用）
+  const winOf = (e) => BrowserWindow.fromWebContents(e.sender)
+  ipcMain.on('win:minimize', (e) => { const w = winOf(e); if (w) w.minimize() })
+  ipcMain.on('win:toggle-max', (e) => {
+    const w = winOf(e)
+    if (!w) return
+    if (w.isMaximized()) w.unmaximize()
+    else w.maximize()
+  })
+  ipcMain.on('win:close', (e) => { const w = winOf(e); if (w) w.close() })
+
   ping((running) => {
     if (!running) startBackend()
     waitServer((ok) => {

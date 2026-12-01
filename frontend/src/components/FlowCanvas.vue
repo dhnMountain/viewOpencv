@@ -5,6 +5,7 @@ import { Background } from '@vue-flow/background'
 import { Controls } from '@vue-flow/controls'
 import { ElMessage } from 'element-plus'
 import OpNode from './OpNode.vue'
+import SourceNode from './SourceNode.vue'
 import { nodes, edges, state, canvasApi } from '../store'
 import { api } from '../api'
 
@@ -73,6 +74,40 @@ function makeNode(opName, params, position, id, disabled = false) {
 function nextPosition() {
   const n = getNodes.value.length
   return { x: 80 + n * 235, y: 110 + (n % 2) * 80 }
+}
+
+/* ---------------- 数据源节点 ---------------- */
+function makeSourceNode(position, id, name) {
+  return {
+    id: id || newNodeId(),
+    type: 'source',
+    position: position || { x: 60, y: 150 },
+    data: { name: name || '', error: false }
+  }
+}
+
+function addSourceNode(pos) {
+  const ns = getNodes.value
+  const heads = ns.filter(n => !getEdges.value.some(e => e.target === n.id))
+  let p = pos
+  if (!p) {
+    if (ns.length) {
+      // 现有节点整体右移，给数据源腾出链头位置。
+      // 注意：不能用 setNodes 重建（会丢掉自定义 data），直接改 position 即可
+      const minX = Math.min(...ns.map(n => n.position.x))
+      const minY = Math.min(...ns.map(n => n.position.y))
+      for (const n of ns) n.position = { x: n.position.x + 260, y: n.position.y }
+      p = { x: Math.max(20, minX), y: minY }
+    } else {
+      p = { x: 80, y: 150 }
+    }
+  }
+  const node = makeSourceNode(p)
+  addNodes([node])
+  // 已有唯一链头时自动接上，省去手动连线
+  if (heads.length === 1) addEdges([{ id: newEdgeId(), source: node.id, target: heads[0].id }])
+  state.selectedId = node.id
+  scheduleSync()
 }
 
 function chainTail() {
@@ -149,19 +184,24 @@ function scheduleSync() {
 async function syncNow() {
   const ns = getNodes.value
   const es = getEdges.value
-  if (!ns.length) return
+  // 数据源节点是纯前端概念，不进后端 pipeline
+  const real = ns.filter(n => n.type !== 'source')
+  if (!real.length) return
+  const ids = new Set(real.map(n => n.id))
   const graph = {
-    nodes: ns.map(n => ({
+    nodes: real.map(n => ({
       id: n.id,
       op: n.data.op,
       params: n.data.params,
       disabled: !!n.data.disabled
     })),
-    edges: es.map(e => ({ source: e.source, target: e.target }))
+    edges: es.filter(e => ids.has(e.source) && ids.has(e.target))
+            .map(e => ({ source: e.source, target: e.target }))
   }
   try {
     await api.put('/api/pipeline', graph)
     for (const n of ns) n.data.error = false
+    if (canvasApi.onGraphChange) canvasApi.onGraphChange()
   } catch (err) {
     ElMessage.error(err.message)
     const m = /节点[\s:：]+([A-Za-z0-9_]+)/.exec(err.message)
@@ -180,6 +220,7 @@ function queuePatch(id, patch) {
     patchBuffers[id] = {}
     try {
       await api.patch('/api/pipeline/params', { nodeId: id, params: body })
+      if (canvasApi.onGraphChange) canvasApi.onGraphChange()
     } catch (err) {
       ElMessage.error(err.message)
       const n = getNodes.value.find(x => x.id === id)
@@ -192,6 +233,10 @@ function queuePatch(id, patch) {
 function onDrop(e) {
   e.preventDefault()
   const pos = screenToFlowCoordinate({ x: e.clientX, y: e.clientY })
+  if (e.dataTransfer.getData('application/x-source')) {
+    addSourceNode(pos)
+    return
+  }
   const opName = e.dataTransfer.getData('application/x-op')
   const tplRaw = e.dataTransfer.getData('application/x-template')
   if (opName) {
@@ -238,8 +283,9 @@ watch(() => state.stats, (s) => {
 function loadGraph(graph) {
   const defs = state.operators || []
   const list = (graph.nodes || []).map((n, i) => {
-    const def = defs.find(o => o.op === n.op)
     const position = n.position || { x: 70 + i * 230, y: 100 + (i % 2) * 90 }
+    if (n.type === 'source') return makeSourceNode(position, n.id, n.name)
+    const def = defs.find(o => o.op === n.op)
     return makeNode(n.op, n.params, position, n.id, !!n.disabled)
   })
   const edgeList = (graph.edges || []).map((e) => ({
@@ -260,15 +306,19 @@ function loadGraph(graph) {
 onMounted(() => {
   canvasApi.addNode = (def) => addOp(def)
   canvasApi.addTemplateNode = (tpl) => addTemplateNode(tpl)
+  canvasApi.addSourceNode = () => addSourceNode()
   canvasApi.loadGraph = loadGraph
   canvasApi.toGraph = () => ({
-    nodes: getNodes.value.map(n => ({ id: n.id, op: n.data.op, params: n.data.params, disabled: !!n.data.disabled })),
+    nodes: getNodes.value.map(n => n.type === 'source'
+      ? { id: n.id, type: 'source', name: n.data.name, position: n.position }
+      : { id: n.id, op: n.data.op, params: n.data.params, disabled: !!n.data.disabled, position: n.position }),
     edges: getEdges.value.map(e => ({ source: e.source, target: e.target }))
   })
   canvasApi.removeNode = (id) => { removeNodes([id]); scheduleSync() }
   canvasApi.fit = () => fitView({ padding: 0.25 })
 
-  window.__vn = { nodes: getNodes, edges: getEdges }
+  // 调试/自动化入口
+  window.__vn = { nodes: getNodes, edges: getEdges, api: canvasApi, addSource: addSourceNode }
 })
 </script>
 
@@ -294,7 +344,10 @@ onMounted(() => {
       <template #node-op="nodeProps">
         <OpNode v-bind="nodeProps" />
       </template>
+      <template #node-source="nodeProps">
+        <SourceNode v-bind="nodeProps" />
+      </template>
     </VueFlow>
-    <div v-if="!nodes.length" class="canvas-empty">从左侧拖入算子，或双击算子快速添加</div>
+    <div v-if="!nodes.length" class="canvas-empty">从左侧拖入数据源与算子，双击算子可快速添加</div>
   </div>
 </template>
