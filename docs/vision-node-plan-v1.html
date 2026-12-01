@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>节点式 OpenCV 视觉应用 · 技术方案 v1.0</title>
+<style>
+:root{--fg:#1f2328;--muted:#667085;--line:#e6e8eb;--accent:#185FA5;--accent-bg:#E6F1FB;--code:#f6f8fa}
+*{box-sizing:border-box}
+body{margin:0;background:#f7f8fa;color:var(--fg);font:15px/1.78 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+.page{max-width:920px;margin:0 auto;padding:48px 56px 72px;background:#fff;min-height:100vh}
+.tag{display:inline-block;font-size:12px;letter-spacing:.06em;color:var(--accent);background:var(--accent-bg);padding:3px 10px;border-radius:99px}
+h1{font-size:30px;line-height:1.32;margin:18px 0 10px;font-weight:600}
+.sub{color:var(--muted);font-size:15px;margin:0}
+.meta{margin-top:16px;padding-top:14px;border-top:1px solid var(--line);font-size:13px;color:var(--muted);display:flex;gap:22px;flex-wrap:wrap}
+nav.toc{background:#fafbfc;border:1px solid var(--line);border-radius:10px;padding:16px 22px;margin:32px 0 40px;font-size:14px}
+nav.toc b{font-size:13px;color:var(--muted);letter-spacing:.04em}
+nav.toc ol{margin:8px 0 0;padding-left:20px;columns:2;column-gap:40px}
+nav.toc li{margin:5px 0}
+nav.toc a{color:var(--fg);text-decoration:none}
+nav.toc a:hover{color:var(--accent)}
+h2{font-size:21px;margin:48px 0 14px;padding-top:10px;font-weight:600;border-top:1px solid var(--line)}
+h2 .num{color:var(--accent);margin-right:10px}
+h3{font-size:16px;margin:28px 0 10px;font-weight:600}
+p{margin:10px 0}
+ul,ol{margin:10px 0;padding-left:22px}
+li{margin:5px 0}
+table{width:100%;border-collapse:collapse;font-size:14px;margin:16px 0}
+th,td{border:1px solid var(--line);padding:8px 12px;text-align:left;vertical-align:top}
+th{background:#f3f6fa;font-weight:600;color:#344054;white-space:nowrap}
+code{background:var(--code);padding:1px 5px;border-radius:4px;font:13px/1.6 ui-monospace,Consolas,"Courier New",monospace}
+pre{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:14px 16px;overflow:auto;font:13px/1.7 ui-monospace,Consolas,"Courier New",monospace;margin:14px 0}
+pre code{background:none;padding:0}
+.callout{border-left:3px solid var(--accent);background:#f7faff;padding:10px 16px;border-radius:0 8px 8px 0;margin:18px 0;font-size:14px}
+.callout.warn{border-left-color:#BA7517;background:#fdf9f2}
+.figure{margin:20px 0;border:1px solid var(--line);border-radius:10px;padding:10px;background:#fff}
+.figure figcaption{font-size:12.5px;color:var(--muted);text-align:center;margin-top:4px}
+.kv{font-size:13px;color:var(--muted)}
+footer{margin-top:56px;padding-top:18px;border-top:1px solid var(--line);font-size:12.5px;color:var(--muted);display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
+@media print{body{background:#fff}.page{padding:0;max-width:none}nav.toc{break-inside:avoid}h2{break-after:avoid}table{break-inside:auto}}
+</style>
+</head>
+<body>
+<div class="page">
+
+<header>
+  <span class="tag">技术方案 · v1.0 · 待评审</span>
+  <h1>节点式 OpenCV 视觉应用</h1>
+  <p class="sub">Vue 3 前端 + C++ 后端 · 后端直采 · 算子即节点 · 模板基准驱动</p>
+  <div class="meta"><span>日期 2026-12-01</span><span>状态 方案定稿</span><span>范围 桌面级单机应用</span></div>
+</header>
+
+<nav class="toc">
+  <b>目录</b>
+  <ol>
+    <li><a href="#s1">目标与边界</a></li>
+    <li><a href="#s2">总体架构</a></li>
+    <li><a href="#s3">资源模型</a></li>
+    <li><a href="#s4">算子体系</a></li>
+    <li><a href="#s5">图模型与执行</a></li>
+    <li><a href="#s6">前端节点编辑器</a></li>
+    <li><a href="#s7">数据流与接口</a></li>
+    <li><a href="#s8">三条关键链路</a></li>
+    <li><a href="#s9">工程结构</a></li>
+    <li><a href="#s10">里程碑</a></li>
+    <li><a href="#s11">风险与对策</a></li>
+  </ol>
+</nav>
+
+<h2 id="s1"><span class="num">1</span>目标与边界</h2>
+<h3>目标</h3>
+<ul>
+  <li>做一个“单步算子调试 + 模板比对识别”的桌面级视觉工具：把 OpenCV 单步算子封装成节点，拖拽连线即成流程。</li>
+  <li>所有图像处理在 C++ 后端完成；前端只负责编排、调参、显示，是“哑终端”。</li>
+  <li>数据源由后端直采：单张图片、视频文件（后续可扩展摄像头 / RTSP，接口不变）。</li>
+</ul>
+<h3>v1 边界（明确不做）</h3>
+<ul>
+  <li>单用户、单会话、本机运行；不做多租户与云端。</li>
+  <li>节点图限定<b>单入单出串行链</b>；存储用 DAG，规则后续可放开。</li>
+  <li>不做模型训练，只做推理（P2 阶段接 ONNX）。</li>
+</ul>
+
+<h2 id="s2"><span class="num">2</span>总体架构</h2>
+<figure class="figure">
+<svg viewBox="0 0 680 416" width="100%" role="img">
+  <title>系统总体架构</title>
+  <desc>Vue 前端、通信层、C++ 后端、OpenCV 四层</desc>
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <rect x="20" y="16" width="640" height="92" rx="14" fill="#E6F1FB" stroke="#185FA5" stroke-width="1"/>
+  <text x="36" y="42" font-size="13" font-weight="600" fill="#0C447C">Vue 3 前端（编排与显示）</text>
+  <rect x="36" y="50" width="146" height="42" rx="7" fill="#fff" stroke="#85B7EB" stroke-width="0.8"/>
+  <text x="109" y="71" font-size="12" fill="#0C447C" text-anchor="middle" dominant-baseline="central">算子库 · 模板库</text>
+  <rect x="190" y="50" width="146" height="42" rx="7" fill="#fff" stroke="#85B7EB" stroke-width="0.8"/>
+  <text x="263" y="71" font-size="12" fill="#0C447C" text-anchor="middle" dominant-baseline="central">节点画布</text>
+  <rect x="344" y="50" width="146" height="42" rx="7" fill="#fff" stroke="#85B7EB" stroke-width="0.8"/>
+  <text x="417" y="71" font-size="12" fill="#0C447C" text-anchor="middle" dominant-baseline="central">参数面板</text>
+  <rect x="498" y="50" width="146" height="42" rx="7" fill="#fff" stroke="#85B7EB" stroke-width="0.8"/>
+  <text x="571" y="71" font-size="12" fill="#0C447C" text-anchor="middle" dominant-baseline="central">结果预览</text>
+  <path d="M340 108L340 122" fill="none" stroke="#888780" stroke-width="1.5" marker-end="url(#ar)"/>
+  <rect x="20" y="124" width="640" height="66" rx="14" fill="#E1F5EE" stroke="#0F6E56" stroke-width="1"/>
+  <text x="36" y="148" font-size="13" font-weight="600" fill="#085041">通信层（localhost）</text>
+  <rect x="150" y="154" width="180" height="26" rx="6" fill="#fff" stroke="#5DCAA5" stroke-width="0.8"/>
+  <text x="240" y="167" font-size="12" fill="#085041" text-anchor="middle" dominant-baseline="central">REST 控制面</text>
+  <rect x="350" y="154" width="180" height="26" rx="6" fill="#fff" stroke="#5DCAA5" stroke-width="0.8"/>
+  <text x="440" y="167" font-size="12" fill="#085041" text-anchor="middle" dominant-baseline="central">WS 二进制数据面</text>
+  <path d="M340 190L340 204" fill="none" stroke="#888780" stroke-width="1.5" marker-end="url(#ar)"/>
+  <rect x="20" y="206" width="640" height="110" rx="14" fill="#EEEDFE" stroke="#534AB7" stroke-width="1"/>
+  <text x="36" y="230" font-size="13" font-weight="600" fill="#3C3489">C++ 后端</text>
+  <rect x="36" y="240" width="290" height="32" rx="6" fill="#fff" stroke="#AFA9EC" stroke-width="0.8"/>
+  <text x="181" y="256" font-size="12" fill="#3C3489" text-anchor="middle" dominant-baseline="central">API 路由 · 参数校验</text>
+  <rect x="354" y="240" width="290" height="32" rx="6" fill="#fff" stroke="#AFA9EC" stroke-width="0.8"/>
+  <text x="499" y="256" font-size="12" fill="#3C3489" text-anchor="middle" dominant-baseline="central">算子注册表 · 参数 Schema</text>
+  <rect x="36" y="280" width="290" height="32" rx="6" fill="#fff" stroke="#AFA9EC" stroke-width="0.8"/>
+  <text x="181" y="296" font-size="12" fill="#3C3489" text-anchor="middle" dominant-baseline="central">Pipeline 引擎（编译一次）</text>
+  <rect x="354" y="280" width="290" height="32" rx="6" fill="#fff" stroke="#AFA9EC" stroke-width="0.8"/>
+  <text x="499" y="296" font-size="12" fill="#3C3489" text-anchor="middle" dominant-baseline="central">会话 · 资产 · 帧队列</text>
+  <path d="M340 316L340 330" fill="none" stroke="#888780" stroke-width="1.5" marker-end="url(#ar)"/>
+  <rect x="20" y="332" width="640" height="64" rx="14" fill="#EAF3DE" stroke="#3B6D11" stroke-width="1"/>
+  <text x="36" y="356" font-size="13" font-weight="600" fill="#27500A">OpenCV 4.x</text>
+  <rect x="130" y="362" width="420" height="26" rx="6" fill="#fff" stroke="#97C459" stroke-width="0.8"/>
+  <text x="340" y="375" font-size="12" fill="#27500A" text-anchor="middle" dominant-baseline="central">cv::Mat 内核：imgproc · features2d · objdetect · dnn</text>
+</svg>
+<figcaption>图 1　四层架构：控制与数据分离，前端不参与任何像素运算</figcaption>
+</figure>
+<table>
+<tr><th>层</th><th>职责</th><th>选型</th></tr>
+<tr><td>前端</td><td>节点编排、参数编辑、结果显示</td><td>Vue 3 + Vite + Element Plus + Vue Flow</td></tr>
+<tr><td>通信</td><td>REST 走低频配置，WS 走逐帧图像</td><td>HTTP + WebSocket</td></tr>
+<tr><td>后端</td><td>算子注册、图编译、帧循环、资产存储</td><td>C++17 + Crow（HTTP/WS 一体）+ nlohmann/json</td></tr>
+<tr><td>引擎</td><td>单步算子实现</td><td>OpenCV 4.x</td></tr>
+</table>
+
+<h2 id="s3"><span class="num">3</span>资源模型</h2>
+<table>
+<tr><th>层</th><th>生命周期</th><th>存储</th><th>内容</th></tr>
+<tr><td>模板库</td><td>全局，独立于一切流程</td><td><code>data/templates/</code></td><td>模板图、良品图、模型文件与元数据</td></tr>
+<tr><td>流程方案</td><td>多份，可新建 / 切换</td><td><code>data/projects/</code></td><td>节点图、参数、对资产的引用</td></tr>
+<tr><td>运行会话</td><td>单次运行</td><td>内存</td><td>激活方案、数据源、帧队列、统计</td></tr>
+</table>
+<h3>三类基准（ReferenceAsset）</h3>
+<table>
+<tr><th>类型</th><th>内容</th><th>消费者</th></tr>
+<tr><td><code>image</code></td><td>模板图 / 良品基准图 / 标定板图（role 区分）</td><td>template_match、baseline_diff</td></tr>
+<tr><td><code>recipe</code></td><td>阈值、HSV 范围、几何规则、判定公差（参数快照）</td><td>全部节点可挂，支持整套切换“换料号”</td></tr>
+<tr><td><code>model</code></td><td>ONNX / Haar cascade / 字符集 / 相机内参</td><td>dnn_detect、ocr、测量类节点</td></tr>
+</table>
+<h3>引用语义</h3>
+<ul>
+  <li>节点只存 <code>assetId</code>：切换模板 = 改一个字段，下一帧生效，不重编译、不改连线。</li>
+  <li>模板可被多个流程共享；换图时 <code>version+1</code> 并传播给所有引用方。</li>
+  <li>删除资产返回引用计数，默认拒绝；强制删除后引用节点标红“资产缺失”，不会崩。</li>
+  <li>模板库与流程文件物理分离，备份 / 换机 = 拷贝 <code>data/</code> 目录。</li>
+</ul>
+<div class="callout">基准依赖速查：<b>定位产出基准（坐标），质检消费基准（比对），识别定义基准（规则），读码自带答案。</b></div>
+<table>
+<tr><th>范式</th><th>图像基准</th><th>规则配方</th><th>知识模型</th></tr>
+<tr><td>① 定位</td><td>必需（模板 / 参考图）</td><td>常用（搜索范围）</td><td>ArUco 需码字典</td></tr>
+<tr><td>② 识别</td><td>—</td><td>必需（HSV / 几何规则）</td><td>按需（分类模型）</td></tr>
+<tr><td>③ 读码</td><td>—</td><td>常用（码制）</td><td>OCR 需字符集</td></tr>
+<tr><td>④ 质检</td><td>必需（良品图 + 定位模板）</td><td>必需（判定阈值）</td><td>测量需标定</td></tr>
+</table>
+
+<h2 id="s4"><span class="num">4</span>算子体系</h2>
+<h3>节点接口</h3>
+<pre><code>struct OpInfo {              // 注册时提供，前端据此生成 UI
+  std::string op;            // "canny"
+  std::string title;         // "Canny 边缘"
+  std::string category;      // "边缘"
+  std::vector&lt;ParamDef&gt; params;
+  std::vector&lt;AssetReq&gt; requires;   // 资产依赖声明
+};
+
+class Node {
+public:
+  virtual const OpInfo&amp; info() const = 0;
+  virtual void setParams(const json&amp; p) = 0;      // 热更新
+  virtual void apply(const cv::Mat&amp; in, FrameResult&amp; out) = 0;  // 串行主链路
+  double lastMs = 0.0;                              // 耗时 → 前端
+  bool disabled = false;                            // 旁路调试
+};
+REGISTER_OP(CannyOp);</code></pre>
+<h3>参数 Schema</h3>
+<table>
+<tr><th>字段</th><th>说明</th></tr>
+<tr><td><code>key / label</code></td><td>参数名与显示名</td></tr>
+<tr><td><code>type</code></td><td>int / float / bool / enum / string</td></tr>
+<tr><td><code>control</code></td><td>slider / number / select / switch</td></tr>
+<tr><td><code>primary</code></td><td>true 时显示在节点卡片上（每个节点限 1~3 个）</td></tr>
+<tr><td><code>min / max / step</code></td><td>数值约束；前端限制 + 后端 clamp</td></tr>
+<tr><td><code>odd</code></td><td>true 表示必须奇数（高斯核等），自动修正</td></tr>
+<tr><td><code>options / default</code></td><td>枚举项与默认值</td></tr>
+</table>
+<pre><code>{"key":"low","label":"低阈值","type":"int","control":"slider","primary":true,
+ "min":0,"max":500,"step":1,"default":100}</code></pre>
+<h3>算子分级</h3>
+<table>
+<tr><th>级别</th><th>算子</th><th>说明</th></tr>
+<tr><td>P0</td><td>高斯 / 中值 / 均值、Canny、Sobel、二值 / OTSU / 自适应、膨胀 / 腐蚀 / 开 / 闭、缩放 / 旋转 / 裁剪、matchTemplate、inRange、findContours、connectedComponents、QRCodeDetector、absdiff</td><td>覆盖工业视觉约 80% 需求，全轻量</td></tr>
+<tr><td>P1</td><td>ORB + BFMatcher + findHomography、aruco、SimpleBlobDetector、HoughLinesP / HoughCircles、warpPerspective、matchShapes</td><td>鲁棒定位与几何测量</td></tr>
+<tr><td>P2</td><td>cv::dnn ONNX（YOLO / YuNet / OCR）、Haar / HOG 分类器</td><td>通用目标识别，最后接入</td></tr>
+</table>
+
+<h2 id="s5"><span class="num">5</span>图模型与执行</h2>
+<h3>约束</h3>
+<ul>
+  <li>每个节点 1 个图像输入、1 个图像输出；UI 层拦截分叉 / 合流 / 成环，后端编译再校验一次。</li>
+  <li>存储即“节点 + 边”，执行按拓扑排序；将来放开 DAG 不用改存储。</li>
+  <li>节点可 <code>disabled</code> 旁路；编译错误定位到 <code>nodeId</code>。</li>
+</ul>
+<h3>图 JSON（前后端唯一约定）</h3>
+<pre><code>{
+  "nodes": [
+    {"id":"n1","op":"gaussian","params":{"ksize":5,"sigma":1.2},"disabled":false},
+    {"id":"n2","op":"canny","params":{"low":100,"high":200},"disabled":false}
+  ],
+  "edges": [{"source":"n1","target":"n2"}]
+}</code></pre>
+<h3>执行策略</h3>
+<ul>
+  <li><b>编译一次</b>：结构变化才 <code>PUT /api/pipeline</code> 重编译；参数变化走 <code>PATCH</code>，只换节点参数。</li>
+  <li><b>双缓冲热更新</b>：新 Pipeline 建好后再原子替换，当前帧跑完旧对象再释放。</li>
+  <li><b>背压</b>：帧队列深度 = 1，处理不过来丢旧帧，保证“新鲜”而非“完整”。</li>
+  <li><b>帧内串行</b>：节点逐帧顺序执行；帧间不做流水并行（交互场景延迟优先）。</li>
+</ul>
+
+<h2 id="s6"><span class="num">6</span>前端节点编辑器</h2>
+<ul>
+  <li><b>画布</b>：Vue Flow（@vue-flow/core）。算子库 <code>dragstart</code> 写 <code>application/x-op</code>，画布 <code>drop</code> 用 <code>screenToFlowCoordinate()</code> 换算坐标建节点。</li>
+  <li><b>连线校验</b>：目标输入口已有连接 / 自连 / 成环 / 源为输出节点 → 拒绝。</li>
+  <li><b>内联调参</b>：节点卡片渲染 1~3 个 <code>primary</code> 控件；所有 input/select 必须加 <code>class="nodrag"</code>（滚轮再加 <code>nowheel</code>），否则拖滑块会把节点拖走。</li>
+  <li><b>更新节奏</b>：滑块 40ms 去抖 → PATCH；节点拖拽结束（<code>onNodeDragStop</code>）才同步布局坐标。</li>
+  <li><b>界面布局</b>：左 128 算子库 / 模板库（双 Tab）· 中 画布 · 右 264 预览（上）+ 参数（下）· 底 视频控制条 · 右下统计。</li>
+</ul>
+<h3>结果预览</h3>
+<table>
+<tr><th>查看目标</th><th>含义</th><th>实现</th></tr>
+<tr><td>最终输出（默认）</td><td>链尾节点结果</td><td>常规帧推送</td></tr>
+<tr><td>选中节点</td><td>该步中间结果</td><td>前端带 <code>preview=nodeId</code>，后端回传缓存 Mat</td></tr>
+<tr><td>原图</td><td>A/B 对比</td><td>前端保留原始帧，分割线滑动对比</td></tr>
+</table>
+<div class="callout warn">中间结果只在图片模式或视频暂停时缓存；播放中缓存 15 节点 × 1080p 会瞬间吃满内存。</div>
+
+<h2 id="s7"><span class="num">7</span>数据流与接口</h2>
+<h3>帧协议（WS 二进制）</h3>
+<pre><code>#pragma pack(push,1)
+struct FrameHeader {        // 20 字节
+  uint32_t magic;           // 0x564E4F44 "VNOD"
+  uint32_t frameId;
+  uint16_t width, height;
+  uint8_t  format;          // 1=JPEG
+  uint8_t  pad;
+  uint32_t length;          // 载荷字节数
+};
+#pragma pack(pop)
+// 一帧 = header + JPEG 载荷，一条 WS 二进制消息</code></pre>
+<figure class="figure">
+<svg viewBox="0 0 680 200" width="100%" role="img">
+  <title>单帧处理数据流</title>
+  <desc>输入图像经 Pipeline、编码后推送到前端渲染</desc>
+  <defs>
+    <marker id="ar2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <rect x="36" y="30" width="104" height="56" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.8"/>
+  <text x="88" y="52" font-size="12" font-weight="600" fill="#0C447C" text-anchor="middle" dominant-baseline="central">输入图像</text>
+  <text x="88" y="70" font-size="11" fill="#185FA5" text-anchor="middle" dominant-baseline="central">图片或视频帧</text>
+  <rect x="162" y="30" width="104" height="56" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.8"/>
+  <text x="214" y="52" font-size="12" font-weight="600" fill="#3C3489" text-anchor="middle" dominant-baseline="central">Pipeline</text>
+  <text x="214" y="70" font-size="11" fill="#534AB7" text-anchor="middle" dominant-baseline="central">节点串行 apply</text>
+  <rect x="288" y="30" width="104" height="56" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.8"/>
+  <text x="340" y="52" font-size="12" font-weight="600" fill="#3C3489" text-anchor="middle" dominant-baseline="central">结果</text>
+  <text x="340" y="70" font-size="11" fill="#534AB7" text-anchor="middle" dominant-baseline="central">Mat + findings</text>
+  <rect x="414" y="30" width="104" height="56" rx="8" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.8"/>
+  <text x="466" y="52" font-size="12" font-weight="600" fill="#085041" text-anchor="middle" dominant-baseline="central">JPEG 编码</text>
+  <text x="466" y="70" font-size="11" fill="#0F6E56" text-anchor="middle" dominant-baseline="central">20B 帧头</text>
+  <rect x="540" y="30" width="104" height="56" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.8"/>
+  <text x="592" y="52" font-size="12" font-weight="600" fill="#0C447C" text-anchor="middle" dominant-baseline="central">前端 Canvas</text>
+  <text x="592" y="70" font-size="11" fill="#185FA5" text-anchor="middle" dominant-baseline="central">仅渲染</text>
+  <path d="M140 58L158 58" fill="none" stroke="#888780" stroke-width="1.2" marker-end="url(#ar2)"/>
+  <path d="M266 58L284 58" fill="none" stroke="#888780" stroke-width="1.2" marker-end="url(#ar2)"/>
+  <path d="M392 58L410 58" fill="none" stroke="#888780" stroke-width="1.2" marker-end="url(#ar2)"/>
+  <path d="M518 58L536 58" fill="none" stroke="#888780" stroke-width="1.2" marker-end="url(#ar2)"/>
+  <path d="M592 86C592 128 214 128 214 92" fill="none" stroke="#B4B2A9" stroke-width="1" stroke-dasharray="4 3" marker-end="url(#ar2)"/>
+  <text x="400" y="122" font-size="11" fill="#888780" text-anchor="middle" font-family="sans-serif">参数 PATCH → 下一帧重跑</text>
+  <text x="36" y="176" font-size="12" fill="#888780">队列深度 1：处理不过来时丢弃旧帧，延迟不累积。</text>
+</svg>
+<figcaption>图 2　单帧数据流与调参回环</figcaption>
+</figure>
+<h3>REST 接口</h3>
+<table>
+<tr><th>方法</th><th>路径</th><th>作用</th></tr>
+<tr><td>GET</td><td><code>/api/operators</code></td><td>算子清单 + 参数 Schema</td></tr>
+<tr><td>GET / PUT</td><td><code>/api/pipeline</code></td><td>读取 / 设置节点链（触发编译）</td></tr>
+<tr><td>PATCH</td><td><code>/api/pipeline/params</code></td><td>热更新单节点参数（去抖后高频）</td></tr>
+<tr><td>POST</td><td><code>/api/source/upload</code></td><td>上传图片 / 视频 → 存盘 → 打开</td></tr>
+<tr><td>POST</td><td><code>/api/source/open</code></td><td>按本机绝对路径打开（大文件免拷贝）</td></tr>
+<tr><td>POST</td><td><code>/api/source/control</code></td><td>play / pause / seek / step / loop</td></tr>
+<tr><td>GET</td><td><code>/api/templates?q=&amp;tag=</code></td><td>模板列表（搜索 / 分组）</td></tr>
+<tr><td>POST</td><td><code>/api/templates</code></td><td>上传新建模板 / 模型</td></tr>
+<tr><td>POST</td><td><code>/api/templates/crop</code></td><td>从当前帧框选新建</td></tr>
+<tr><td>PATCH / DELETE</td><td><code>/api/templates/:id</code></td><td>改名 / 换图（version+1）/ 删除（返回引用计数）</td></tr>
+<tr><td>GET / POST</td><td><code>/api/projects</code></td><td>多方案列表 / 新建</td></tr>
+<tr><td>POST</td><td><code>/api/projects/:id/activate</code></td><td>切换激活方案</td></tr>
+<tr><td>POST</td><td><code>/api/export</code></td><td>导出当前结果图 / findings CSV</td></tr>
+<tr><td>GET</td><td><code>/api/stats</code></td><td>分辨率、fps、帧号、节点耗时</td></tr>
+<tr><td>WS</td><td><code>/ws</code></td><td>二进制结果帧 + 文本状态消息</td></tr>
+</table>
+
+<h2 id="s8"><span class="num">8</span>三条关键链路</h2>
+<h3>定位（模板匹配）</h3>
+<pre><code>灰度 → 高斯 → matchTemplate(模板资产, 阈值 0.8) → NMS 抑制 → 输出框 + 分数 → 画框</code></pre>
+<h3>质检（良品比对，必须先对齐）</h3>
+<pre><code>灰度 → matchTemplate(定位模板) → 由匹配结果求仿射
+     → warpPerspective 对齐 → absdiff(良品图) → 阈值
+     → 开运算去噪 → 面积过滤 → OK / NG + 缺陷框</code></pre>
+<div class="callout warn">良品图是在特定位姿下拍的：当前帧偏 2px 就会满屏差分。质检链的第一步必须是定位配准，模板匹配在此处的作用是“对齐”而非“识别”。</div>
+<h3>读码</h3>
+<pre><code>灰度 → 对比度增强 → QRCodeDetector.detectAndDecodeMulti → 文本输出（数据端口，供导出）</code></pre>
+
+<h2 id="s9"><span class="num">9</span>工程结构</h2>
+<pre><code>vision-app/
+├─ backend/
+│  ├─ CMakeLists.txt
+│  └─ src/
+│     ├─ main.cpp                 入口：HTTP/WS 服务 + 托管前端静态页
+│     ├─ api.cpp/.h               REST 路由
+│     ├─ ws_hub.cpp/.h            帧推送（二进制 + 文本分型）
+│     ├─ engine/
+│     │  ├─ node.h                Node 基类 + OpInfo + 注册宏
+│     │  ├─ pipeline.cpp/.h       compile / run / 双缓冲热更新
+│     │  ├─ ops/                  P0 算子实现
+│     │  ├─ image_source.*        单图：按需重跑
+│     │  ├─ video_source.*        视频：节拍读取 + 控制
+│     │  └─ assets.*              模板 / 配方 / 模型资产库
+│     └─ session.cpp/.h           源 + 管线 + 编码 + 统计
+└─ frontend/
+   ├─ package.json / vite.config.js
+   └─ src/
+      ├─ App.vue · api.js
+      ├─ components/
+      │  ├─ OpPalette.vue        算子库 / 模板库（双 Tab，拖拽源）
+      │  ├─ FlowCanvas.vue       Vue Flow 画布 + 连线校验
+      │  ├─ OpNode.vue           节点卡片（内联参数 · 耗时 · 缩略图）
+      │  ├─ ParamPanel.vue       Schema → 表单
+      │  ├─ PreviewPanel.vue     结果预览（缩放 / 对比 / 全屏）
+      │  ├─ VideoBar.vue         播放控制
+      │  └─ StatsPanel.vue       统计信息
+      └─ composables/
+         ├─ useGraph.js          Vue Flow ↔ graph JSON
+         └─ usePipeline.js       PUT/PATCH 调度 + 去抖</code></pre>
+
+<h2 id="s10"><span class="num">10</span>里程碑</h2>
+<table>
+<tr><th>阶段</th><th>内容</th><th>验收标准</th></tr>
+<tr><td>P1 契约层</td><td>operators / pipeline / templates / projects 四组 API；3 个算子</td><td>curl 能建链、跑单图、回帧</td></tr>
+<tr><td>P2 画布</td><td>Vue Flow 拖拽 + 连线 + 内联调参 + 参数面板</td><td>图片模式端到端可调参出图</td></tr>
+<tr><td>P3 模板与识别</td><td>模板库页面、框选建模板、拖模板生成匹配节点</td><td>图上标出多个目标 + 命中数</td></tr>
+<tr><td>P4 视频与交付</td><td>播放控制、节拍读取、丢帧、打包</td><td>25fps 视频稳定播放，双击 exe 可用</td></tr>
+</table>
+
+<h2 id="s11"><span class="num">11</span>风险与对策</h2>
+<table>
+<tr><th>风险</th><th>影响</th><th>对策</th></tr>
+<tr><td>算子数量膨胀</td><td>工期失控</td><td>Schema 驱动复制式封装；P0 优先，分批交付</td></tr>
+<tr><td>模板匹配对旋转/缩放失效</td><td>定位不准</td><td>节点提供角度/尺度枚举参数，按需开启；鲁棒场景走 ORB + 单应</td></tr>
+<tr><td>质检未对齐就差分</td><td>满屏误报</td><td>链路强制“定位 → 对齐 → 差分”，文档与模板固定此顺序</td></tr>
+<tr><td>Vue Flow 交互坑</td><td>拖滑块拖走节点</td><td>控件统一加 <code>nodrag</code> / <code>nowheel</code>，封装成组件规范</td></tr>
+<tr><td>中间结果缓存爆内存</td><td>大图播放卡死</td><td>仅图片模式 / 暂停时缓存；播放中只回链尾</td></tr>
+<tr><td>长耗时参数卡死服务</td><td>界面无响应</td><td>单帧限时中断，节点标红并提示参数</td></tr>
+</table>
+
+<footer>
+  <span>节点式 OpenCV 视觉应用 · 技术方案 v1.0</span>
+  <span>2026-12-01 · 内部评审用</span>
+</footer>
+</div>
+</body>
+</html>

@@ -1,1 +1,165 @@
-# viewOpencv
+# Vision Node
+
+节点式 OpenCV 视觉应用：**Electron + Vue 3 + Element Plus + Vue Flow** 前端，**C++17 + OpenCV 5.0** 后端。
+后端直采图片 / 视频，OpenCV 单步算子封装为节点，拖拽串成流水线，逐帧串行处理并实时回显。
+
+## 现在能做什么
+
+- 打开**图片**或**视频**（播放 / 暂停 / 单步 / 拖动进度 / 循环）
+- 从左侧算子库**拖拽或双击**添加节点，自动接到链尾；连线可手改（单入单出校验）
+- 节点卡片上**直接调参**（滑块），右侧面板调全部参数；改参 70ms 去抖后热更新
+- 每个节点显示**单帧耗时**，模板节点显示命中数与最高分
+- **模板库**：从预览区框选建模板、上传模板、删除；拖模板到画布即生成匹配节点
+- **保存 / 加载方案**（JSON）
+- 结果经 WebSocket 二进制帧实时回显，含帧号 / 分辨率 / 总耗时
+
+## 目录
+
+```
+vision-app/
+├─ CMakeLists.txt
+├─ start-app.bat            桌面应用启动（Electron）
+├─ start.bat                浏览器模式启动（后端 + 默认浏览器）
+├─ backend/src/
+│  ├─ main.cpp              入口
+│  ├─ session.h/.cpp        图片/视频双源 + 管线 + JPEG 编码 + 统计
+│  ├─ http_server.h/.cpp    Beast HTTP/WS、路由、静态页、视频泵
+│  └─ engine/
+│     ├─ node.h             Node 基类 / ParamDef / 注册表
+│     ├─ ops.h              7 个算子（含 template_match）
+│     ├─ pipeline.h         单链校验、编译、逐帧执行
+│     ├─ assets.h           模板资产库（PNG + index.json）
+│     └─ video_source.h     视频读取线程 + 播放控制
+├─ frontend/
+│  ├─ package.json / vite.config.js
+│  ├─ electron/main.cjs     Electron 主进程（拉起后端 + 加载页面）
+│  ├─ electron/smoke*.cjs   自动化冒烟脚本
+│  └─ src/
+│     ├─ App.vue            顶栏 / 三栏布局 / 文件与方案
+│     ├─ store.js           共享状态（operators / templates / stats / source）
+│     ├─ components/
+│     │  ├─ OpPalette.vue   算子库 + 模板库（拖拽源）
+│     │  ├─ FlowCanvas.vue  Vue Flow 画布（store API 驱动）
+│     │  ├─ OpNode.vue      节点卡片（内联滑块 / 模板缩略图 / 耗时）
+│     │  ├─ ParamPanel.vue  全参数表单
+│     │  ├─ PreviewPanel.vue 结果预览 + 框选 + WS 收帧
+│     │  └─ VideoBar.vue    视频控制条
+│     └─ styles.css
+├─ web/                     前端构建产物（后端托管）
+├─ data/
+│  ├─ templates/            模板库（tN.png + index.json）
+│  ├─ uploads/              上传的图片
+│  ├─ videos/               上传的视频（ASCII 文件名）
+│  └─ samples/test.avi      测试视频（tools/make_test_video 生成）
+└─ tools/
+   ├─ ws_test.js            WS 收帧测试
+   └─ make_test_video.cpp   测试视频生成器
+```
+
+## 环境
+
+| 项 | 版本 / 路径 |
+|---|---|
+| OpenCV | 5.0.0 · `D:/opencv/build`（opencv_world500） |
+| Boost | 1.70 · `E:/libs/boost_1_70_0`（仅 header-only 的 Beast） |
+| 编译器 | VS2019 · MSVC 14.29 |
+| CMake | 3.20 |
+| Node | 22 / npm 12 |
+
+## 构建
+
+**后端**
+
+```bash
+cmake -S . -B build -G "Visual Studio 16 2019" -A x64 \
+      -DOpenCV_DIR=D:/opencv/build -DBOOST_ROOT=E:/libs/boost_1_70_0
+env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy \
+    cmake --build build --config Release
+```
+
+**前端**
+
+```bash
+cd frontend
+npm install
+npm run build          # 输出到 ../web
+```
+
+## 运行
+
+| 方式 | 操作 |
+|---|---|
+| **桌面应用（推荐）** | 双击 `start-app.bat` → Electron 自动拉起后端并打开窗口 |
+| 浏览器 | 双击 `start.bat` → 后端 + 默认浏览器打开 `http://127.0.0.1:8848` |
+| 开发模式 | 后端运行后，`cd frontend && npm run dev`（Vite 5173，代理到 8848） |
+
+关闭 Electron 窗口时，由它拉起的后端会一并退出。
+
+## 接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | 健康检查 |
+| GET | `/api/operators` | 算子清单 + 参数 Schema |
+| GET / PUT | `/api/pipeline` | 读取 / 设置节点链（触发编译） |
+| PATCH | `/api/pipeline/params` | `{nodeId, params}` 热更新单节点参数 |
+| POST | `/api/source/upload?name=x` | 原始字节上传图片或视频 |
+| POST | `/api/source/open` | `{path}` 按本机路径打开（视频中文路径自动复制规避） |
+| GET | `/api/source/state` | 源类型 / 分辨率 / 播放状态 / 帧号 / fps |
+| POST | `/api/source/control` | `play` `pause` `toggle` `seek` `step` `loop` `reprocess` |
+| GET | `/api/templates` | 模板列表 |
+| POST | `/api/templates?name=&group=` | 上传新建模板 |
+| POST | `/api/templates/crop` | `{name,x,y,w,h}` 从当前帧框选建模板 |
+| GET | `/api/templates/:id/thumb` | 缩略图（PNG） |
+| DELETE | `/api/templates/:id` | 删除模板 |
+| GET | `/api/stats` | 最近一帧统计 |
+| POST | `/api/export` | `{path}` 导出结果 |
+| WS | `/ws` | 二进制帧 + JSON 统计文本 |
+
+### 帧协议（20 字节头 + JPEG）
+
+```
+0  magic   uint32  0x444F4E56 ("VNOD" LE)
+4  frameId uint32
+8  width   uint16
+10 height  uint16
+12 format  uint8   1 = JPEG
+13 pad     3 bytes
+16 length  uint32
+20 ...    JPEG
+```
+
+## 已验证
+
+- [x] 1920×1200 图片：gray → gaussian → canny 热态 **7.9ms**
+- [x] 640×360 / 25fps 视频：播放、暂停、单步、seek、循环、帧号推进正常
+- [x] 模板匹配链路：框选建模板 → 拖入画布 → 画框 + `命中 5 · 最高 1.00`
+- [x] UI 改参（`onParam` → PATCH）：后端 graph 中 `sigma` 同步为 2.5
+- [x] 双击算子自动加节点并接链尾：3 节点 → 4 节点，边 2 → 3，后端同步
+- [x] 点击模板卡片：新增 `template_match` 节点并绑定 `asset=t1`，自动连线
+- [x] Electron 主进程自检：拉起后端 → 页面加载成功 → 退出时回收后端
+- [x] 模板库持久化（重启后 index.json 恢复）
+
+自动化冒烟：`frontend/electron/smoke.cjs`（页面结构）、`smoke2/3`（图同步）、`smoke4`（改参与模板）。
+运行需去掉环境变量：`env -u ELECTRON_RUN_AS_NODE electron electron/smoke.cjs`。
+
+## 已知限制
+
+1. **模板匹配性能**：640×360 + 120×120 模板约 25ms/帧；1080p 需加 ROI 或降采样（未做）。
+2. **中间结果预览**（点节点看该步输出）尚未实现，当前只回链尾结果。
+3. **多方案**仅支持导出/导入 JSON，没有方案列表与切换 UI。
+4. **未打安装包**：`npm run app` 可用；electron-builder 未配置。
+5. 算子链限定**单入单出**；分叉/合流/成环在前端与后端双重拦截。
+6. 算法库路径写死在 `CMakeLists.txt` 与 `start-app.bat`，换机需修改。
+
+## Windows 踩坑记录
+
+| 现象 | 原因 / 解法 |
+|---|---|
+| `MSB6001 字典中的关键字重复` | 环境同时有 `HTTPS_PROXY` 与 `https_proxy`，构建前 `env -u` 去掉 |
+| `LNK1104 libboost_date_time...` | Boost 自动链接，加 `BOOST_ALL_NO_LIB` |
+| `require('electron')` 为 undefined | 环境变量 `ELECTRON_RUN_AS_NODE=1`，启动前 `env -u` |
+| npm 12 拦截安装脚本 | `node node_modules/esbuild/install.js`、`node node_modules/electron/install.js` |
+| 中文路径 `cv::imread` 失败 | 统一 `std::filesystem::u8path` + 流式读写 |
+| 中文路径 `cv::VideoCapture` 失败 | 上传/打开时复制到 `data/videos` 的 ASCII 文件名 |
+| Vue Flow 边不显示 | 直接改 `edges` 数组无效，必须用 `useVueFlow()` 的 `setEdges/addEdges` store API |

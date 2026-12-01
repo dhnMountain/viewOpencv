@@ -1,0 +1,206 @@
+#include "session.h"
+
+#include <opencv2/imgcodecs.hpp>
+
+Session::Session() {
+    graph_ = json::parse(R"({
+      "nodes": [
+        {"id":"n1","op":"gray"},
+        {"id":"n2","op":"gaussian","params":{"ksize":5,"sigma":1.2}},
+        {"id":"n3","op":"canny","params":{"low":100,"high":200}}
+      ],
+      "edges": [
+        {"source":"n1","target":"n2"},
+        {"source":"n2","target":"n3"}
+      ]
+    })");
+    std::string err;
+    pipe_.compile(graph_, err);
+}
+
+void Session::setImage(const cv::Mat& image, const std::string& name) {
+    std::lock_guard<std::mutex> lk(m_);
+    if (video_) {
+        video_->close();
+        video_.reset();
+    }
+    src_ = image.clone();
+    lastOut_.release();
+    frameId_ = 0;
+    sourceName_ = name;
+}
+
+bool Session::openVideo(const std::string& path, std::string& err) {
+    auto player = std::make_unique<VideoPlayer>();
+    if (!player->open(path, err)) return false;
+    std::lock_guard<std::mutex> lk(m_);
+    video_ = std::move(player);
+    src_.release();
+    lastOut_.release();
+    frameId_ = 0;
+    sourceName_ = path;
+    return true;
+}
+
+bool Session::isVideo() const {
+    std::lock_guard<std::mutex> lk(m_);
+    return video_ && video_->isOpen();
+}
+
+bool Session::hasSource() const {
+    std::lock_guard<std::mutex> lk(m_);
+    if (video_ && video_->isOpen()) return true;
+    return !src_.empty();
+}
+
+bool Session::videoPlaying() const {
+    std::lock_guard<std::mutex> lk(m_);
+    return video_ && video_->isOpen() && video_->playing();
+}
+
+double Session::videoFps() const {
+    std::lock_guard<std::mutex> lk(m_);
+    return video_ ? video_->fps() : 0.0;
+}
+
+json Session::sourceState() const {
+    std::lock_guard<std::mutex> lk(m_);
+    if (video_ && video_->isOpen()) {
+        json j = video_->state();
+        j["name"] = sourceName_;
+        return j;
+    }
+    if (!src_.empty()) {
+        return {{"type", "image"}, {"width", src_.cols}, {"height", src_.rows},
+                {"channels", src_.channels()}, {"name", sourceName_}};
+    }
+    return {{"type", "none"}};
+}
+
+std::string Session::control(const std::string& action, const json& body) {
+    std::lock_guard<std::mutex> lk(m_);
+    if (!video_ || !video_->isOpen()) {
+        if (action == "reprocess") return {};
+        return "当前不是视频源";
+    }
+    if (action == "play") video_->play();
+    else if (action == "pause") video_->pause();
+    else if (action == "toggle") {
+        if (video_->playing()) video_->pause();
+        else video_->play();
+    } else if (action == "seek") {
+        video_->seek(body.value("frame", 0));
+    } else if (action == "step") {
+        video_->step(body.value("delta", 1));
+    } else if (action == "loop") {
+        video_->setLoop(body.value("loop", true));
+    } else if (action == "reprocess") {
+        // 交给调用方推帧
+    } else {
+        return "未知 action: " + action;
+    }
+    return {};
+}
+
+cv::Mat Session::sourceImage() {
+    std::lock_guard<std::mutex> lk(m_);
+    if (video_ && video_->isOpen()) {
+        int idx = 0;
+        return video_->latest(idx);
+    }
+    return src_;
+}
+
+std::string Session::setGraph(const json& graph) {
+    Pipeline next;
+    std::string err;
+    if (!next.compile(graph, err)) return err;
+    std::lock_guard<std::mutex> lk(m_);
+    pipe_ = std::move(next);
+    graph_ = graph;
+    lastStats_ = json::object();
+    return {};
+}
+
+std::string Session::patchParams(const std::string& nodeId, const json& params) {
+    std::lock_guard<std::mutex> lk(m_);
+    Node* node = pipe_.find(nodeId);
+    if (!node) return "节点不存在: " + nodeId;
+
+    if (graph_.contains("nodes")) {
+        for (auto& n : graph_["nodes"]) {
+            if (n.value("id", "") == nodeId) {
+                if (!n.contains("params") || !n["params"].is_object()) n["params"] = json::object();
+                for (auto it = params.begin(); it != params.end(); ++it) n["params"][it.key()] = it.value();
+                node->setParams(n["params"]);
+                break;
+            }
+        }
+    }
+    return {};
+}
+
+json Session::graph() const {
+    std::lock_guard<std::mutex> lk(m_);
+    return graph_;
+}
+
+json Session::lastStats() const {
+    std::lock_guard<std::mutex> lk(m_);
+    return lastStats_;
+}
+
+bool Session::encodeFrame(std::string& jpeg, json& stats, std::string& err) {
+    std::lock_guard<std::mutex> lk(m_);
+    err.clear();
+
+    cv::Mat frame;
+    bool isVid = false;
+    int vIdx = 0;
+    if (video_ && video_->isOpen()) {
+        frame = video_->latest(vIdx);
+        isVid = true;
+    } else {
+        frame = src_;
+    }
+    if (frame.empty()) {
+        err = "尚未加载图像或视频";
+        return false;
+    }
+
+    cv::Mat out;
+    json st;
+    std::string runErr;
+    if (!pipe_.run(frame, out, st, runErr)) {
+        err = runErr;
+        return false;
+    }
+
+    std::vector<uchar> buf;
+    std::vector<int> params{cv::IMWRITE_JPEG_QUALITY, 85};
+    if (!cv::imencode(".jpg", out, buf, params) || buf.empty()) {
+        err = "JPEG 编码失败";
+        return false;
+    }
+
+    jpeg.assign(reinterpret_cast<const char*>(buf.data()), buf.size());
+    lastOut_ = out;
+    ++frameId_;
+    st["frameId"] = frameId_;
+    st["width"] = out.cols;
+    st["height"] = out.rows;
+    st["srcWidth"] = frame.cols;
+    st["srcHeight"] = frame.rows;
+    st["channels"] = out.channels();
+    st["jpegBytes"] = static_cast<int>(buf.size());
+    st["source"] = isVid ? "video" : "image";
+    if (isVid) st["frameIndex"] = vIdx;
+    lastStats_ = st;
+    stats = st;
+    return true;
+}
+
+cv::Mat Session::lastOutput() const {
+    std::lock_guard<std::mutex> lk(m_);
+    return lastOut_;
+}

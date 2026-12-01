@@ -1,0 +1,55 @@
+#include "engine/ops.h"
+#include "http_server.h"
+#include "session.h"
+
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+int main(int argc, char** argv) {
+#ifdef _WIN32
+    SetConsoleOutputCP(CP_UTF8);
+#endif
+
+    unsigned short port = 8848;
+    std::string webRoot;
+
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a == "--port" && i + 1 < argc) {
+            port = static_cast<unsigned short>(std::atoi(argv[++i]));
+        } else if (a == "--web" && i + 1 < argc) {
+            webRoot = argv[++i];
+        }
+    }
+
+    ops::registerAll();
+
+    if (webRoot.empty()) {
+        for (const char* c : {"web", "../web", "../../web", "../../../web"}) {
+            if (std::filesystem::exists(std::filesystem::path(c) / "index.html")) {
+                webRoot = c;
+                break;
+            }
+        }
+    }
+    if (webRoot.empty()) webRoot = "web";
+
+    std::filesystem::path dataRoot = std::filesystem::path(webRoot).parent_path() / "data";
+    AssetStore::instance().init((dataRoot / "templates").string());
+
+    Session session;
+    WsHub hub;
+    Server server(session, hub, webRoot, dataRoot.string());
+
+    std::cout << "Vision Node backend | OpenCV " << CV_VERSION << "\n";
+    std::cout << "web : " << webRoot << "\n";
+    std::cout << "data: " << dataRoot.string() << "\n";
+
+    server.run(port);
+    return 0;
+}

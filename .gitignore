@@ -1,0 +1,28 @@
+# 构建产物
+build/
+build_log.txt
+*.exe
+
+# 前端依赖与本地缓存
+frontend/node_modules/
+frontend/.npm-cache/
+web/
+dist/
+
+# 运行时数据（用户上传 / 模板 / 视频）
+data/uploads/
+data/videos/
+data/templates/
+data/samples/*.avi
+
+# 测试临时文件
+tools/frame_test.jpg
+tools/match_test.jpg
+tools/t1_thumb.png
+*.log
+
+# 系统
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,150 @@
+#pragma once
+#include <opencv2/opencv.hpp>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <functional>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+using json = nlohmann::json;
+
+// ---------- 参数与算子描述 ----------
+struct ParamDef {
+    std::string key;
+    std::string label;
+    std::string type;      // int | float | bool | enum | string
+    std::string control;   // slider | number | select | switch
+    bool primary = false;  // true = 显示在节点卡片上
+    double min = 0.0;
+    double max = 0.0;
+    double step = 1.0;
+    bool odd = false;      // 必须为奇数（高斯核等）
+    json options = json::array();
+    json def = nullptr;
+};
+
+struct OpInfo {
+    std::string op;
+    std::string title;
+    std::string category;
+    std::vector<ParamDef> params;
+};
+
+struct FrameResult {
+    cv::Mat image;
+    json findings = json::array();
+    json stats = json::object();
+};
+
+// ---------- 节点基类 ----------
+class Node {
+public:
+    virtual ~Node() = default;
+    virtual const OpInfo& info() const = 0;
+    virtual void setParams(const json& params) = 0;
+    virtual void apply(const cv::Mat& in, cv::Mat& out, json& stats) = 0;
+
+    double lastMs = 0.0;
+    bool disabled = false;
+};
+
+// ---------- 参数取值助手（带默认值与钳制） ----------
+inline int pInt(const json& p, const char* key, int def, int lo = INT_MIN, int hi = INT_MAX) {
+    int v = def;
+    if (p.is_object() && p.contains(key) && p[key].is_number_integer())
+        v = p[key].get<int>();
+    return std::clamp(v, lo, hi);
+}
+
+inline double pNum(const json& p, const char* key, double def, double lo = -1e18, double hi = 1e18) {
+    double v = def;
+    if (p.is_object() && p.contains(key) && p[key].is_number())
+        v = p[key].get<double>();
+    return std::clamp(v, lo, hi);
+}
+
+inline bool pBool(const json& p, const char* key, bool def) {
+    if (p.is_object() && p.contains(key) && p[key].is_boolean())
+        return p[key].get<bool>();
+    return def;
+}
+
+inline std::string pStr(const json& p, const char* key, const std::string& def) {
+    if (p.is_object() && p.contains(key) && p[key].is_string())
+        return p[key].get<std::string>();
+    return def;
+}
+
+// 奇数钳制：越界先夹紧，偶数自动修正
+inline int oddInt(int v, int lo, int hi) {
+    v = std::clamp(v, lo, hi);
+    if (v % 2 == 0) {
+        if (v + 1 <= hi) v += 1;
+        else v -= 1;
+    }
+    return std::max(v, 1);
+}
+
+// ---------- Schema 序列化 ----------
+inline json schemaOf(const OpInfo& info) {
+    json j;
+    j["op"] = info.op;
+    j["title"] = info.title;
+    j["category"] = info.category;
+    j["params"] = json::array();
+    for (const auto& p : info.params) {
+        json o;
+        o["key"] = p.key;
+        o["label"] = p.label;
+        o["type"] = p.type;
+        o["control"] = p.control;
+        o["primary"] = p.primary;
+        if (p.type == "int" || p.type == "float") {
+            o["min"] = p.min;
+            o["max"] = p.max;
+            o["step"] = p.step;
+            if (p.odd) o["odd"] = true;
+        }
+        if (p.type == "enum") o["options"] = p.options;
+        o["default"] = p.def;
+        j["params"].push_back(std::move(o));
+    }
+    return j;
+}
+
+// ---------- 算子注册表 ----------
+class Registry {
+public:
+    static Registry& instance() {
+        static Registry r;
+        return r;
+    }
+
+    void add(const std::string& op, std::function<std::unique_ptr<Node>()> factory) {
+        if (factories_.count(op)) return;
+        factories_[op] = std::move(factory);
+        order_.push_back(op);
+    }
+
+    std::unique_ptr<Node> create(const std::string& op) const {
+        auto it = factories_.find(op);
+        if (it == factories_.end()) return nullptr;
+        return it->second();
+    }
+
+    json describe() const {
+        json arr = json::array();
+        for (const auto& op : order_) {
+            auto node = create(op);
+            if (node) arr.push_back(schemaOf(node->info()));
+        }
+        return arr;
+    }
+
+private:
+    std::unordered_map<std::string, std::function<std::unique_ptr<Node>()>> factories_;
+    std::vector<std::string> order_;
+};
