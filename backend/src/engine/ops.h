@@ -1,48 +1,14 @@
 #pragma once
 #include "assets.h"
 #include "node.h"
+#include "param.h"
 
 #include <opencv2/imgproc.hpp>
 #include <sstream>
 
 namespace ops {
 
-// 参数构造助手
-inline ParamDef mkInt(const char* key, const char* label, int min, int max, int def,
-                     const char* type = "int", const char* control = "slider",
-                     bool primary = false, bool odd = false) {
-    ParamDef d;
-    d.key = key; d.label = label; d.type = type; d.control = control;
-    d.min = min; d.max = max; d.step = 1; d.def = def;
-    d.primary = primary; d.odd = odd;
-    return d;
-}
-
-inline ParamDef mkFloat(const char* key, const char* label, double min, double max, double def,
-                       double step = 0.1, bool primary = false) {
-    ParamDef d;
-    d.key = key; d.label = label; d.type = "float"; d.control = "slider";
-    d.min = min; d.max = max; d.step = step; d.def = def; d.primary = primary;
-    return d;
-}
-
-inline ParamDef mkEnum(const char* key, const char* label, std::vector<std::string> opts,
-                      const char* def, bool primary = false) {
-    ParamDef d;
-    d.key = key; d.label = label; d.type = "enum"; d.control = "select";
-    d.options = json::array();
-    for (auto& o : opts) d.options.push_back(o);
-    d.def = def; d.primary = primary;
-    return d;
-}
-
-inline ParamDef mkBool(const char* key, const char* label, bool def) {
-    ParamDef d;
-    d.key = key; d.label = label; d.type = "bool"; d.control = "switch";
-    d.def = def;
-    return d;
-}
-
+// 参数构造与通道助手统一来自 param.h
 // ---------- 灰度化 ----------
 class GrayOp : public Node {
 public:
@@ -312,14 +278,77 @@ private:
     bool draw_ = true;
 };
 
+} // namespace ops
+
+// ---------- 分类算子实现（每个文件内部自行开 namespace ops） ----------
+#include "ops_color.h"
+#include "ops_filter.h"
+#include "ops_edge.h"
+#include "ops_morph.h"
+#include "ops_segment.h"
+#include "ops_shape.h"
+#include "ops_geo.h"
+#include "ops_detect.h"
+#include "ops_video.h"
+#include "ops_analysis.h"
+#include "ops_draw.h"
+#include "ops_photo.h"
+
+namespace ops {
+
+// 注册顺序决定前端算子库的分组顺序
 inline void registerAll() {
     auto& r = Registry::instance();
+
+    // 色彩
     r.add("gray",      [] { return std::make_unique<GrayOp>(); });
-    r.add("gaussian",  [] { return std::make_unique<GaussianOp>(); });
-    r.add("canny",     [] { return std::make_unique<CannyOp>(); });
-    r.add("threshold", [] { return std::make_unique<ThresholdOp>(); });
-    r.add("resize",    [] { return std::make_unique<ResizeOp>(); });
     r.add("invert",    [] { return std::make_unique<InvertOp>(); });
+    registerColorOps(r);
+
+    // 增强
+    registerEnhanceOps(r);
+
+    // 滤波
+    r.add("gaussian",  [] { return std::make_unique<GaussianOp>(); });
+    registerFilterOps(r);
+
+    // 边缘
+    r.add("canny",     [] { return std::make_unique<CannyOp>(); });
+    registerEdgeOps(r);
+
+    // 形态学
+    registerMorphOps(r);
+
+    // 阈值
+    r.add("threshold", [] { return std::make_unique<ThresholdOp>(); });
+    registerSegmentOps(r);
+
+    // 分割
+    registerSplitOps(r);
+
+    // 形状分析
+    registerShapeOps(r);
+
+    // 几何
+    r.add("resize",    [] { return std::make_unique<ResizeOp>(); });
+    registerGeoOps(r);
+
+    // 检测
+    registerDetectOps(r);
+
+    // 视频 / 运动
+    registerVideoOps(r);
+
+    // 分析
+    registerAnalysisOps(r);
+
+    // 绘制
+    registerDrawOps(r);
+
+    // 修复
+    registerRestoreOps(r);
+
+    // 匹配
     r.add("template_match", [] { return std::make_unique<TemplateMatchOp>(); });
 }
 
