@@ -6,7 +6,7 @@ import {
   PartlyCloudy, BrushFilled, EditPen, Sell, Lightning, WindPower,
   Cloudy, MostlyCloudy, Filter, Magnet, Box, Grid, Umbrella, Collection,
   DataLine, TrendCharts, ArrowDownBold, Odometer, Minus,
-  Compass, Share, Pouring,
+  Compass, Share, Pouring, Rank, CopyDocument,
   SemiSelect, Select,
   Scissor, Guide,
   Flag, FullScreen, Football,
@@ -34,7 +34,9 @@ export const CATEGORY_ICONS = {
   分析: PieChart,
   绘制: Edit,
   修复: FirstAidKit,
-  匹配: Search
+  匹配: Search,
+  复合: Connection,
+  双图: Share
 }
 
 export const OP_ICONS = {
@@ -150,7 +152,21 @@ export const OP_ICONS = {
   inpaint: FirstAidKit,
 
   // 匹配
-  template_match: Search
+  template_match: Search,
+
+  // 复合
+  edge_pipeline: TrendCharts,
+  binarize_clean: Brush,
+  blob_count: Grape,
+  enhance_auto: MagicStick,
+  shape_locate: Aim,
+  code_scan: Stamp,
+
+  // 双图
+  blend: Operation,
+  concat: Rank,
+  seamless_clone: CopyDocument,
+  accumulate_product: DataLine
 }
 
 export function iconOf(op, category) {

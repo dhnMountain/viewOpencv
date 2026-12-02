@@ -1,6 +1,8 @@
 #pragma once
+#include "assets.h"
 #include "param.h"
 
+#include <algorithm>
 #include <opencv2/imgproc.hpp>
 
 namespace ops {
@@ -194,11 +196,485 @@ private:
     bool logScale_ = true;
 };
 
+// ---------- 积分图 ----------
+class IntegralOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"integral", "积分图", "分析",
+                        {mkBool("normalize", "归一化显示", true),
+                         mkEnum("mode", "输出", {"image", "stats"}, "image", true)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        norm_ = pBool(p, "normalize", true);
+        mode_ = pStr(p, "mode", "image");
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat gray = asGray(in), integ;
+        cv::integral(gray, integ, CV_32F);
+        const double total = integ.at<float>(integ.rows - 1, integ.cols - 1);
+        const double mean = total / static_cast<double>(gray.total());
+
+        if (mode_ == "stats") {
+            // 只输出统计：用一张小卡片显示总量与均值，方便串到下一级
+            cv::Mat canvas(120, 420, CV_8UC3, cv::Scalar(24, 26, 32));
+            drawTag(canvas, cv::Point(14, 40), "sum  " + fmtNum(total, 0),
+                    cv::Scalar(200, 210, 225), 0.7);
+            drawTag(canvas, cv::Point(14, 84), "mean " + fmtNum(mean, 2),
+                    cv::Scalar(200, 210, 225), 0.7);
+            out = canvas;
+        } else {
+            if (norm_) cv::normalize(integ, out, 0, 255, cv::NORM_MINMAX, CV_8U);
+            else integ.convertTo(out, CV_8U);
+        }
+        stats["sum"] = total;
+        stats["mean"] = mean;
+    }
+private:
+    bool norm_ = true;
+    std::string mode_ = "image";
+};
+
+// ---------- 直方图比较 ----------
+class CompareHistOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"compare_hist", "直方图比较", "分析",
+                        {assetParam(),
+                         mkEnum("method", "度量", {"corr", "chi", "intersect", "bhatt"}, "corr", true),
+                         mkInt("bins", "分箱数", 8, 256, 64, "int", "slider", true)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        assetId_ = pStr(p, "asset", "");
+        method_ = pStr(p, "method", "corr");
+        bins_ = pInt(p, "bins", 64, 8, 256);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat ref = AssetStore::instance().image(assetId_);
+        if (ref.empty()) {
+            out = in;
+            stats["error"] = "模板缺失: " + assetId_;
+            return;
+        }
+        cv::Mat h1 = histOf(asGray(ref)), h2 = histOf(asGray(in));
+        const int m = method_ == "chi"       ? cv::HISTCMP_CHISQR
+                    : method_ == "intersect" ? cv::HISTCMP_INTERSECT
+                    : method_ == "bhatt"     ? cv::HISTCMP_BHATTACHARYYA
+                                             : cv::HISTCMP_CORREL;
+        const double score = cv::compareHist(h1, h2, m);
+
+        // 两条曲线叠在一张图上对比
+        const int W = 512, H = 240, PAD = 16;
+        cv::Mat canvas(H, W, CV_8UC3, cv::Scalar(24, 26, 32));
+        double mx = 0;
+        mx = std::max(mx, static_cast<double>(*std::max_element(h1.begin<float>(), h1.end<float>())));
+        mx = std::max(mx, static_cast<double>(*std::max_element(h2.begin<float>(), h2.end<float>())));
+        auto plot = [&](const cv::Mat& h, const cv::Scalar& c) {
+            std::vector<cv::Point> pts;
+            for (int i = 0; i < bins_; ++i) {
+                const float v = h.at<float>(i);
+                pts.emplace_back(i * W / std::max(1, bins_ - 1),
+                                 H - PAD - static_cast<int>(mx > 0 ? v / mx * (H - PAD * 2) : 0));
+            }
+            cv::polylines(canvas, pts, false, c, 2, cv::LINE_AA);
+        };
+        plot(h1, cv::Scalar(120, 120, 130));
+        plot(h2, accentColor());
+        drawTag(canvas, cv::Point(12, 22), "score " + fmtNum(score, 4),
+                cv::Scalar(210, 220, 235), 0.55);
+        out = canvas;
+        stats["score"] = score;
+        stats["method"] = method_;
+    }
+private:
+    static ParamDef assetParam() {
+        ParamDef d;
+        d.key = "asset";
+        d.label = "参考模板";
+        d.type = "asset";
+        d.control = "asset";
+        d.primary = true;
+        d.def = "";
+        return d;
+    }
+    cv::Mat histOf(const cv::Mat& gray) {
+        int histSize[1] = {bins_};
+        float range[2] = {0.0f, 256.0f};
+        const float* ranges[1] = {range};
+        int channels[1] = {0};
+        cv::Mat h;
+        cv::calcHist(&gray, 1, channels, cv::Mat(), h, 1, histSize, ranges);
+        cv::normalize(h, h, 0, 1, cv::NORM_MINMAX);
+        return h;
+    }
+    std::string assetId_, method_ = "corr";
+    int bins_ = 64;
+};
+
+// ---------- 投影（行列和） ----------
+class ReduceOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"projection", "投影曲线", "分析",
+                        {mkEnum("mode", "投影方向", {"both", "row", "col"}, "both", true),
+                         mkBool("binary", "先二值化", true)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        mode_ = pStr(p, "mode", "both");
+        bin_ = pBool(p, "binary", true);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat gray = asGray(in);
+        if (bin_) cv::threshold(gray, gray, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
+        cv::Mat f;
+        gray.convertTo(f, CV_32F);
+
+        cv::Mat rowSum, colSum;
+        cv::reduce(f, rowSum, 1, cv::REDUCE_SUM);   // rows x 1
+        cv::reduce(f, colSum, 0, cv::REDUCE_SUM);   // 1 x cols
+
+        double rowMax = 0, colMax = 0;
+        cv::Point rowPeak, colPeak;
+        cv::minMaxLoc(rowSum, nullptr, &rowMax, nullptr, &rowPeak);
+        cv::minMaxLoc(colSum, nullptr, &colMax, nullptr, &colPeak);
+
+        const int W = 512, H = 256, PAD = 12;
+        cv::Mat canvas(H, W, CV_8UC3, cv::Scalar(24, 26, 32));
+        if (mode_ != "col") {   // 行投影：横轴为行号，纵轴为强度
+            std::vector<cv::Point> pts;
+            for (int y = 0; y < rowSum.rows; ++y) {
+                const float v = rowSum.at<float>(y);
+                pts.emplace_back(PAD + y * (W - PAD * 2) / std::max(1, rowSum.rows - 1),
+                                 H - PAD - static_cast<int>(rowMax > 0 ? v / rowMax * (H - PAD * 2) : 0));
+            }
+            cv::polylines(canvas, pts, false, accentColor(), 2, cv::LINE_AA);
+        }
+        if (mode_ != "row") {   // 列投影：横轴为列号（画在靠下位置）
+            std::vector<cv::Point> pts;
+            const int h2 = mode_ == "col" ? H : H / 2;
+            for (int x = 0; x < colSum.cols; ++x) {
+                const float v = colSum.at<float>(x);
+                pts.emplace_back(PAD + x * (W - PAD * 2) / std::max(1, colSum.cols - 1),
+                                 h2 - PAD - static_cast<int>(colMax > 0 ? v / colMax * (h2 - PAD * 2) : 0));
+            }
+            cv::polylines(canvas, pts, false, cv::Scalar(0, 200, 255), 2, cv::LINE_AA);
+        }
+        drawTag(canvas, cv::Point(10, 18), "rowPeak " + std::to_string(rowPeak.y) +
+                "  colPeak " + std::to_string(colPeak.x), cv::Scalar(190, 200, 215), 0.45);
+        out = canvas;
+        stats["rowMax"] = rowMax;
+        stats["colMax"] = colMax;
+        stats["rowPeak"] = rowPeak.y;
+        stats["colPeak"] = colPeak.x;
+    }
+private:
+    std::string mode_ = "both";
+    bool bin_ = true;
+};
+
+// ---------- DCT 低频块 ----------
+class DctOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"dct", "DCT 低频", "分析",
+                        {mkInt("block", "低频块边长", 4, 64, 16, "int", "slider", true),
+                         mkBool("heatmap", "伪彩显示", true)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        block_ = pInt(p, "block", 16, 4, 64);
+        heat_ = pBool(p, "heatmap", true);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat gray = asGray(in), f, d;
+        gray.convertTo(f, CV_32F);
+        cv::dct(f, d);
+
+        const int bs = std::min({block_, d.cols, d.rows});
+        cv::Mat low = d(cv::Rect(0, 0, bs, bs)).clone();
+        cv::Mat absLow;
+        cv::absdiff(low, cv::Scalar(0), absLow);
+        cv::Mat norm;
+        cv::normalize(absLow, norm, 0, 255, cv::NORM_MINMAX, CV_8U);
+        cv::Mat vis;
+        if (heat_) cv::applyColorMap(norm, vis, cv::COLORMAP_INFERNO);
+        else vis = norm;
+        cv::resize(vis, out, cv::Size(320, 320), 0, 0, cv::INTER_NEAREST);
+
+        cv::Mat absAll;
+        cv::absdiff(d, cv::Scalar(0), absAll);
+        const double total = cv::sum(absAll)[0];
+        const double lowE = cv::sum(absLow)[0];
+        stats["block"] = bs;
+        stats["lowEnergyRatio"] = total > 0 ? lowE / total : 0.0;
+        stats["dc"] = d.at<float>(0, 0);
+    }
+private:
+    int block_ = 16;
+    bool heat_ = true;
+};
+
+// ==================== 频域与矩阵补充 ====================
+
+// 频谱中心化（要求行列均为偶数，getOptimalDFTSize 已保证）
+inline void fftShift(cv::Mat& m) {
+    const int cx = m.cols / 2, cy = m.rows / 2;
+    cv::Mat q0(m, cv::Rect(0, 0, cx, cy)), q1(m, cv::Rect(cx, 0, cx, cy));
+    cv::Mat q2(m, cv::Rect(0, cy, cx, cy)), q3(m, cv::Rect(cx, cy, cx, cy));
+    cv::Mat tmp;
+    q0.copyTo(tmp); q3.copyTo(q0); tmp.copyTo(q3);
+    q1.copyTo(tmp); q2.copyTo(q1); tmp.copyTo(q2);
+}
+
+// ---------- 频域滤波（DFT → 掩码 → IDFT） ----------
+class FreqFilterOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"freq_filter", "频域滤波", "分析",
+                        {mkEnum("mode", "模式", {"lowpass", "highpass", "bandpass", "bandstop"},
+                                "lowpass", true),
+                         mkInt("cutoff", "截止半径 %", 1, 100, 30, "int", "slider", true),
+                         mkInt("width", "带宽 %", 1, 100, 10)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        mode_ = pStr(p, "mode", "lowpass");
+        cutoff_ = pInt(p, "cutoff", 30, 1, 100);
+        width_ = pInt(p, "width", 10, 1, 100);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat f;
+        asGray(in).convertTo(f, CV_32F);
+        const int m = cv::getOptimalDFTSize(f.rows), n = cv::getOptimalDFTSize(f.cols);
+        cv::Mat padded;
+        cv::copyMakeBorder(f, padded, 0, m - f.rows, 0, n - f.cols,
+                           cv::BORDER_CONSTANT, cv::Scalar::all(0));
+
+        cv::Mat planes[] = {padded, cv::Mat::zeros(padded.size(), CV_32F)};
+        cv::Mat complex;
+        cv::merge(planes, 2, complex);
+        cv::dft(complex, complex);
+        cv::split(complex, planes);
+        fftShift(planes[0]);
+        fftShift(planes[1]);
+
+        const double cx = n / 2.0, cy = m / 2.0;
+        const double maxR = std::min(cx, cy);
+        const double r0 = cutoff_ / 100.0 * maxR;
+        const double w = std::max(1.0, width_ / 100.0 * maxR);
+
+        cv::Mat mask(m, n, CV_32F);
+        int kept = 0;
+        for (int y = 0; y < m; ++y) {
+            float* row = mask.ptr<float>(y);
+            for (int x = 0; x < n; ++x) {
+                const double d = std::hypot(x - cx, y - cy);
+                float v = 0;
+                if (mode_ == "highpass") v = d >= r0 ? 1.f : 0.f;
+                else if (mode_ == "bandpass") v = std::abs(d - r0) <= w ? 1.f : 0.f;
+                else if (mode_ == "bandstop") v = std::abs(d - r0) > w ? 1.f : 0.f;
+                else v = d <= r0 ? 1.f : 0.f;
+                row[x] = v;
+                kept += v > 0 ? 1 : 0;
+            }
+        }
+        cv::multiply(planes[0], mask, planes[0]);
+        cv::multiply(planes[1], mask, planes[1]);
+        fftShift(planes[0]);
+        fftShift(planes[1]);
+        cv::merge(planes, 2, complex);
+        cv::idft(complex, complex, cv::DFT_SCALE | cv::DFT_REAL_OUTPUT);
+
+        cv::Mat res;
+        cv::normalize(complex(cv::Rect(0, 0, in.cols, in.rows)), res, 0, 255, cv::NORM_MINMAX, CV_8U);
+        out = res;
+        stats["mode"] = mode_;
+        stats["keptRatio"] = static_cast<double>(kept) / (m * n);
+    }
+private:
+    std::string mode_ = "lowpass";
+    int cutoff_ = 30, width_ = 10;
+};
+
+// ---------- 相位谱 ----------
+class PhaseSpectrumOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"phase_spectrum", "相位谱", "分析",
+                        {mkBool("colorMap", "伪彩显示", true)}};
+        return i;
+    }
+    void setParams(const json& p) override { heat_ = pBool(p, "colorMap", true); }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat f;
+        asGray(in).convertTo(f, CV_32F);
+        const int m = cv::getOptimalDFTSize(f.rows), n = cv::getOptimalDFTSize(f.cols);
+        cv::Mat padded;
+        cv::copyMakeBorder(f, padded, 0, m - f.rows, 0, n - f.cols,
+                           cv::BORDER_CONSTANT, cv::Scalar::all(0));
+        cv::Mat planes[] = {padded, cv::Mat::zeros(padded.size(), CV_32F)};
+        cv::Mat complex;
+        cv::merge(planes, 2, complex);
+        cv::dft(complex, complex);
+        cv::split(complex, planes);
+
+        cv::Mat ang;
+        cv::phase(planes[0], planes[1], ang, false);   // 弧度，范围 ±π
+        cv::Mat norm;
+        cv::normalize(ang, norm, 0, 255, cv::NORM_MINMAX, CV_8U);
+        cv::Mat vis;
+        if (heat_) cv::applyColorMap(norm, vis, cv::COLORMAP_TURBO);
+        else cv::cvtColor(norm, vis, cv::COLOR_GRAY2BGR);
+        cv::resize(vis, out, in.size(), 0, 0, cv::INTER_AREA);
+        stats["paddedWidth"] = n;
+        stats["paddedHeight"] = m;
+    }
+private:
+    bool heat_ = true;
+};
+
+// ---------- DCT 压缩（DCT → 高频截断 → IDCT） ----------
+class DctFilterOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"dct_filter", "DCT 压缩", "分析",
+                        {mkInt("keep", "保留比例 %", 1, 100, 20, "int", "slider", true),
+                         mkBool("showDiff", "只看细节", false)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        keep_ = pInt(p, "keep", 20, 1, 100);
+        diff_ = pBool(p, "showDiff", false);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat gray = asGray(in), f, d;
+        gray.convertTo(f, CV_32F);
+        cv::dct(f, d);
+
+        const int k = std::max(1, std::min(d.rows, d.cols) * keep_ / 100);
+        cv::Mat d2 = d.clone();
+        if (k < d2.rows) d2.rowRange(k, d2.rows).setTo(0);
+        if (k < d2.cols) d2.colRange(k, d2.cols).setTo(0);
+
+        cv::Mat rec;
+        cv::idct(d2, rec);
+        if (diff_) {
+            cv::Mat diff;
+            cv::absdiff(gray, rec, diff);
+            cv::convertScaleAbs(diff, out);
+        } else {
+            cv::normalize(rec, out, 0, 255, cv::NORM_MINMAX, CV_8U);
+        }
+        stats["keepBlock"] = k;
+        stats["ratio"] = static_cast<double>(k) * k / (d.rows * d.cols);
+    }
+private:
+    int keep_ = 20;
+    bool diff_ = false;
+};
+
+// ---------- PSNR 图像质量 ----------
+class PsnrOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"psnr", "PSNR 质量", "分析",
+                        {assetParam(),
+                         mkBool("overlay", "叠加数值", true)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        assetId_ = pStr(p, "asset", "");
+        overlay_ = pBool(p, "overlay", true);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat ref = AssetStore::instance().image(assetId_);
+        if (ref.empty()) {
+            out = in;
+            stats["error"] = "参考模板缺失: " + assetId_;
+            return;
+        }
+        cv::Mat g1 = asGray(in), g2 = asGray(ref);
+        if (g2.size() != g1.size()) cv::resize(g2, g2, g1.size(), 0, 0, cv::INTER_AREA);
+        const double v = cv::PSNR(g1, g2);
+        cv::Mat canvas = asBGR(in);
+        if (overlay_) drawTag(canvas, cv::Point(14, 30), "PSNR " + fmtNum(v, 2) + " dB");
+        out = canvas;
+        stats["psnr"] = v;
+    }
+private:
+    static ParamDef assetParam() {
+        ParamDef d;
+        d.key = "asset";
+        d.label = "参考模板";
+        d.type = "asset";
+        d.control = "asset";
+        d.primary = true;
+        d.def = "";
+        return d;
+    }
+    std::string assetId_;
+    bool overlay_ = true;
+};
+
+// ---------- 行列极值位置 ----------
+class ArgReduceOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"arg_extreme", "极值位置", "分析",
+                        {mkEnum("mode", "极值", {"max", "min"}, "max", true),
+                         mkEnum("axis", "方向", {"col", "row"}, "col", true)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        mode_ = pStr(p, "mode", "max");
+        axis_ = pStr(p, "axis", "col");
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat f;
+        asGray(in).convertTo(f, CV_32F);
+        const int axis = axis_ == "col" ? 0 : 1;      // 0: 每列找极值
+        cv::Mat idx;
+        if (mode_ == "min") cv::reduceArgMin(f, idx, axis, false);
+        else cv::reduceArgMax(f, idx, axis, false);
+
+        const int len = axis == 0 ? idx.cols : idx.rows;
+        const double span = axis == 0 ? f.rows : f.cols;
+
+        const int W = 512, H = 200, PAD = 12;
+        cv::Mat canvas(H, W, CV_8UC3, cv::Scalar(24, 26, 32));
+        std::vector<cv::Point> pts;
+        for (int i = 0; i < len; ++i) {
+            const int v = axis == 0 ? idx.at<int>(0, i) : idx.at<int>(i, 0);
+            pts.emplace_back(PAD + i * (W - PAD * 2) / std::max(1, len - 1),
+                             H - PAD - static_cast<int>((v / std::max(1.0, span)) * (H - PAD * 2)));
+        }
+        cv::polylines(canvas, pts, false, accentColor(), 2, cv::LINE_AA);
+        drawTag(canvas, cv::Point(10, 18),
+                std::string(mode_ == "min" ? "argmin " : "argmax ") + axis_, cv::Scalar(190, 200, 215), 0.45);
+        out = canvas;
+        stats["samples"] = len;
+        stats["span"] = span;
+    }
+private:
+    std::string mode_ = "max", axis_ = "col";
+};
+
 inline void registerAnalysisOps(Registry& r) {
     r.add("hist",   [] { return std::make_unique<HistOp>(); });
     r.add("stats",  [] { return std::make_unique<StatsOp>(); });
     r.add("kmeans", [] { return std::make_unique<KmeansOp>(); });
     r.add("dft",    [] { return std::make_unique<DftOp>(); });
+    r.add("integral",     [] { return std::make_unique<IntegralOp>(); });
+    r.add("compare_hist", [] { return std::make_unique<CompareHistOp>(); });
+    r.add("projection",   [] { return std::make_unique<ReduceOp>(); });
+    r.add("dct",          [] { return std::make_unique<DctOp>(); });
+    r.add("freq_filter",    [] { return std::make_unique<FreqFilterOp>(); });
+    r.add("phase_spectrum", [] { return std::make_unique<PhaseSpectrumOp>(); });
+    r.add("dct_filter",     [] { return std::make_unique<DctFilterOp>(); });
+    r.add("psnr",           [] { return std::make_unique<PsnrOp>(); });
+    r.add("arg_extreme",    [] { return std::make_unique<ArgReduceOp>(); });
 }
 
 } // namespace ops

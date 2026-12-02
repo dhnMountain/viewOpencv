@@ -1,11 +1,13 @@
 <script setup>
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Check, Delete, Download, Upload, VideoPlay, VideoPause, Picture, Star, StarFilled } from '@element-plus/icons-vue'
+import { Plus, Check, Delete, Download, Upload, VideoPlay, VideoPause, Picture, Star, StarFilled, Setting, Aim } from '@element-plus/icons-vue'
 import OpPalette from './components/OpPalette.vue'
 import FlowCanvas from './components/FlowCanvas.vue'
 import PreviewPanel from './components/PreviewPanel.vue'
 import ParamPanel from './components/ParamPanel.vue'
+import SystemPanel from './components/SystemPanel.vue'
+import GeometryPanel from './components/GeometryPanel.vue'
 import VideoBar from './components/VideoBar.vue'
 import { api } from './api'
 import { state, canvasApi, refreshTemplates } from './store'
@@ -13,6 +15,8 @@ import { state, canvasApi, refreshTemplates } from './store'
 const projInput = ref(null)
 const maximized = ref(false)
 const pinnedRight = ref(localStorage.getItem('vn.previewPin') === '1')
+const showSystem = ref(false)
+const showGeom = ref(false)
 let pollTimer = null
 
 /* ---------------- 窗口控制（自绘标题栏） ---------------- */
@@ -220,7 +224,7 @@ onBeforeUnmount(() => { if (pollTimer) clearInterval(pollTimer) })
       <div class="brand">
         <span class="logo">◈</span>
         <span class="name">Vision Node</span>
-        <span class="ver">v0.2</span>
+        <span class="ver">v0.3</span>
       </div>
 
       <div class="scheme-bar">
@@ -253,6 +257,13 @@ onBeforeUnmount(() => { if (pollTimer) clearInterval(pollTimer) })
       >{{ running ? '暂停' : '运行' }}</el-button>
 
       <div class="spacer"></div>
+
+      <el-tooltip content="相机几何（标定 / 位姿 / 立体）" placement="bottom" :show-after="400">
+        <el-button class="geo-entry" size="small" :icon="Aim" circle @click="showGeom = true" />
+      </el-tooltip>
+      <el-tooltip content="系统设置与诊断" placement="bottom" :show-after="400">
+        <el-button class="sys-entry" size="small" :icon="Setting" circle @click="showSystem = true" />
+      </el-tooltip>
 
       <span class="conn"><i :class="{ ok: state.connected }"></i>{{ state.connected ? '已连接' : '未连接' }}</span>
 
@@ -305,5 +316,7 @@ onBeforeUnmount(() => { if (pollTimer) clearInterval(pollTimer) })
     </div>
 
     <VideoBar />
+    <SystemPanel v-model="showSystem" />
+    <GeometryPanel v-model="showGeom" />
   </div>
 </template>

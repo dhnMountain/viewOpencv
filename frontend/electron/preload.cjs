@@ -9,3 +9,21 @@ contextBridge.exposeInMainWorld('vnWin', {
     ipcRenderer.on('win:state', (_e, maximized) => cb(!!maximized))
   }
 })
+
+// 环境配置窗口专用接口（独立于后端 HTTP API）
+contextBridge.exposeInMainWorld('vnSetup', {
+  detect: () => ipcRenderer.invoke('setup:detect'),
+  getConfig: () => ipcRenderer.invoke('setup:get-config'),
+  saveConfig: (cfg) => ipcRenderer.invoke('setup:save-config', cfg),
+  buildBackend: () => ipcRenderer.invoke('setup:build-backend'),
+  buildFrontend: () => ipcRenderer.invoke('setup:build-frontend'),
+  cancelBuild: () => ipcRenderer.invoke('setup:cancel-build'),
+  launchApp: () => ipcRenderer.invoke('setup:launch-app'),
+  pickDirectory: () => ipcRenderer.invoke('setup:pick-dir'),
+  onLog: (cb) => {
+    ipcRenderer.on('setup:log', (_e, payload) => cb(payload))
+  },
+  onBuildDone: (cb) => {
+    ipcRenderer.on('setup:build-done', (_e, payload) => cb(payload))
+  }
+})

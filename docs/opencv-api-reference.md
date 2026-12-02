@@ -2,7 +2,7 @@
 
 > 面向 **Vision Node**（节点式 OpenCV 视觉应用）
 > OpenCV 5.0.0 · 后端 C++17 · 前端 Vue 3 + Vue Flow
-> 文档版本：2026-12-01
+> 文档版本：2026-12-02（v0.6）
 
 ---
 
@@ -10,7 +10,7 @@
 
 本手册分两部分：
 
-1. **正文**：项目已封装的 **84 个算子**，逐个说明作用、对应的 OpenCV API、参数、输出与耗时。这些是实际可拖入画布使用的节点。
+1. **正文**：项目已封装的 **143 个算子**，逐个说明作用、对应的 OpenCV API、参数、输出与耗时。这些是实际可拖入画布使用的节点。
 2. **附录**：OpenCV 5.0 全部导出 API 的模块清单与封装状态，未封装的逐条给出原因。
 
 | 项 | 数量 |
@@ -1843,6 +1843,248 @@ cmake --build build --config Release
 | 重算子要控制分辨率 | 参考 `grabcut` 的 `maxSide` 降采样 + 最近邻回贴 |
 | 跨帧状态放成员变量 | Node 对象在 pipeline 编译后常驻，`prev_`、`model_` 可安全保存；参数变化时记得重建 |
 
+---
 
+## 八、附录 E：v0.3 新增算子速查
 
+2026-12-02 补齐的一批「单图可算」算子，共 31 个。完整参数以 `GET /api/operators` 为准，这里只给关键信息与实测耗时（1280×1024 灰度图）。
 
+### 形状分析（10 个）
+
+| 算子 | OpenCV API | 关键参数 | 输出 / stats | 耗时 |
+|---|---|---|---|---|
+| `min_area_rect` 最小外接矩形 | `minAreaRect` + `RotatedRect::points` | prep、minArea、maxCount、draw | 画旋转框；`items[].{cx,cy,w,h,angle,area}` | 140 ms |
+| `approx_poly` 多边形逼近 | `approxPolyDP` + `arcLength` | epsilon(%)、prep、minArea | 顶点连线 + 顶点圆点；`maxVertices` | 15 ms |
+| `moments_feat` 矩特征 | `moments` + `HuMoments` | prep、minArea、maxCount | 质心 + 朝向；`items[].{cx,cy,angle,area,hu1,hu2}` | 36 ms |
+| `shape_match` 形状匹配 | `matchShapes` | asset、method(hu1/2/3)、limit、minArea | 绿框=相似、红框=不相似；`best` 分数 | 85 ms |
+| `point_in_poly` 点在轮廓内 | `pointPolygonTest` | x%、y%、prep、dist | 十字标记 + 内外着色；`inside`、`nearestDist` | 18 ms |
+| `convexity` 凸缺陷 | `convexHull`(索引) + `convexityDefects` | prep、minArea、minDepth | 缺陷三角 + 最深点；`defects`、`maxDepth` | 19 ms |
+| `fill_contour` 轮廓填充 | `drawContours`(FILLED) | prep、mode(mask/overlay)、minArea | 实心掩码 / 叠加；`filledPixels`、`fillRatio` | 55 ms |
+| `fit_line` 直线拟合 | `fitLine` + `clipLine` | prep(canny/otsu)、minArea | 拟合直线 + 角度；`lastAngle` | 55 ms |
+| `min_triangle` 最小外接三角形 | `minEnclosingTriangle` | prep、minArea | 三角框；`maxTriangleArea` | 46 ms |
+| `contour_filter` 轮廓筛选 | `arcLength` + `isContourConvex` | 面积上下限、最小圆度、仅凸形 | 命中框 + 面积/圆度标注；`bestCircularity` | 35 ms |
+
+### 分析 / 频域（4 个）
+
+| 算子 | OpenCV API | 关键参数 | 输出 / stats | 耗时 |
+|---|---|---|---|---|
+| `integral` 积分图 | `integral` | mode(image/stats)、normalize | 归一化积分图或数值卡片；`sum`、`mean` | 46 ms |
+| `compare_hist` 直方图比较 | `calcHist` + `normalize` + `compareHist` | asset、method(corr/chi/intersect/bhatt)、bins | 两条曲线对比图 + 分数；`score` | 41 ms |
+| `projection` 投影曲线 | `reduce`(SUM) | mode(both/row/col)、binary | 行/列投影曲线；`rowPeak`、`colPeak`、`rowMax`、`colMax` | 44 ms |
+| `dct` DCT 低频 | `dct` + `applyColorMap` | block(4–64)、heatmap | 低频块伪彩图；`dc`、`lowEnergyRatio` | 126 ms |
+
+### 滤波 / 边缘 / 阈值（5 个）
+
+| 算子 | OpenCV API | 关键参数 | 输出 / stats | 耗时 |
+|---|---|---|---|---|
+| `stack_blur` 快速模糊 | `stackBlur` | ksize(1–255) | 模糊图（耗时与核大小无关） | 7 ms |
+| `sqr_box` 平方和滤波 | `sqrBoxFilter` | ksize、normalize | 局部平方和 / 归一化图；`max` | 8 ms |
+| `local_var` 局部方差 | `boxFilter` + `sqrBoxFilter` | ksize、gain | 纹理强度图；`maxVar` | 15 ms |
+| `spatial_gradient` 空间梯度 | `spatialGradient` + `magnitude` | mode(magnitude/x/y)、gain | 梯度图；`max` | 8 ms |
+| `threshold_masked` 区域阈值 | `thresholdWithMask` | x/y/w/h %、value、type、outside(zero/keep) | 框内二值化；`roi`、`whitePixels` | 2 ms |
+
+### 检测 / 匹配（5 个）
+
+| 算子 | OpenCV API | 关键参数 | 输出 / stats | 耗时 |
+|---|---|---|---|---|
+| `hough_lines_std` 标准霍夫 | `HoughLines` + `clipLine` | threshold、maxCount、prep | 无限长直线（裁剪到画面） | 115 ms |
+| `corner_eigen` 角点响应图 | `cornerMinEigenVal` + `findNonZero` | blockSize、ksize、threshold、maxPoints | 热力图 + 角点标记；`maxResponse` | 57 ms |
+| `circles_grid` 圆点标定板 | `findCirclesGrid` | cols、rows、pattern | 圆心标记；`found`、`count` | 134 ms |
+| `aruco_gen` 生成 ArUco 标记 | `generateImageMarker` | id、side、dict、border、margin | 可直接打印的标记图（含白边）；`maxId` | 2 ms |
+| `feature_match` 特征匹配 | `SIFT` + `BFMatcher.knnMatch` + `drawMatches` | asset、features、ratio | 并排匹配连线图；`kpt1`、`kpt2`、`count` | 336 ms |
+
+### 视频 / 几何 / 绘制 / 修复 / 增强（7 个）
+
+| 算子 | OpenCV API | 关键参数 | 输出 / stats | 耗时 |
+|---|---|---|---|---|
+| `phase_correlate` 相位相关位移 | `phaseCorrelate` + `createHanningWindow` | scale、overlay | 位移箭头 + 数值；`dx`、`dy`、`response` | 5 ms |
+| `ecc_align` ECC 配准 | `findTransformECC` + `warpAffine` | motion(translation/euclidean/affine)、iterations | 对齐图 + 位移；`score`、`dx`、`dy` | 6 ms |
+| `patch` 亚像素取块 | `getRectSubPix` | cx%/cy%、w、h | 指定尺寸小块 | 0.2 ms |
+| `draw_marker` 标记点 | `drawMarker` | x%、y%、style、size、color | 十字/星形/菱形标记 | 7 ms |
+| `denoise_tvl1` TV-L1 去噪 | `denoise_TVL1` | lambda、iterations | 去噪灰度图 | 731 ms |
+| `pixel_math` 像素运算 | `pow`/`sqrt`/`exp`/`log` | op、amount、gain | 逐像素变换（先归一到 0–1） | 42 ms |
+| `add_noise` 噪点注入 | `randn`/`randu` + `add` | sigma、type | 加噪图 | 58 ms |
+
+### 踩坑记录
+
+- **`far` 是 MSVC 宏**：变量名用 `far` 会被替换成空，编译报 `C2513`，改用 `farPt`。
+- **`magnitude` 只吃 32F/64F**：`spatialGradient` 输出 CV_16S，必须先 `convertTo(CV_32F)`。
+- **`thresholdWithMask` 的 dst 是输入输出参数**：传空 Mat 会断言失败，必须按源尺寸预分配。
+- **`createHanningWindow` 在 5.0 只有 3 参数形式**：`createHanningWindow(dst, size, type)`。
+
+---
+
+## 九、附录 F：v0.4 补充算子速查
+
+在 v0.3 基础上再补 18 个单图算子。至此「单图可算、无外部依赖」的能力基本吃满，OpenCV 覆盖率 **175/359（48.7%）**。
+
+### 频域与分析（5 个）
+
+| 算子 | OpenCV API | 关键参数 | 输出 / stats | 耗时 |
+|---|---|---|---|---|
+| `freq_filter` 频域滤波 | `dft` + `mulSpectrums`(手动) + `idft` | mode(低通/高通/带通/带阻)、cutoff%、width% | 频域滤波后的图像；`keptRatio` | 96 ms |
+| `phase_spectrum` 相位谱 | `dft` + `phase` | colorMap | 相位谱伪彩图 | 25 ms |
+| `dct_filter` DCT 压缩 | `dct` + `idct` | keep%、showDiff | 保留低频重建 / 只看丢失的细节；`keepBlock` | 51 ms |
+| `psnr` PSNR 质量 | `PSNR` | asset、overlay | 叠加 dB 数值；`psnr` | 90 ms |
+| `arg_extreme` 极值位置 | `reduceArgMax` / `reduceArgMin` | mode(max/min)、axis(col/row) | 极值位置曲线；`samples` | 87 ms |
+
+> 说明：`idft`、`mulSpectrums`、`idct` 无法单独成节点——管线只传 8U 图像，复数频谱没法跨节点传递。所以做成「进图像、出图像」的组合节点。
+
+### 形状（4 个）
+
+| 算子 | OpenCV API | 关键参数 | 输出 / stats | 耗时 |
+|---|---|---|---|---|
+| `approx_polyn` 顶点数逼近 | `approxPolyN` | sides(3–20)、convex | 指定边数的多边形；`sides` | 22 ms |
+| `convex_intersect` 凸包相交 | `intersectConvexConvex` | minArea、maxCount | 两两相交区域；`pairs`、`maxOverlapRatio` | 21 ms |
+| `rot_rect_intersect` 旋转矩形相交 | `rotatedRectangleIntersection` | minArea、maxCount | 相交多边形；`full`/`partial` 计数 | 39 ms |
+| `min_convex_poly` 最小凸多边形 | `minEnclosingConvexPolygon` | vertices(3–12)、minArea | 指定顶点数的凸包围；`maxArea` | 18 ms |
+
+`fit_ellipse` 增加 `method` 参数（`default` / `ams` / `direct`），覆盖 `fitEllipseAMS` 与 `fitEllipseDirect`。
+
+### 滤波 / 边缘（3 个）
+
+| 算子 | OpenCV API | 关键参数 | 输出 / stats | 耗时 |
+|---|---|---|---|---|
+| `sep_filter` 可分离滤波 | `sepFilter2D` + `getGaussianKernel` | mode(高斯/均值/边缘)、ksize、sigma | 两次一维卷积结果 | 6–19 ms |
+| `corner_eigen_vec` 角点特征向量 | `cornerEigenValsAndVecs` | blockSize、ksize、threshold | λ₂ 热力图 + 主方向线；`maxResponse` | 64 ms |
+| `pre_corner` 预角点响应 | `preCornerDetect` | ksize、heatmap | 响应热力图；`maxResponse` | 21 ms |
+
+### 检测（3 个）
+
+| 算子 | OpenCV API | 关键参数 | 输出 / stats | 耗时 |
+|---|---|---|---|---|
+| `hough_pointset` 点集霍夫 | `HoughLinesPointSet` | threshold、maxPoints、prep(otsu/canny) | 直线；`points`、`count` | 19 ms |
+| `chessboard_check` 棋盘格校验 | `checkChessboard` | cols、rows | OK / NO 文本；`found` | 188 ms |
+| `chessboard_sharp` 棋盘清晰度 | `findChessboardCorners` + `estimateChessboardSharpness` | cols、rows | 角点 + 清晰度(px)；`overall`/`vertical`/`horizontal` | 1.5 s（无棋盘时最慢） |
+
+### 视频 / 色彩（3 个）
+
+| 算子 | OpenCV API | 关键参数 | 输出 / stats | 耗时 |
+|---|---|---|---|---|
+| `accumulate_sum` 多帧累积 | `accumulate` / `accumulateSquare` | mode(mean/square)、showDiff | 累积平均帧 / 与当前帧差异；`frames` | 44 ms |
+| `demosaic` 去马赛克 | `demosaicing` | pattern(bg/gb/rg/gr) | 三通道彩色图 | 19 ms |
+| `insert_channel` 通道插入 | `insertChannel` | channel(b/g/r) | 把灰度写入指定通道 | 3 ms |
+
+### 明确放弃：广义霍夫
+
+`createGeneralizedHoughBallard` / `createGeneralizedHoughGuil` 试过后移除：Guil 在 1280×1024 上直接超时（>90 s），Ballard 即使把模板降到 64px、投票阈值降到 5 仍稳定返回 0 命中。这类"能跑但不可用"的算子不放进面板。
+
+### 新增踩坑
+
+- **`Ptr<Derived>` 不能在三元表达式里转 `Ptr<Base>`**：两个分支类型不同，编译器会尝试错误的重载，改用 `if/else` 分别赋值。
+- **`GeneralizedHoughGuil` 没有 `setVotesThreshold`**：只有 Ballard 有，Guil 的调参接口是角度/尺度/thresh 系列。
+- **`HoughLinesPointSet` 的阈值含义与 `HoughLines` 不同**：它是投票数绝对计数，1280×1024 图上 20 左右才有结果，100 直接归零。
+- **点集霍夫对预处理敏感**：Otsu 区域多、点密，能投出线；Canny 边缘太细，同样阈值下归零。
+
+---
+
+## 十、附录 G：复合算子（v0.5）
+
+单图基础算子已经加满，再往下堆数量没有意义。v0.5 换了个方向：**把常用的多步链路封装成单个节点**，一步到位。
+
+实现方式不是复制代码，而是**在复合算子里直接实例化单步算子并调用其 `apply`**：
+
+```cpp
+GaussianOp g;
+g.setParams({{"ksize", blur_}, {"sigma", 0.0}});
+g.apply(cur, tmp, sub);
+cur = tmp;                       // 串到下一级
+```
+
+好处是行为与手工连线**完全一致**，改单步算子时复合算子自动跟着变，不会出现两套实现漂移。
+
+| 算子 | 内部链路 | 暴露参数 | 实测 |
+|---|---|---|---|
+| `edge_pipeline` 边缘提取 | 灰度 → 高斯(可选) → Canny → 闭运算(可选) | blur、low、high、close、iterations | 6.7 ms / 12.5 ms(带连接) |
+| `binarize_clean` 二值化清理 | 阈值(Otsu/自适应/固定) → 开运算 → 闭运算 | method、openSize、closeSize、value、blockSize、invert | 10 ms |
+| `blob_count` 颗粒计数 | 阈值 → 开运算 → 连通域 → 面积筛选 → 编号 | minArea、maxArea、openSize、method、invert、maxCount | 61 ms（1566 连通域） |
+| `enhance_auto` 自动增强 | CLAHE → 自动伽马 → USM 锐化 | clip、amount、gamma(0=自动)、tile | 58 ms（γ=0.536） |
+| `shape_locate` 形状定位 | 阈值 → 轮廓 → 最小外接矩形/圆 → 面积筛选 | kind(rect/circle)、minArea、maxArea、prep、maxCount | 21 ms |
+| `code_scan` 码识别 | 二维码 + ArUco 双检测 | qr、aruco、dict | 409 ms |
+
+### 设计约定
+
+- **只暴露 3–6 个关键参数**，其余用固定值。想细调就拆成多个节点，两条路都留着。
+- **`primary` 参数不超过 2 个**：卡片上放最常动的两个（如边缘提取的 blur 与 low），其余进右侧面板。
+- **stats 输出可核对量**：`edgePixels`、`whitePixels`、`components`、`count`、`gammaUsed`，便于确认每一步真的执行了。
+- 复合算子的 `category` 是「复合」，在算子面板里单独一组，图标为 `Connection`。
+
+### 与「宏节点」的区别
+
+复合算子是**写死的链路**，参数固定；真正的「宏节点」（把任意画布连线打包成一个可展开节点）需要：
+1. 后端支持子图（subgraph）执行与嵌套编译；
+2. 前端支持节点折叠/展开与内部参数映射。
+
+那是架构级改动，比这一批工作量大得多，暂未实现。\n
+---
+
+## 十一、附录 H：双图算子与相机几何（v0.6）
+
+### 双图算子（4 个）
+
+单图算子只回答「一张图怎么变」，双图算子回答「两张图之间是什么关系」。
+
+| 算子 | `op` | 覆盖的 OpenCV API | 关键参数 | 实测 |
+|---|---|---|---|---|
+| 双图混合 | `blend` | `addWeighted`、`absdiff`、`subtract`、`multiply`、`divide`、`min`、`max`、`bitwise_and`、`bitwise_or`、`bitwise_xor`、`scaleAdd`、`blendLinear` | mode、alpha、beta、reverse | 81.9 ms |
+| 图像拼接 | `concat` | `hconcat`、`vconcat` | dir、gap、fill | 14.4 ms |
+| 无缝克隆 | `seamless_clone` | `seamlessClone` | x%、y%、scale、mode | 383.4 ms |
+| 乘积累积 | `accumulate_product` | `accumulateProduct` | reset | 34.7 ms |
+
+**为什么 12 个 API 合成一个节点**：它们只差「逐像素怎么合并」一个维度。拆成 12 个节点
+会让面板里出现 12 个几乎一样的条目，而用一个 `mode` 枚举表达，用户选一次即可。
+
+**双输入的接线方式**：节点上有两个入口，`in0` 走主路，`in1` 走第二条分支：
+
+```
+灰度化 ─┬─→ Canny 边缘 ──→ in0 ┐
+        └─→ 亮度对比度 ──→ in1 ┴─→ 双图混合
+```
+
+`edges[].targetHandle` 决定进哪一路，缺省 `in0`，旧方案 JSON 全部向后兼容。
+第二路缺席时自动退化为第一路（`apply2` 的默认实现调 `apply`）。
+
+### 相机几何（40 个 API）
+
+这些 API 的参数是相机内参、点对、旋转平移矩阵，**没法用几个滑块表达**，
+硬做成节点只会让人对着 12 个空输入框发呆。真正合适的载体是一份向导 + 一份持久化参数。
+
+`backend/src/geometry_tools.h`，前端对应顶栏准星 →「相机几何」抽屉。
+
+| 步骤 | 用到的 API | 数据从哪来 |
+|---|---|---|
+| 1. 棋盘标定 | `findChessboardCorners`、`cornerSubPix`、`calibrateCamera`、`projectPoints`、`calibrationMatrixValues` | 多张棋盘图（`data/calib/samples/`） |
+| 2. 位姿估计 | `solvePnP`、`solvePnPRansac`、`solvePnPGeneric`、`solveP3P`、`solvePnPRefineLM`、`solvePnPRefineVVS`、`Rodrigues`、`composeRT`、`matMulDeriv` | 一张棋盘图 + 已标定的 K/dist |
+| 3. 去畸变 | `getOptimalNewCameraMatrix`、`initUndistortRectifyMap`、`remap`、`undistort`、`fisheye::*` | 任意图 + K/dist |
+| 4. 极线几何 | `findFundamentalMat`、`findEssentialMat`、`computeCorrespondEpilines`、`correctMatches`、`recoverPose`、`decomposeEssentialMat` | 两张图的 ORB 匹配点 |
+| 5. 单应 / 仿射 | `findHomography`、`estimateAffine2D`、`estimateAffine3D`、`estimateAffinePartial2D`、`estimateTranslation2D`、`estimateTranslation3D`、`decomposeHomographyMat`、`filterHomographyDecompByVisibleRefpoints` | 同上 |
+| 6. 三角化 | `triangulatePoints`、`convertPointsToHomogeneous`、`convertPointsFromHomogeneous`、`undistortPoints`、`fisheye::distortPoints` | 匹配点 + 恢复的位姿 |
+| 7. 矩阵分解 | `RQDecomp3x3` | 标定得到的 K |
+
+标定结果存 `data/calib/camera.json`，后续步骤自动读取，不用每次重标。
+
+### 实测（合成标定板，已知真值）
+
+| 指标 | 结果 | 真值 |
+|---|---|---|
+| 标定 RMS | **0.186 px** | 应 < 0.5 px |
+| 畸变 k1 | −0.2417 | −0.24 |
+| 位姿 tvec.z | **400.05 mm** | 400 mm |
+| 位姿重投影 | 0.022 px | — |
+| 立体平移 t2 | **−36.03 px** | 36 px（左右各偏移 18） |
+| 立体内点率 | 96.7% | — |
+
+### 六个坑
+
+1. **平面标定会退化**：低噪数据上 fx 与畸变系数互相补偿，解能跑到 1e5 量级。
+   默认用 `CALIB_USE_INTRINSIC_GUESS | CALIB_FIX_PRINCIPAL_POINT | CALIB_FIX_FOCAL_LENGTH`
+   把解约束在物理范围内；真实拍摄传 `fixIntrinsic=false` 放开。
+2. **`undistortPoints` 默认输出归一化坐标**：直接喂 `triangulatePoints` 会得到
+   0.x mm 的荒谬深度。必须传第五个参数 `K` 输出像素坐标。
+3. **`solveP3P` 只接受 3 或 4 个点**：传 54 个棋盘角点直接断言失败。
+4. **`fisheye::*` 只吃 4 个畸变系数**：普通标定给 5–8 个，必须裁剪。
+5. **`decomposeProjectionMatrix` 在 OpenCV 5.0（本机构建）会触发 `core/matmul` 断言**：
+   3×4 拆成 3×3 与 3×1 后尺寸不匹配，属上游实现问题，改用 `RQDecomp3x3` + 重构误差。
+6. **合成标定板必须严格按针孔模型生成**：经验公式摆四个角得到的单应不对应任何合法位姿，
+   标定器只能用畸变去补偿，rms 永远在 7 px 打转。改为「3D 板角 → `projectPoints` →
+   透视变换 → 逆映射迭代加畸变」后降到 0.19 px。

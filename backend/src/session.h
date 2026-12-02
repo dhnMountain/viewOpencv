@@ -13,6 +13,8 @@ public:
     // ---- 数据源 ----
     void setImage(const cv::Mat& image, const std::string& name = "image");
     bool openVideo(const std::string& path, std::string& err);
+    bool openSequence(const std::string& dir, double fps, std::string& err);
+    bool isSequence() const;
     bool isVideo() const;
     bool hasSource() const;
     json sourceState() const;

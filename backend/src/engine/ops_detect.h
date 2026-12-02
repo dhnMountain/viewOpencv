@@ -1,4 +1,5 @@
 #pragma once
+#include "assets.h"
 #include "param.h"
 
 #include <opencv2/features.hpp>
@@ -21,7 +22,8 @@ public:
                          mkEnum("mode", "轮廓层级", {"external", "all"}, "external"),
                          mkInt("minArea", "最小面积", 0, 200000, 100, "int", "slider", true),
                          mkInt("maxCount", "最多绘制", 1, 200, 20),
-                         mkBool("draw", "画框", true)}};
+                         mkBool("draw", "画框", true),
+                         mkBool("chain", "链码扫描", false)}};
         return i;
     }
 
@@ -31,6 +33,7 @@ public:
         minArea_ = pInt(p, "minArea", 100, 0, 200000);
         maxCount_ = pInt(p, "maxCount", 20, 1, 200);
         draw_ = pBool(p, "draw", true);
+        chain_ = pBool(p, "chain", false);
     }
 
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
@@ -40,9 +43,15 @@ public:
         else cv::threshold(gray, bin, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
 
         std::vector<std::vector<cv::Point>> contours;
-        cv::findContours(bin, contours,
-                         mode_ == "all" ? cv::RETR_LIST : cv::RETR_EXTERNAL,
-                         cv::CHAIN_APPROX_SIMPLE);
+        if (chain_) {
+            // 链码扫描：沿行程边界走，速度快但只给外轮廓，适合先粗筛再精算
+            cv::findContoursLinkRuns(bin, contours);
+            stats["chainMode"] = true;
+        } else {
+            cv::findContours(bin, contours,
+                             mode_ == "all" ? cv::RETR_LIST : cv::RETR_EXTERNAL,
+                             cv::CHAIN_APPROX_SIMPLE);
+        }
 
         cv::Mat canvas = asBGR(in);
         int drawn = 0;
@@ -66,7 +75,7 @@ public:
 private:
     std::string prep_ = "otsu", mode_ = "external";
     int minArea_ = 100, maxCount_ = 20;
-    bool draw_ = true;
+    bool draw_ = true, chain_ = false;
 };
 
 // ---------- 直线检测 ----------
@@ -533,6 +542,405 @@ private:
     bool draw_ = true;
 };
 
+// ---------- 标准霍夫直线 ----------
+class HoughLinesStdOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"hough_lines_std", "霍夫直线（标准）", "检测",
+                        {mkInt("threshold", "累加阈值", 1, 500, 150, "int", "slider", true),
+                         mkInt("maxCount", "最多绘制", 1, 200, 30, "int", "slider", true),
+                         mkEnum("prep", "预处理", {"otsu", "canny"}, "otsu"),
+                         mkBool("draw", "绘制", true)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        threshold_ = pInt(p, "threshold", 150, 1, 500);
+        maxCount_ = pInt(p, "maxCount", 30, 1, 200);
+        prep_ = pStr(p, "prep", "otsu");
+        draw_ = pBool(p, "draw", true);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat gray = asGray(in), edges;
+        if (prep_ == "otsu") cv::threshold(gray, edges, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
+        else cv::Canny(gray, edges, 50, 150);
+
+        std::vector<cv::Vec2f> lines;
+        cv::HoughLines(edges, lines, 1, CV_PI / 180.0, threshold_);
+
+        cv::Mat canvas = asBGR(in);
+        int n = 0;
+        for (const auto& l : lines) {
+            if (n >= maxCount_) break;
+            const float rho = l[0], theta = l[1];
+            const double a = std::cos(theta), b = std::sin(theta);
+            const cv::Point2f p0(rho * a, rho * b);
+            cv::Point p1(cvRound(p0.x + 2000 * (-b)), cvRound(p0.y + 2000 * a));
+            cv::Point p2(cvRound(p0.x - 2000 * (-b)), cvRound(p0.y - 2000 * a));
+            cv::clipLine(in.size(), p1, p2);
+            if (draw_) cv::line(canvas, p1, p2, accentColor(), 2, cv::LINE_AA);
+            ++n;
+        }
+        out = canvas;
+        stats["count"] = static_cast<int>(lines.size());
+        stats["drawn"] = n;
+    }
+private:
+    int threshold_ = 150, maxCount_ = 30;
+    std::string prep_ = "canny";
+    bool draw_ = true;
+};
+
+// ---------- 最小特征值角点响应 ----------
+class CornerEigenOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"corner_eigen", "角点响应图", "检测",
+                        {mkInt("blockSize", "窗口", 3, 31, 3, "int", "slider", true, true),
+                         mkInt("ksize", "Sobel 核", 3, 7, 3),
+                         mkFloat("threshold", "响应阈值", 0.0, 1.0, 0.05, 0.01, true),
+                         mkInt("maxPoints", "最多标记", 10, 2000, 200),
+                         mkBool("heatmap", "伪彩显示", true)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        blockSize_ = oddInt(pInt(p, "blockSize", 3, 3, 31), 3, 31);
+        ksize_ = oddInt(pInt(p, "ksize", 3, 3, 7), 3, 7);
+        threshold_ = pNum(p, "threshold", 0.05, 0.0, 1.0);
+        maxPoints_ = pInt(p, "maxPoints", 200, 10, 2000);
+        heat_ = pBool(p, "heatmap", true);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat resp;
+        cv::cornerMinEigenVal(asGray(in), resp, blockSize_, ksize_);
+        double mx = 0;
+        cv::minMaxLoc(resp, nullptr, &mx);
+
+        cv::Mat norm;
+        if (mx > 0) resp.convertTo(norm, CV_8U, 255.0 / mx);
+        else norm = cv::Mat::zeros(resp.size(), CV_8U);
+
+        cv::Mat canvas;
+        if (heat_) cv::applyColorMap(norm, canvas, cv::COLORMAP_INFERNO);
+        else cv::cvtColor(norm, canvas, cv::COLOR_GRAY2BGR);
+
+        cv::Mat mask;
+        cv::compare(resp, mx * threshold_, mask, cv::CMP_GT);
+        std::vector<cv::Point> pts;
+        cv::findNonZero(mask, pts);
+        int drawn = 0;
+        for (const auto& p : pts) {
+            if (drawn >= maxPoints_) break;
+            cv::circle(canvas, p, 3, cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
+            ++drawn;
+        }
+        out = canvas;
+        stats["count"] = static_cast<int>(pts.size());
+        stats["drawn"] = drawn;
+        stats["maxResponse"] = mx;
+    }
+private:
+    int blockSize_ = 3, ksize_ = 3, maxPoints_ = 200;
+    double threshold_ = 0.05;
+    bool heat_ = true;
+};
+
+// ---------- 圆点标定板 ----------
+class CirclesGridOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"circles_grid", "圆点标定板", "检测",
+                        {mkInt("cols", "列数", 2, 20, 4, "int", "slider", true),
+                         mkInt("rows", "行数", 2, 20, 3, "int", "slider", true),
+                         mkEnum("pattern", "排布", {"symmetric", "asymmetric"}, "symmetric"),
+                         mkBool("draw", "绘制", true)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        cols_ = pInt(p, "cols", 4, 2, 20);
+        rows_ = pInt(p, "rows", 3, 2, 20);
+        pattern_ = pStr(p, "pattern", "symmetric");
+        draw_ = pBool(p, "draw", true);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        const int flags = pattern_ == "asymmetric" ? cv::CALIB_CB_ASYMMETRIC_GRID
+                                                   : cv::CALIB_CB_SYMMETRIC_GRID;
+        std::vector<cv::Point2f> centers;
+        const bool ok = cv::findCirclesGrid(asGray(in), cv::Size(cols_, rows_), centers, flags);
+
+        cv::Mat canvas = asBGR(in);
+        if (draw_ && ok) {
+            for (const auto& c : centers)
+                cv::circle(canvas, c, 5, accentColor(), 2, cv::LINE_AA);
+        }
+        out = canvas;
+        stats["found"] = ok;
+        stats["count"] = static_cast<int>(centers.size());
+    }
+private:
+    int cols_ = 4, rows_ = 3;
+    std::string pattern_ = "symmetric";
+    bool draw_ = true;
+};
+
+// ---------- 生成 ArUco 标记图 ----------
+class ArucoGenOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"aruco_gen", "生成 ArUco 标记", "检测",
+                        {mkInt("id", "标记 ID", 0, 999, 0, "int", "slider", true),
+                         mkInt("side", "边长 px", 100, 1200, 400, "int", "slider", true),
+                         mkEnum("dict", "字典", {"4x4_50", "5x5_100", "6x6_250", "7x7_1000"}, "4x4_50"),
+                         mkInt("border", "黑边位数", 0, 4, 1),
+                         mkInt("margin", "白边 px", 0, 200, 40)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        id_ = pInt(p, "id", 0, 0, 999);
+        side_ = pInt(p, "side", 400, 100, 1200);
+        dict_ = pStr(p, "dict", "4x4_50");
+        border_ = pInt(p, "border", 1, 0, 4);
+        margin_ = pInt(p, "margin", 40, 0, 200);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::aruco::Dictionary dict = cv::aruco::getPredefinedDictionary(dictOf(dict_));
+        const int maxId = dict.bytesList.rows - 1;
+        const int id = std::min(id_, maxId);
+        cv::Mat marker;
+        cv::aruco::generateImageMarker(dict, id, side_, marker, border_);
+        if (marker.channels() == 1) cv::cvtColor(marker, out, cv::COLOR_GRAY2BGR);
+        else out = marker;
+        // 打印用的静默区：marker 自身不带白边，需要时补一圈纯白
+        if (margin_ > 0)
+            cv::copyMakeBorder(out, out, margin_, margin_, margin_, margin_,
+                               cv::BORDER_CONSTANT, cv::Scalar::all(255));
+        stats["id"] = id;
+        stats["side"] = side_;
+        stats["outWidth"] = out.cols;
+        stats["maxId"] = maxId;
+    }
+private:
+    static cv::aruco::PredefinedDictionaryType dictOf(const std::string& name) {
+        if (name == "5x5_100") return cv::aruco::DICT_5X5_100;
+        if (name == "6x6_250") return cv::aruco::DICT_6X6_250;
+        if (name == "7x7_1000") return cv::aruco::DICT_7X7_1000;
+        return cv::aruco::DICT_4X4_50;
+    }
+    int id_ = 0, side_ = 400, border_ = 1, margin_ = 40;
+    std::string dict_ = "4x4_50";
+};
+
+// ---------- 特征点匹配（与模板比） ----------
+class FeatureMatchOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"feature_match", "特征匹配", "匹配",
+                        {assetParam(),
+                         mkInt("features", "特征点数", 50, 4000, 500, "int", "slider", true),
+                         mkFloat("ratio", "比值阈值", 0.5, 0.95, 0.75, 0.01, true),
+                         mkBool("draw", "绘制匹配", true)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        assetId_ = pStr(p, "asset", "");
+        features_ = pInt(p, "features", 500, 50, 4000);
+        ratio_ = pNum(p, "ratio", 0.75, 0.5, 0.95);
+        draw_ = pBool(p, "draw", true);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat ref = AssetStore::instance().image(assetId_);
+        if (ref.empty()) {
+            out = in;
+            stats["error"] = "模板缺失: " + assetId_;
+            return;
+        }
+        cv::Mat g1 = asGray(ref), g2 = asGray(in);
+        auto sift = cv::SIFT::create(features_);
+        std::vector<cv::KeyPoint> k1, k2;
+        cv::Mat d1, d2;
+        sift->detectAndCompute(g1, cv::noArray(), k1, d1);
+        sift->detectAndCompute(g2, cv::noArray(), k2, d2);
+        if (d1.empty() || d2.empty()) {
+            out = in;
+            stats["error"] = "特征点不足";
+            stats["kpt1"] = static_cast<int>(k1.size());
+            stats["kpt2"] = static_cast<int>(k2.size());
+            return;
+        }
+
+        cv::BFMatcher matcher(cv::NORM_L2);
+        std::vector<std::vector<cv::DMatch>> knn;
+        matcher.knnMatch(d1, d2, knn, 2);
+        std::vector<cv::DMatch> good;
+        for (const auto& pair : knn) {
+            if (pair.size() == 2 && pair[0].distance < ratio_ * pair[1].distance)
+                good.push_back(pair[0]);
+        }
+
+        if (draw_) {
+            cv::drawMatches(g1, k1, g2, k2, good, out, cv::Scalar(0, 220, 120),
+                            cv::Scalar(120, 130, 150), std::vector<char>(),
+                            cv::DrawMatchesFlags::NOT_DRAW_SINGLE_POINTS);
+        } else {
+            out = in;
+        }
+        stats["kpt1"] = static_cast<int>(k1.size());
+        stats["kpt2"] = static_cast<int>(k2.size());
+        stats["count"] = static_cast<int>(good.size());
+        if (!assetId_.empty()) {
+            auto meta = AssetStore::instance().meta(assetId_);
+            if (meta.is_object()) stats["template"] = meta.value("name", assetId_);
+        }
+    }
+private:
+    static ParamDef assetParam() {
+        ParamDef d;
+        d.key = "asset";
+        d.label = "参考模板";
+        d.type = "asset";
+        d.control = "asset";
+        d.primary = true;
+        d.def = "";
+        return d;
+    }
+    std::string assetId_;
+    int features_ = 500;
+    double ratio_ = 0.75;
+    bool draw_ = true;
+};
+
+// ---------- 点集霍夫 ----------
+class HoughPointSetOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"hough_pointset", "点集霍夫", "检测",
+                        {mkInt("threshold", "投票阈值", 1, 500, 20, "int", "slider", true),
+                         mkInt("maxPoints", "参与点数", 100, 20000, 4000, "int", "slider", true),
+                         mkInt("maxCount", "最多直线", 1, 100, 20),
+                         mkEnum("prep", "预处理", {"otsu", "canny"}, "otsu"),
+                         mkBool("draw", "绘制", true)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        threshold_ = pInt(p, "threshold", 20, 1, 500);
+        maxPoints_ = pInt(p, "maxPoints", 4000, 100, 20000);
+        maxCount_ = pInt(p, "maxCount", 20, 1, 100);
+        prep_ = pStr(p, "prep", "otsu");
+        draw_ = pBool(p, "draw", true);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat gray = asGray(in), edges;
+        if (prep_ == "otsu") cv::threshold(gray, edges, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
+        else cv::Canny(gray, edges, 50, 150);
+        std::vector<cv::Point> nz;
+        cv::findNonZero(edges, nz);
+        if (nz.empty()) {
+            out = in;
+            stats["count"] = 0;
+            return;
+        }
+        const int stride = std::max(1, static_cast<int>(nz.size()) / maxPoints_);
+        std::vector<cv::Point2f> pts;
+        pts.reserve(nz.size() / stride + 1);
+        for (size_t i = 0; i < nz.size(); i += stride)
+            pts.emplace_back(static_cast<float>(nz[i].x), static_cast<float>(nz[i].y));
+
+        std::vector<cv::Vec3f> lines;
+        const double diag = std::hypot(gray.cols, gray.rows);
+        cv::HoughLinesPointSet(pts, lines, maxCount_, threshold_, 0, diag, 1.0,
+                               0.0, CV_PI, CV_PI / 180.0);
+
+        cv::Mat canvas = asBGR(in);
+        int n = 0;
+        for (const auto& l : lines) {
+            const float rho = l[0], theta = l[1];
+            const double a = std::cos(theta), b = std::sin(theta);
+            const cv::Point2f p0(rho * a, rho * b);
+            cv::Point p1(cvRound(p0.x + 2000 * (-b)), cvRound(p0.y + 2000 * a));
+            cv::Point p2(cvRound(p0.x - 2000 * (-b)), cvRound(p0.y - 2000 * a));
+            cv::clipLine(in.size(), p1, p2);
+            if (draw_) cv::line(canvas, p1, p2, accentColor(), 2, cv::LINE_AA);
+            ++n;
+        }
+        out = canvas;
+        stats["points"] = static_cast<int>(pts.size());
+        stats["count"] = n;
+    }
+private:
+    int threshold_ = 20, maxPoints_ = 4000, maxCount_ = 20;
+    std::string prep_ = "otsu";
+    bool draw_ = true;
+};
+
+// ---------- 棋盘格校验 ----------
+class ChessboardCheckOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"chessboard_check", "棋盘格校验", "检测",
+                        {mkInt("cols", "内角点列", 2, 30, 9, "int", "slider", true),
+                         mkInt("rows", "内角点行", 2, 30, 6, "int", "slider", true)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        cols_ = pInt(p, "cols", 9, 2, 30);
+        rows_ = pInt(p, "rows", 6, 2, 30);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        const bool ok = cv::checkChessboard(asGray(in), cv::Size(cols_, rows_));
+        cv::Mat canvas = asBGR(in);
+        drawTag(canvas, cv::Point(12, 28), ok ? "CHESSBOARD OK" : "NO CHESSBOARD",
+                ok ? cv::Scalar(0, 220, 120) : cv::Scalar(64, 64, 235), 0.6);
+        out = canvas;
+        stats["found"] = ok;
+        stats["pattern"] = {cols_, rows_};
+    }
+private:
+    int cols_ = 9, rows_ = 6;
+};
+
+// ---------- 棋盘格清晰度 ----------
+class ChessboardSharpOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"chessboard_sharp", "棋盘清晰度", "检测",
+                        {mkInt("cols", "内角点列", 2, 30, 9, "int", "slider", true),
+                         mkInt("rows", "内角点行", 2, 30, 6, "int", "slider", true),
+                         mkBool("draw", "绘制角点", true)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        cols_ = pInt(p, "cols", 9, 2, 30);
+        rows_ = pInt(p, "rows", 6, 2, 30);
+        draw_ = pBool(p, "draw", true);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat gray = asGray(in);
+        std::vector<cv::Point2f> corners;
+        const bool ok = cv::findChessboardCorners(gray, cv::Size(cols_, rows_), corners);
+        cv::Mat canvas = asBGR(in);
+        if (!ok) {
+            drawTag(canvas, cv::Point(12, 28), "NO CHESSBOARD", cv::Scalar(64, 64, 235), 0.6);
+            out = canvas;
+            stats["found"] = false;
+            return;
+        }
+        const cv::Scalar s = cv::estimateChessboardSharpness(gray, cv::Size(cols_, rows_), corners);
+        if (draw_) {
+            for (const auto& c : corners) cv::circle(canvas, c, 4, accentColor(), 2, cv::LINE_AA);
+            drawTag(canvas, cv::Point(12, 28), "sharp " + fmtNum(s[0], 2) + " px",
+                    cv::Scalar(210, 220, 235), 0.6);
+        }
+        out = canvas;
+        stats["found"] = true;
+        stats["overall"] = s[0];
+        stats["vertical"] = s[1];
+        stats["horizontal"] = s[2];
+        stats["corners"] = static_cast<int>(corners.size());
+    }
+private:
+    int cols_ = 9, rows_ = 6;
+    bool draw_ = true;
+};
+
 inline void registerDetectOps(Registry& r) {
     r.add("contour",       [] { return std::make_unique<ContourOp>(); });
     r.add("hough_lines",   [] { return std::make_unique<HoughLinesOp>(); });
@@ -548,6 +956,14 @@ inline void registerDetectOps(Registry& r) {
     r.add("corner_subpix", [] { return std::make_unique<CornerSubPixOp>(); });
     r.add("chessboard",    [] { return std::make_unique<ChessboardOp>(); });
     r.add("aruco",         [] { return std::make_unique<ArucoOp>(); });
+    r.add("hough_lines_std", [] { return std::make_unique<HoughLinesStdOp>(); });
+    r.add("corner_eigen",    [] { return std::make_unique<CornerEigenOp>(); });
+    r.add("circles_grid",    [] { return std::make_unique<CirclesGridOp>(); });
+    r.add("aruco_gen",       [] { return std::make_unique<ArucoGenOp>(); });
+    r.add("feature_match",   [] { return std::make_unique<FeatureMatchOp>(); });
+    r.add("hough_pointset",     [] { return std::make_unique<HoughPointSetOp>(); });
+    r.add("chessboard_check",   [] { return std::make_unique<ChessboardCheckOp>(); });
+    r.add("chessboard_sharp",   [] { return std::make_unique<ChessboardSharpOp>(); });
 }
 
 } // namespace ops

@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import { resolve } from 'node:path'
 
 export default defineConfig({
   plugins: [vue()],
@@ -13,6 +14,12 @@ export default defineConfig({
   build: {
     outDir: '../web',
     emptyOutDir: true,
-    chunkSizeWarningLimit: 1200
+    chunkSizeWarningLimit: 1200,
+    rollupOptions: {
+      input: {
+        main: resolve(__dirname, 'index.html'),
+        setup: resolve(__dirname, 'setup.html')
+      }
+    }
   }
 })

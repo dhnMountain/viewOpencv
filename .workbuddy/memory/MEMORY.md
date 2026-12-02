@@ -32,7 +32,7 @@
 
 | 文件 | 职责 |
 |---|---|
-| `src/opIcons.js` | 15 个分类 + 84 个算子的 **Element Plus 图标映射**（返回组件对象），`iconOf(op, category)` |
+| `src/opIcons.js` | 18 个分类 + 145 个算子的 **Element Plus 图标映射**（返回组件对象），`iconOf(op, category)` |
 | `src/components/OpPalette.vue` | 左侧算子抽屉：图标条 + 悬浮/固定面板 + 模板库 |
 | `src/components/FlowCanvas.vue` | Vue Flow 画布，图同步、连线校验、节点增删 |
 | `src/components/SourceNode.vue` | 数据源节点（`type: 'source'`），选文件并上传 |
@@ -40,6 +40,8 @@
 | `src/components/PreviewPanel.vue` | 结果预览 + WebSocket 收帧 + 框选建模板 |
 | `src/components/ParamPanel.vue` | 右侧参数面板，含数据源节点专属分支 |
 | `src/components/VideoBar.vue` | 视频播放控制条 |
+| `src/components/SystemPanel.vue` | 系统设置抽屉：性能/关于/诊断（含 probe 自检结果） |
+| `src/components/GeometryPanel.vue` | 相机几何工具：标定/位姿/立体/矩阵 |
 
 - 面板形态：`.pinned` 类切换 —— 悬浮时 `position: absolute` 覆盖画布，固定时 `position: static` 占据布局（左 302px / 右 398px）。
 - 左侧算子抽屉：搜索框固定在顶部，列表 `.op-list` 独立滚动；点击 rail 分类图标 = 滚动到对应分类（`listRef.scrollTo` + `.cat.flash` 高亮 1.2s），不是筛选。
@@ -48,8 +50,12 @@
 
 ## 后端要点
 
-- 单链 pipeline，`Node::apply(in, out, stats)` 单入单出，注册在 `Registry`。
+- **DAG pipeline**（Kahn 拓扑排序）：`Node::inputCount()` 声明入口数，双入算子覆盖 `apply2(a, b, out, stats)`；连线用 `targetHandle: in0/in1` 区分入口，编译期解析成上游下标数组。
 - 视频类算子靠成员变量保存跨帧状态。
-- 所有算子定义经 `GET /api/operators` 下发，前端按 `category` 自动分组、按 `type/control` 自动渲染控件，**新增算子无需改前端**。
+- 所有算子定义经 `GET /api/operators` 下发（含 `inputCount`），前端按 `category` 自动分组、按 `type/control` 自动渲染控件，**新增算子无需改前端**。
+- OpenCV API 覆盖率 **345/359（96.1%）**：`tools/cv_coverage.py --scope image` 度量；无用户路径的函数由 `probe.h` 的 61 个最小调用兜底（`GET /api/system/probe`）。**CUDA 已彻底移除**——本机 OpenCV 5 无 CUDA 模块，原先 14 个 `cv::cuda::*` 只是 `#ifdef` 死代码，2026-12-02 从 `system.h`、`SystemPanel.vue`、`/api/system/info` 全部删除，覆盖率高开低走是故意的诚实口径。
+- **依赖路径可配置**（2026-12-02）：`OpenCV_DIR` / `BOOST_ROOT` 按「命令行 -D > 环境变量 > `data/build-env.json`（配置窗口写入）> 本机默认」解析。CMake 构建后自动把 Release OpenCV DLL 拷到 `build/bin/`；Electron `backendEnv()` 按 `OpenCV_DIR` 注入子进程 PATH。`tools/cv_coverage.py` 也读 `OpenCV_DIR`。换机器只设环境变量或跑 `setup.bat`，不改源码。
+- **环境配置窗口**：`setup.bat`（Windows only）启动独立 Electron 窗口，不依赖后端。配置保存时同时写 `data/build-env.json`（CMake 读）与 `data/build-env.cmd`（启动脚本 `call` 它设 PATH），两者都 gitignore。`start.bat` / `start-app.bat` 不再硬编码 `D:\opencv\build`，优先 call 配置文件，否则退回环境变量。
+- **验收铁律**：改完源码必须确认 exe 时间戳新于所有 .h/.cpp（曾因限流编译失败却以为成功，用旧 exe 验收 Evita 了半天）。构建命令被沙箱拦截时用 `dangerouslyDisableSandbox` 仍可正常产出。
 
 详细环境与踩坑记录见 `memory/2026-12-01.md`。

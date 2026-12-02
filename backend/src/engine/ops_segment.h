@@ -178,8 +178,62 @@ private:
     bool draw_ = true;
 };
 
+// ---------- 区域阈值（只在框内做二值化） ----------
+class MaskedThresholdOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"threshold_masked", "区域阈值", "阈值",
+                        {mkInt("x", "左边界 %", 0, 99, 10, "int", "slider", true),
+                         mkInt("y", "上边界 %", 0, 99, 10, "int", "slider", true),
+                         mkInt("w", "宽度 %", 1, 100, 80),
+                         mkInt("h", "高度 %", 1, 100, 80),
+                         mkInt("value", "阈值", 0, 255, 128),
+                         mkEnum("type", "类型", {"binary", "binary_inv"}, "binary"),
+                         mkEnum("outside", "框外", {"zero", "keep"}, "zero")}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        x_ = pInt(p, "x", 10, 0, 99);
+        y_ = pInt(p, "y", 10, 0, 99);
+        w_ = pInt(p, "w", 80, 1, 100);
+        h_ = pInt(p, "h", 80, 1, 100);
+        value_ = pInt(p, "value", 128, 0, 255);
+        type_ = pStr(p, "type", "binary");
+        outside_ = pStr(p, "outside", "zero");
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat gray = asGray(in);
+        const int x0 = std::min(gray.cols * x_ / 100, gray.cols - 1);
+        const int y0 = std::min(gray.rows * y_ / 100, gray.rows - 1);
+        const int cw = std::max(1, std::min(gray.cols * w_ / 100, gray.cols - x0));
+        const int ch = std::max(1, std::min(gray.rows * h_ / 100, gray.rows - y0));
+
+        cv::Mat mask = cv::Mat::zeros(gray.size(), CV_8U);
+        cv::rectangle(mask, cv::Rect(x0, y0, cw, ch), cv::Scalar(255), cv::FILLED);
+
+        // thresholdWithMask 的 dst 是输入输出参数，必须先按源尺寸/类型分配
+        cv::Mat dst = cv::Mat::zeros(gray.size(), gray.type());
+        const int type = type_ == "binary_inv" ? cv::THRESH_BINARY_INV : cv::THRESH_BINARY;
+        cv::thresholdWithMask(gray, dst, mask, value_, 255, type);
+
+        if (outside_ == "keep") {
+            cv::Mat keep = gray.clone();
+            dst.copyTo(keep, mask);
+            out = keep;
+        } else {
+            out = dst;
+        }
+        stats["roi"] = {x0, y0, cw, ch};
+        stats["whitePixels"] = cv::countNonZero(out);
+    }
+private:
+    int x_ = 10, y_ = 10, w_ = 80, h_ = 80, value_ = 128;
+    std::string type_ = "binary", outside_ = "zero";
+};
+
 inline void registerSegmentOps(Registry& r) {
     r.add("in_range", [] { return std::make_unique<InRangeOp>(); });
+    r.add("threshold_masked", [] { return std::make_unique<MaskedThresholdOp>(); });
 }
 
 inline void registerSplitOps(Registry& r) {

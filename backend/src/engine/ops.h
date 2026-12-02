@@ -340,6 +340,9 @@ private:
 #include "ops_analysis.h"
 #include "ops_draw.h"
 #include "ops_photo.h"
+#include "ops_preset.h"
+#include "ops_binary.h"
+#include "ops_sequence.h"
 
 namespace ops {
 
@@ -397,6 +400,15 @@ inline void registerAll() {
 
     // 匹配
     r.add("template_match", [] { return std::make_unique<TemplateMatchOp>(); });
+
+    // 复合（多算子封装成单节点）
+    registerPresetOps(r);
+
+    // 双图（需要两路输入，配合 DAG 执行器）
+    binary::registerBinaryOps(r);
+
+    // 序列（需要攒够 N 帧，配合文件夹序列源）
+    sequence::registerSequenceOps(r);
 }
 
 } // namespace ops

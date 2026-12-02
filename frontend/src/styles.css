@@ -520,3 +520,137 @@ html.dark {
 .vbar .el-slider__button { border: 2px solid #4a9eff; background: #0e1118; }
 .vbar .meta { font-size: 12px; color: #8b93a3; min-width: 150px; text-align: right; }
 .vbar .el-button { padding: 5px 9px; }
+
+/* ============ 系统设置抽屉 ============ */
+.sys-drawer .el-drawer__body {
+  padding: 0; display: flex; flex-direction: column; overflow: hidden;
+}
+.sys-hd {
+  display: flex; align-items: center; gap: 8px;
+  padding: 12px 16px; border-bottom: 1px solid #262b36; flex: none;
+}
+.sys-hd-ico { color: #4a9eff; font-size: 16px; }
+.sys-hd-t { font-size: 13px; font-weight: 500; color: #e8eaf0; }
+.sys-hd-sub { font-size: 11px; color: #6f7889; }
+.sys-err {
+  margin: 10px 16px 0; padding: 7px 10px; border-radius: 6px;
+  background: #2a1618; border: 1px solid #5c2a2e; color: #f56c6c; font-size: 12px;
+}
+.sys-tabs { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 16px; }
+.sys-tabs .el-tabs__header { margin: 0 0 12px; flex: none; }
+.sys-tabs .el-tabs__content { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 20px; }
+.sys-tabs .el-tabs__item { height: 38px; font-size: 12.5px; }
+.sys-tabs .el-tabs__nav-wrap::after { height: 1px; background: #262b36; }
+
+.sys-sec {
+  padding: 12px 0; border-bottom: 1px solid #22262f;
+}
+.sys-sec:last-of-type { border-bottom: none; }
+.sys-label { font-size: 12.5px; color: #dfe4ee; margin-bottom: 4px; }
+.sys-hint { font-size: 11.5px; color: #7d8798; line-height: 1.6; }
+.sys-hint.sys-warn { color: #c99a4a; margin-top: 6px; }
+.sys-slider { display: flex; align-items: center; gap: 12px; margin: 6px 0 2px; }
+.sys-slider .el-slider { flex: 1; --el-slider-runway-bg-color: #333b4a; }
+.sys-num { width: 92px; flex: none; }
+.sys-num .el-input__wrapper { padding-left: 8px; }
+.sys-auto {
+  flex: none; font-size: 11px; color: #8fc0ff;
+  background: #16283f; border: 1px solid #2b4a72;
+  border-radius: 10px; padding: 1px 8px;
+}
+.sys-switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.sys-switch > div:first-child { min-width: 0; }
+.sys-actions { display: flex; gap: 8px; padding: 14px 0 6px; }
+
+.sys-block { margin-top: 10px; padding-top: 12px; border-top: 1px solid #22262f; }
+.sys-block-hd {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; margin-bottom: 6px;
+}
+.sys-block-hd > span { font-size: 12.5px; color: #dfe4ee; }
+.sys-table { margin-top: 10px; --el-table-border-color: #262b36; }
+.sys-table .el-table__cell { padding: 4px 0; font-size: 11.5px; }
+.sys-table th.el-table__cell { background: #1a1e26; }
+
+.sys-about { margin-bottom: 4px; }
+.sys-kv {
+  display: flex; align-items: flex-start; gap: 12px; padding: 6px 0;
+  font-size: 12px; line-height: 1.65; border-bottom: 1px dashed #22262f;
+}
+.sys-kv > span { width: 84px; flex: none; color: #7d8798; }
+.sys-kv > b { flex: 1; min-width: 0; color: #d7dce6; font-weight: 500; word-break: break-all; }
+.sys-kv > b.dim { color: #9aa3b2; font-weight: 400; }
+.sys-kv > b.mono { font-family: Consolas, monospace; font-size: 11px; }
+
+.sys-sub-t {
+  font-size: 12px; color: #8b93a3; letter-spacing: .04em;
+  margin: 16px 0 8px;
+}
+.sys-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.sys-tags .el-tag { font-size: 10.5px; height: 20px; padding: 0 6px; }
+
+.sys-collapse { border: none; --el-collapse-border-color: #262b36; }
+.sys-collapse .el-collapse-item__header {
+  background: transparent; border-bottom: 1px solid #262b36;
+  font-size: 12px; color: #b9c1cf; height: 36px;
+}
+.sys-collapse .el-collapse-item__wrap { background: transparent; border-bottom: none; }
+.sys-collapse .el-collapse-item__content { padding-bottom: 8px; }
+.sys-pre {
+  margin: 0; padding: 10px; border-radius: 6px; background: #12151b;
+  border: 1px solid #262b36; color: #a9b2c2;
+  font-family: Consolas, monospace; font-size: 11px; line-height: 1.55;
+  max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-all;
+}
+
+/* 双输入节点：两个 target 口在左侧上下分开 */
+.op-node .vue-flow__handle.in-a { top: 36%; }
+.op-node .vue-flow__handle.in-b {
+  top: 72%;
+  background: #3ddc97;
+  border-color: #0c1a14;
+}
+.op-node .vue-flow__handle.in-a,
+.op-node .vue-flow__handle.in-b {
+  width: 9px; height: 9px; border-width: 2px;
+}
+.op-node .nd-dual {
+  font-size: 9.5px; color: #3ddc97; border: 1px solid #2c6b4a;
+  background: #16301f; border-radius: 4px; padding: 0 4px; line-height: 15px;
+  margin-left: auto; flex: none;
+}
+.op-node .nd-ms { margin-left: 6px; }
+
+/* ============ 相机几何 ============ */
+.sys-row3 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.sys-row3 > div { min-width: 0; }
+.sys-row3 .el-select, .sys-row3 .el-input-number { width: 100%; }
+.geo-inline { display: flex; align-items: center; gap: 6px; }
+.geo-inline .el-input-number { flex: 1; min-width: 0; }
+.geo-x { color: #6f7889; font-size: 11px; flex: none; }
+
+.geo-actions { display: flex; gap: 6px; align-items: center; }
+.geo-files {
+  margin-top: 8px; max-height: 180px; overflow-y: auto;
+  border: 1px solid #262b36; border-radius: 6px; background: #14171e; padding: 4px;
+}
+.geo-file {
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 8px; border-radius: 5px; font-size: 11.5px;
+  color: #b9c1cf; cursor: pointer; transition: background .1s;
+}
+.geo-file:hover { background: #1e232d; }
+.geo-file .geo-dot {
+  width: 8px; height: 8px; border-radius: 50%; flex: none;
+  border: 1px solid #4a5568; background: transparent;
+}
+.geo-file.on { background: #16283f; color: #dfe4ee; }
+.geo-file.on .geo-dot { background: #4a9eff; border-color: #4a9eff; }
+.geo-file .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.geo-preview {
+  width: 100%; margin-top: 10px; border-radius: 6px;
+  border: 1px solid #262b36; display: block; background: #0f1117;
+}
+.geo-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.geo-preview.half { margin-top: 10px; }

@@ -1,6 +1,8 @@
 #include "http_server.h"
 
 #include "engine/ops.h"
+#include "probe.h"
+#include "system.h"
 
 #include <opencv2/imgcodecs.hpp>
 
@@ -136,7 +138,9 @@ void WsHub::broadcastText(const std::string& text) {
 
 // ---------------- Server ----------------
 Server::Server(Session& session, WsHub& hub, std::string webRoot, std::string dataRoot)
-    : session_(session), hub_(hub), webRoot_(std::move(webRoot)), dataRoot_(std::move(dataRoot)) {}
+    : session_(session), hub_(hub), webRoot_(std::move(webRoot)), dataRoot_(std::move(dataRoot)) {
+    geom_.setRoot((fs::path(dataRoot_) / "calib").string());
+}
 
 void Server::run(unsigned short port) {
     net::io_context ioc{1};
@@ -289,6 +293,119 @@ http::response<http::string_body> Server::route(const http::request<http::string
                              {"webRoot", webRoot_}});
         }
 
+        // ---- 系统信息 / 设置 / 诊断 / 基准（P1：通道 4，59 个非图像 API）----
+        if (path == "/api/system/info" && method == http::verb::get) {
+            return makeJson(sysinfo::systemInfo(dataRoot_));
+        }
+
+        if (path == "/api/system/settings" && method == http::verb::get) {
+            return makeJson(sysinfo::settingsToJson(sysinfo::current()));
+        }
+
+        if (path == "/api/system/settings" && method == http::verb::put) {
+            auto body = json::parse(req.body());
+            sysinfo::Settings s = sysinfo::settingsFromJson(body);
+            sysinfo::applySettings(s);
+            sysinfo::saveSettings(dataRoot_ + "/settings.json", s);
+            return makeJson({{"ok", true}, {"settings", sysinfo::settingsToJson(s)}});
+        }
+
+        if (path == "/api/system/probe" && method == http::verb::get) {
+            return makeJson({{"ok", true}, {"probe", probe::run()}});
+        }
+
+        if (path == "/api/system/diagnostics" && method == http::verb::get) {
+            return makeJson(sysinfo::diagnostics(dataRoot_));
+        }
+
+        // ---- 相机几何（P2）：标定 → 位姿 → 极线 → 单应 → 三角化 ----
+        if (path == "/api/geometry/calib" && method == http::verb::get) {
+            return makeJson(geom_.calibJson());
+        }
+
+        if (path == "/api/geometry/samples" && method == http::verb::get) {
+            return makeJson({{"ok", true}, {"files", geom_.listSamples()}});
+        }
+
+        if (path == "/api/geometry/upload" && method == http::verb::post) {
+            std::string name = queryValue(query, "name");
+            if (name.empty()) name = "sample.jpg";
+            if (req.body().empty()) return makeJson({{"ok", false}, {"error", "空文件"}}, 400);
+            const std::string rel = geom_.saveSample(name, req.body());
+            return makeJson({{"ok", true}, {"path", rel}, {"bytes", req.body().size()}});
+        }
+
+        if (path == "/api/geometry/calibrate" && method == http::verb::post) {
+            auto body = json::parse(req.body());
+            std::vector<std::string> files;
+            for (const auto& f : body.value("files", json::array()))
+                if (f.is_string()) files.push_back(f.get<std::string>());
+            if (files.empty()) return makeJson({{"ok", false}, {"error", "请先选择棋盘图"}}, 400);
+            const int cols = std::clamp(body.value("cols", 9), 3, 30);
+            const int rows = std::clamp(body.value("rows", 6), 3, 30);
+            const double sq = std::clamp(body.value("squareMm", 25.0), 1.0, 500.0);
+            const bool fixK = body.value("fixIntrinsic", true);
+            auto r = geom_.calibrate(files, cols, rows, sq, fixK);
+            return makeJson(r, r.value("ok", false) ? 200 : 400);
+        }
+
+        if (path == "/api/geometry/pose" && method == http::verb::post) {
+            auto body = json::parse(req.body());
+            auto r = geom_.pose(body.value("file", ""), std::clamp(body.value("cols", 9), 3, 30),
+                                std::clamp(body.value("rows", 6), 3, 30),
+                                std::clamp(body.value("squareMm", 25.0), 1.0, 500.0));
+            return makeJson(r, r.value("ok", false) ? 200 : 400);
+        }
+
+        if (path == "/api/geometry/undistort" && method == http::verb::post) {
+            auto body = json::parse(req.body());
+            auto r = geom_.undistort(body.value("file", ""),
+                                     std::clamp(body.value("alpha", 1.0), 0.0, 1.0));
+            return makeJson(r, r.value("ok", false) ? 200 : 400);
+        }
+
+        if (path == "/api/geometry/stereo" && method == http::verb::post) {
+            auto body = json::parse(req.body());
+            auto r = geom_.stereo(body.value("file1", ""), body.value("file2", ""),
+                                  body.value("features", 1500));
+            return makeJson(r, r.value("ok", false) ? 200 : 400);
+        }
+
+        if (path == "/api/geometry/decompose" && method == http::verb::post) {
+            auto body = json::parse(req.body());
+            auto r = geom_.decompose(body.value("which", "K"));
+            return makeJson(r, r.value("ok", false) ? 200 : 400);
+        }
+
+        if (path.rfind("/api/geometry/out/", 0) == 0 && method == http::verb::get) {
+            const std::string name = path.substr(std::string("/api/geometry/out/").size());
+            if (name.empty() || name.find("..") != std::string::npos ||
+                name.find('/') != std::string::npos || name.find('\\') != std::string::npos)
+                return makeJson({{"ok", false}, {"error", "非法文件名"}}, 400);
+            std::ifstream ifs(fs::u8path(geom_.outPath(name)), std::ios::binary);
+            if (!ifs) return makeJson({{"ok", false}, {"error", "文件不存在"}}, 404);
+            std::string body((std::istreambuf_iterator<char>(ifs)),
+                             std::istreambuf_iterator<char>());
+            http::response<http::string_body> res{http::status::ok, 11};
+            res.set(http::field::content_type, "image/jpeg");
+            res.set("Cache-Control", "no-store");
+            res.body() = std::move(body);
+            res.keep_alive(false);
+            return res;
+        }
+
+        if (path == "/api/system/benchmark" && method == http::verb::post) {
+            int iters = 5;
+            if (!req.body().empty()) {
+                try {
+                    auto body = json::parse(req.body());
+                    iters = body.value("iterations", 5);
+                } catch (...) {
+                }
+            }
+            return makeJson(sysinfo::benchmark(iters));
+        }
+
         if (path == "/api/operators" && method == http::verb::get) {
             return makeJson(Registry::instance().describe());
         }
@@ -422,6 +539,44 @@ http::response<http::string_body> Server::route(const http::request<http::string
         }
 
         // 源缩略图：图片取原图，视频取当前帧，供数据源节点显示小图
+        // ---- 图片序列源（P4）：文件夹当序列帧，复用视频的播放控制 ----
+        if (path == "/api/sequences" && method == http::verb::get) {
+            json arr = json::array();
+            std::error_code ec;
+            const fs::path base = fs::path(dataRoot_) / "sequences";
+            if (fs::exists(base, ec)) {
+                for (const auto& e : fs::directory_iterator(base, ec)) {
+                    if (!e.is_directory()) continue;
+                    int n = 0;
+                    for (const auto& f : fs::directory_iterator(e.path(), ec)) {
+                        if (!f.is_regular_file()) continue;
+                        std::string ext = f.path().extension().string();
+                        for (auto& c : ext)
+                            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                        if (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp") ++n;
+                    }
+                    if (n > 0) {
+                        arr.push_back({{"name", e.path().filename().u8string()},
+                                       {"path", e.path().u8string()},
+                                       {"count", n}});
+                    }
+                }
+            }
+            return makeJson({{"ok", true}, {"sequences", arr}});
+        }
+
+        if (path == "/api/source/open_sequence" && method == http::verb::post) {
+            auto body = json::parse(req.body());
+            const std::string dir = body.value("dir", "");
+            if (dir.empty()) return makeJson({{"ok", false}, {"error", "缺少 dir"}}, 400);
+            const double fps = std::clamp(body.value("fps", 4.0), 0.5, 120.0);
+            std::string err;
+            if (!session_.openSequence(dir, fps, err))
+                return makeJson({{"ok", false}, {"error", err}}, 400);
+            pushFrame();
+            return makeJson({{"ok", true}, {"state", session_.sourceState()}});
+        }
+
         if (path == "/api/source/thumb" && method == http::verb::get) {
             cv::Mat img = session_.sourceImage();
             if (img.empty()) return makeJson({{"ok", false}, {"error", "当前没有图像"}}, 404);

@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 // 视频播放器：独立读取线程，按 fps 节拍取帧；落后则自然丢帧
 class VideoPlayer {
@@ -51,12 +52,49 @@ public:
         return true;
     }
 
+    // 图片序列模式：复用同一套播放/暂停/seek 节拍，只把取帧换成读文件。
+    // 这样 VideoBar 与 /api/source/control 全都无需改动。
+    bool openSequence(const std::vector<std::string>& files, double fps, const std::string& label,
+                      std::string& err) {
+        close();
+        if (files.empty()) {
+            err = "序列为空";
+            return false;
+        }
+        cv::Mat first = cv::imread(files.front());
+        if (first.empty()) {
+            err = "首帧读取失败: " + files.front();
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            seq_ = files;
+            seqMode_ = true;
+            latest_ = first;
+            idx_ = 0;
+            count_ = static_cast<int>(files.size());
+            fps_ = (fps > 0.5 && fps < 240) ? fps : 4.0;
+            path_ = label;
+            open_ = true;
+        }
+        playing_ = true;
+        loop_ = true;
+        run_ = true;
+        th_ = std::thread(&VideoPlayer::loop, this);
+        return true;
+    }
+
+    bool isSequence() const { return seqMode_.load(); }
+    const std::vector<std::string>& files() const { return seq_; }
+
     void close() {
         run_ = false;
         playing_ = false;
         if (th_.joinable()) th_.join();
         std::lock_guard<std::mutex> lk(m_);
         if (cap_.isOpened()) cap_.release();
+        seq_.clear();
+        seqMode_ = false;
         open_ = false;
         latest_.release();
     }
@@ -85,7 +123,7 @@ public:
 
     json state() const {
         json j;
-        j["type"] = "video";
+        j["type"] = seqMode_.load() ? "sequence" : "video";
         j["playing"] = playing_.load();
         j["loop"] = loop_.load();
         j["frameIndex"] = idx_.load();
@@ -120,6 +158,24 @@ private:
             cv::Mat frame;
             {
                 std::lock_guard<std::mutex> lk(m_);
+
+                if (seqMode_) {
+                    const int n = static_cast<int>(seq_.size());
+                    int target = idx_.load();
+                    if (seek >= 0) target = seek;
+                    else if (step != 0) target = idx_.load() + step;
+                    else target = idx_.load() + 1;   // 播放推进一帧
+
+                    if (target >= n) {
+                        if (loop_.load() && playing) target = 0;
+                        else { playing_ = false; continue; }
+                    }
+                    target = std::clamp(target, 0, std::max(0, n - 1));
+                    frame = cv::imread(seq_[target]);
+                    if (frame.empty()) { playing_ = false; continue; }
+                    latest_ = frame;
+                    idx_ = target;
+                } else {
                 if (!cap_.isOpened()) break;
                 if (seek >= 0) {
                     cap_.set(cv::CAP_PROP_POS_FRAMES, seek);
@@ -138,6 +194,7 @@ private:
                 latest_ = frame;
                 int pos = static_cast<int>(cap_.get(cv::CAP_PROP_POS_FRAMES)) - 1;
                 idx_ = std::clamp(pos, 0, std::max(0, count_.load() - 1));
+                }
             }
 
             if (!playing) continue;   // 单步/seek 只出一帧
@@ -160,5 +217,7 @@ private:
     std::atomic<bool> run_{false}, playing_{false}, loop_{true}, open_{false};
     std::atomic<int> idx_{0}, count_{0}, seekReq_{-1}, stepReq_{0};
     std::atomic<double> fps_{25.0};
+    std::atomic<bool> seqMode_{false};
+    std::vector<std::string> seq_;
     std::string path_;
 };

@@ -14,34 +14,41 @@
 - **运行 / 暂停**：视频源播放控制，图片源重新执行整条链路
 - 两侧面板**悬浮 / 固定两种形态**：默认收起为图标条，鼠标移入展开并覆盖画布；点「📌 固定」后占据布局宽度，画布自动让出空间
 - 数据源节点显示**缩略图**（图片取原图、视频取当前帧，由 `/api/source/thumb` 提供）
+- **系统设置**（顶栏齿轮）：线程数 / OpenCL / IPP / SIMD 开关，附可验证的性能基准；关于页展示构建信息与 CPU 指令集；诊断页导出能力探针 JSON
+- **相机几何**（顶栏准星）：棋盘标定 → 位姿估计 → 去畸变 → 立体匹配（极线/单应/三角化）→ 内参分解，参数存 `data/calib/camera.json`
 - 结果经 WebSocket 二进制帧实时回显，含帧号 / 分辨率 / 总耗时
 
 ## 算子库
 
-84 个单步算子，按 15 个分类注册。`GET /api/operators` 返回全部定义（含参数 schema、默认值、取值范围、控件类型），前端算子库据此自动分组渲染，新增算子无需改前端。
+143 个算子，按 17 个分类注册（含 6 个复合、4 个双图算子）。`GET /api/operators` 返回全部定义（含参数 schema、默认值、取值范围、控件类型），前端算子库据此自动分组渲染，新增算子无需改前端。
 
 | 分类 | 算子 |
 |---|---|
-| 色彩 (7) | 灰度化、反色、色彩空间转换（HSV/Lab/YCrCb）、通道提取、伪彩色、去色增强、通道交换 |
-| 增强 (13) | 伽马校正、直方图均衡（CLAHE / 全局）、亮度对比度、锐化（USM）、归一化、色调映射（HDR）、细节增强、边缘保持、风格化、铅笔素描、颜色迁移、光照变更、纹理平滑 |
-| 滤波 (8) | 高斯模糊、均值模糊、中值滤波、双边滤波、方框滤波、Gabor 纹理、非局部均值去噪、均值漂移 |
-| 边缘 (5) | Canny、Sobel 梯度、拉普拉斯、Scharr 梯度、线段检测（LSD） |
-| 形态学 (4) | 形态学（开/闭/腐蚀/膨胀/梯度/顶帽/黑帽）、距离变换、连通域分析、漫水填充 |
-| 阈值 (2) | 二值化（固定 / Otsu / 自适应）、HSV 颜色范围提取 |
+| 色彩 (9) | 灰度化、反色、色彩空间转换、通道提取、伪彩色、去色增强、通道交换、去马赛克、通道插入 |
+| 增强 (15) | 伽马校正、直方图均衡、亮度对比度、锐化、归一化、色调映射、细节增强、边缘保持、风格化、铅笔素描、颜色迁移、光照变更、纹理平滑、像素运算、噪点注入 |
+| 滤波 (12) | 高斯模糊、均值模糊、中值滤波、双边滤波、方框滤波、Gabor 纹理、非局部去噪、均值漂移、快速模糊、平方和滤波、局部方差、可分离滤波 |
+| 边缘 (8) | Canny 边缘、Sobel 梯度、拉普拉斯、Scharr 梯度、线段检测、空间梯度、角点特征向量、预角点响应 |
+| 形态学 (4) | 形态学、距离变换、连通域、漫水填充 |
+| 阈值 (3) | 二值化、颜色范围、区域阈值 |
 | 分割 (2) | GrabCut 分割、分水岭 |
-| 形状 (3) | 凸包、最小外接圆、拟合椭圆 |
-| 几何 (10) | 缩放、旋转、翻转、裁剪、边框填充、透视校正、极坐标展开、金字塔采样、转置 / 旋转 90°、重映射 |
-| 检测 (14) | 轮廓、直线（Hough）、圆（Hough）、二维码、Harris 角点、Shi-Tomasi 角点、FAST 角点、斑点、MSER、ORB、SIFT、亚像素角点、棋盘格角点、ArUco 标记 |
-| 视频 (8) | 帧差、背景建模 MOG2、背景建模 KNN、稠密光流（Farneback）、LK 稀疏光流、CamShift 跟踪、均值漂移跟踪、运动平均 |
-| 分析 (4) | 直方图、图像统计、颜色聚类（K-means）、傅里叶频谱 |
-| 绘制 (2) | 文字标注、形状标注（矩形/圆/线/椭圆/箭头） |
-| 修复 (1) | 图像修复（Inpainting） |
-| 匹配 (1) | 模板匹配 |
+| 形状 (17) | 凸包、最小外接圆、拟合椭圆、最小外接矩形、多边形逼近、矩特征、形状匹配、点在轮廓内、凸缺陷、轮廓填充、直线拟合、最小外接三角形、轮廓筛选、顶点数逼近、凸包相交、旋转矩形相交、最小凸多边形 |
+| 几何 (11) | 缩放、旋转、翻转、裁剪、边框填充、透视校正、极坐标展开、金字塔采样、转置/旋90、重映射、亚像素取块 |
+| 检测 (21) | 轮廓检测、直线检测、圆检测、二维码、Harris 角点、Shi-Tomasi 角点、FAST 角点、斑点检测、MSER 区域、ORB 特征点、SIFT 特征点、亚像素角点、棋盘格角点、ArUco 标记、霍夫直线（标准）、角点响应图、圆点标定板、生成 ArUco 标记、点集霍夫、棋盘格校验、棋盘清晰度 |
+| 匹配 (2) | 特征匹配、模板匹配 |
+| 视频 (11) | 帧差、背景建模 MOG2、背景建模 KNN、稠密光流、LK 稀疏光流、CamShift 跟踪、均值漂移跟踪、运动平均、相位相关位移、ECC 配准、多帧累积 |
+| 分析 (13) | 直方图、图像统计、颜色聚类、频谱、积分图、直方图比较、投影曲线、DCT 低频、频域滤波、相位谱、DCT 压缩、PSNR 质量、极值位置 |
+| 绘制 (3) | 文字标注、形状标注、标记点 |
+| 修复 (2) | 图像修复、TV-L1 去噪 |
+| 复合 (6) | 边缘提取、二值化清理、颗粒计数、自动增强、形状定位、码识别 |
+| 双图 (4) | 双图混合（12 种逐像素运算）、图像拼接（横/竖）、无缝克隆、乘积累积 |
 
-> 视频类算子（帧差 / 背景建模 / 光流 / 跟踪 / 运动平均）依赖跨帧状态，按帧顺序执行才有效；单张图片上仅首帧结果。
-> 重算子：`GrabCut`（内部降采样到 480 边长，约 0.5 s）、`SIFT`（约 430 ms）、`DFT`（约 200 ms）、`风格化`（约 0.5 s）。
+> 视频类算子（帧差 / 背景建模 / 光流 / 跟踪 / 运动平均 / 相位相关 / ECC 配准 / 多帧累积）依赖跨帧状态，按帧顺序执行才有效；单张图片上仅首帧结果。
+> 重算子：`TV-L1 去噪`（约 730 ms）、`SIFT`（约 430 ms）、`特征匹配`（约 340 ms）、`GrabCut`（约 0.5 s）、`DFT`（约 200 ms）。
 
-完整的作用说明、参数表、OpenCV API 对照与实测耗时见 **[docs/opencv-api-reference.md](docs/opencv-api-reference.md)**。
+完整的作用说明、参数表、OpenCV API 对照与实测耗时见 **[docs/opencv-api-reference.md](docs/opencv-api-reference.md)**；
+OpenCV 还有哪些能力没用上、怎么加进项目，见 **[docs/opencv-gap-analysis.md](docs/opencv-gap-analysis.md)**；
+要把剩余 API 全部接入的分阶段方案见 **[docs/api-coverage-plan.md](docs/api-coverage-plan.md)**。
+覆盖率的度量用 `python tools/cv_coverage.py`（`--scope all` 含 GUI/编解码等全部模块）。
 
 ## 目录
 
@@ -54,6 +61,8 @@ vision-app/
 │  ├─ main.cpp              入口
 │  ├─ session.h/.cpp        图片/视频双源 + 管线 + JPEG 编码 + 统计
 │  ├─ http_server.h/.cpp    Beast HTTP/WS、路由、静态页、视频泵
+│  ├─ system.h             系统信息 / 运行设置 / 诊断 / 性能基准
+│  ├─ geometry_tools.h     相机标定 / 位姿 / 极线 / 三角化 / 矩阵分解
 │  └─ engine/
 │     ├─ node.h             Node 基类 / ParamDef / 注册表
 │     ├─ param.h            参数构造与通道处理助手（各分类共用）
@@ -70,19 +79,25 @@ vision-app/
 │     ├─ ops_analysis.h     分析（直方图、统计、聚类）
 │     ├─ ops_draw.h         绘制标注
 │     ├─ ops_photo.h        图像修复
-│     ├─ pipeline.h         单链校验、编译、逐帧执行
+│     ├─ pipeline.h         DAG 拓扑排序、编译、逐帧执行
 │     ├─ assets.h           模板资产库（PNG + index.json）
 │     └─ video_source.h     视频读取线程 + 播放控制
 ├─ frontend/
 │  ├─ package.json / vite.config.js
-│  ├─ electron/main.cjs     Electron 主进程（拉起后端 + 加载页面）
+│  ├─ index.html / setup.html  两个入口：主应用 / 环境配置窗口
+│  ├─ electron/main.cjs     Electron 主进程（拉起后端 + 加载页面 + setup 模式）
 │  ├─ electron/icon.ico / icon.png  应用图标（节点图，见 tools/make_icon.py）
-│  ├─ electron/preload.cjs  窗口控制 IPC 桥
+│  ├─ electron/preload.cjs  窗口控制 + 环境配置 IPC 桥
+│  ├─ electron/setup-tools.cjs  依赖检测 / 配置读写 / 构建执行（Node 层）
 │  ├─ electron/smoke*.cjs   自动化冒烟脚本
 │  └─ src/
+│     ├─ main.js / setup.js  两个入口的 Vue 装配
 │     ├─ App.vue            顶栏 / 三栏布局 / 文件与方案
+│     ├─ SetupApp.vue       环境配置窗口 UI（依赖检测 + 路径配置 + 构建）
 │     ├─ store.js           共享状态（operators / templates / stats / source）
 │     ├─ components/
+│     │  ├─ SystemPanel.vue 系统设置抽屉（性能 / 关于 / 诊断）
+│     │  ├─ GeometryPanel.vue 相机几何抽屉（标定 / 位姿 / 立体 / 矩阵）
 │     │  ├─ OpPalette.vue   算子库 + 模板库（拖拽源）
 │     │  ├─ FlowCanvas.vue  Vue Flow 画布（store API 驱动）
 │     │  ├─ OpNode.vue      节点卡片（内联滑块 / 模板缩略图 / 耗时）
@@ -104,21 +119,48 @@ vision-app/
 
 ## 环境
 
-| 项 | 版本 / 路径 |
-|---|---|
-| OpenCV | 5.0.0 · `D:/opencv/build`（opencv_world500） |
-| Boost | 1.70 · `E:/libs/boost_1_70_0`（仅 header-only 的 Beast） |
-| 编译器 | VS2019 · MSVC 14.29 |
-| CMake | 3.20 |
-| Node | 22 / npm 12 |
+| 项 | 版本 | 路径来源 |
+|---|---|---|
+| OpenCV | 5.0.0（opencv_world500） | 环境变量 `OpenCV_DIR`，默认 `D:/opencv/build` |
+| Boost | 1.70（仅 header-only 的 Beast） | 环境变量 `BOOST_ROOT`，默认 `E:/libs/boost_1_70_0` |
+| 编译器 | VS2019 · MSVC 14.29 | — |
+| CMake | 3.20 | — |
+| Node | 22 / npm 12 | — |
+
+### 换机器 / 换系统时配置依赖路径
+
+两个依赖都**不必改源码**，按优先级 `命令行 -D > 环境变量 > 本机默认` 解析：
+
+**PowerShell（推荐）**
+```powershell
+$env:OpenCV_DIR = 'C:/opencv/build'      # 目录里要有 OpenCVConfig.cmake
+$env:BOOST_ROOT = 'C:/libs/boost_1_70_0' # 目录里要有 boost/beast.hpp
+cmake -S . -B build -G "Visual Studio 16 2019" -A x64
+cmake --build build --config Release
+```
+
+**Git Bash**
+```bash
+OpenCV_DIR='C:/opencv/build' BOOST_ROOT='C:/libs/boost_1_70_0' \
+  cmake -S . -B build -G "Visual Studio 16 2019" -A x64
+env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy \
+  cmake --build build --config Release
+```
+
+也可以完全用命令行：`cmake -S . -B build -DOpenCV_DIR=... -DBOOST_ROOT=...`。
+
+找不到路径时 CMake 会报明确错误并告诉你该设哪个变量。构建时会自动把
+`opencv_world500.dll` 从 `OpenCV_DIR` 的 bin 目录拷到 `build/bin/`，所以运行端
+**无需再配系统 PATH**；Electron 还会按 `OpenCV_DIR` 注入子进程 PATH 作为双保险。
+
+覆盖率脚本 `tools/cv_coverage.py` 同样读 `OpenCV_DIR`（也可 `--open` 显式指定），换机器直接能跑。
 
 ## 构建
 
 **后端**
 
 ```bash
-cmake -S . -B build -G "Visual Studio 16 2019" -A x64 \
-      -DOpenCV_DIR=D:/opencv/build -DBOOST_ROOT=E:/libs/boost_1_70_0
+cmake -S . -B build -G "Visual Studio 16 2019" -A x64
 env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy \
     cmake --build build --config Release
 ```
@@ -135,11 +177,30 @@ npm run build          # 输出到 ../web
 
 | 方式 | 操作 |
 |---|---|
+| **环境配置（首次 / 换机器）** | 双击 `setup.bat` → 打开独立的配置窗口（不依赖后端） |
 | **桌面应用（推荐）** | 双击 `start-app.bat` → Electron 自动拉起后端并打开窗口 |
 | 浏览器 | 双击 `start.bat` → 后端 + 默认浏览器打开 `http://127.0.0.1:8848` |
 | 开发模式 | 后端运行后，`cd frontend && npm run dev`（Vite 5173，代理到 8848） |
 
 关闭 Electron 窗口时，由它拉起的后端会一并退出。
+
+### 环境配置窗口（`setup.bat`）
+
+第一次使用或换了电脑，先跑 `setup.bat`。它是一个**独立的 Electron 窗口**，
+不需要后端 exe 就能启动，会自引导安装前端依赖并生成 `web/setup.html`。窗口里可以：
+
+- **依赖检测**：一键检测 CMake、MSVC、OpenCV（含 DLL）、Boost.Beast、Node、npm、Electron、
+  以及后端/前端产物是否已构建，每项显示路径、版本和缺失时的修复提示
+- **路径配置**：可视化设置 `OpenCV_DIR` / `BOOST_ROOT`，带目录选择按钮，保存到 `data/build-env.json`
+- **构建**：点按钮执行后端构建（cmake configure + build）和前端构建（npm install + build），
+  日志实时显示，可随时取消
+- **启动**：核心依赖齐全且产物齐备后，点「启动应用」切回正常模式
+
+保存配置时会同时生成 `data/build-env.cmd`（纯 `set` 命令），`start.bat` 与 `start-app.bat`
+启动时直接 `call` 它来设置 `OpenCV_DIR` / `BOOST_ROOT` / PATH，不再写死 `D:\opencv\build`。
+若尚未运行过配置窗口，则退回读取环境变量 `OpenCV_DIR`。
+
+`setup.bat` 只面向 Windows。路径最终仍可被环境变量或命令行 `-D` 覆盖（见「换机器配置」一节）。
 
 ## 接口
 

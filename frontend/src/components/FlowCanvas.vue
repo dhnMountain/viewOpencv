@@ -47,6 +47,7 @@ function makeNode(opName, params, position, id, disabled = false) {
       op: opName,
       title: def ? def.title : opName,
       category: def ? def.category : '',
+      inputCount: def && def.inputCount ? def.inputCount : 1,
       params: p,
       defs,
       ms: 0,
@@ -120,7 +121,14 @@ function addOp(opInfo, pos) {
   const tail = chainTail()
   const node = makeNode(opInfo.op, {}, pos || nextPosition())
   addNodes([node])
-  if (tail) addEdges([{ id: newEdgeId(), source: tail.id, target: node.id }])
+  // 双输入节点默认接第一路，第二路等用户挑另一条分支连上
+  if (tail) {
+    addEdges([{
+      id: newEdgeId(), source: tail.id, target: node.id,
+      targetHandle: node.data.inputCount >= 2 ? 'in0' : undefined
+    }])
+  }
+  if (node.data.inputCount >= 2) ElMessage.info('该节点需要两路输入：另一条分支请连到下方输入口')
   state.selectedId = node.id
   scheduleSync()
 }
@@ -142,7 +150,14 @@ function addTemplateNode(tpl, pos) {
 function isValid(conn) {
   if (!conn) return false
   if (conn.source === conn.target) return false
-  if (getEdges.value.some(e => e.target === conn.target)) return false
+
+  const target = getNodes.value.find(n => n.id === conn.target)
+  const cap = (target && target.data && target.data.inputCount) || 1
+  const used = getEdges.value.filter(e => e.target === conn.target)
+  // 同一输入口只能一条边；双输入节点的两个口可分别接入
+  const handle = conn.targetHandle || 'in0'
+  if (used.some(e => (e.targetHandle || 'in0') === handle)) return false
+  if (used.length >= cap) return false
   const adj = new Map()
   for (const e of getEdges.value) {
     if (!adj.has(e.source)) adj.set(e.source, [])
@@ -196,7 +211,8 @@ async function syncNow() {
       disabled: !!n.data.disabled
     })),
     edges: es.filter(e => ids.has(e.source) && ids.has(e.target))
-            .map(e => ({ source: e.source, target: e.target }))
+            .map(e => ({ source: e.source, target: e.target,
+                         targetHandle: e.targetHandle || 'in0' }))
   }
   try {
     await api.put('/api/pipeline', graph)
@@ -291,7 +307,8 @@ function loadGraph(graph) {
   const edgeList = (graph.edges || []).map((e) => ({
     id: newEdgeId(),
     source: e.source,
-    target: e.target
+    target: e.target,
+    targetHandle: e.targetHandle || undefined
   }))
 
   setNodes(list)
@@ -312,7 +329,8 @@ onMounted(() => {
     nodes: getNodes.value.map(n => n.type === 'source'
       ? { id: n.id, type: 'source', name: n.data.name, position: n.position }
       : { id: n.id, op: n.data.op, params: n.data.params, disabled: !!n.data.disabled, position: n.position }),
-    edges: getEdges.value.map(e => ({ source: e.source, target: e.target }))
+    edges: getEdges.value.map(e => ({ source: e.source, target: e.target,
+                                       targetHandle: e.targetHandle || 'in0' }))
   })
   canvasApi.removeNode = (id) => { removeNodes([id]); scheduleSync() }
   canvasApi.fit = () => fitView({ padding: 0.25 })

@@ -42,8 +42,37 @@ private:
     bool invert_ = false;
 };
 
+// ---------- TV-L1 去噪 ----------
+class Tvl1Op : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"denoise_tvl1", "TV-L1 去噪", "修复",
+                        {mkFloat("lambda", "平滑强度", 0.5, 60.0, 15.0, 0.5, true),
+                         mkInt("iterations", "迭代次数", 5, 200, 30, "int", "slider", true)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        lambda_ = pNum(p, "lambda", 15.0, 0.5, 60.0);
+        iterations_ = pInt(p, "iterations", 30, 5, 200);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat f;
+        asGray(in).convertTo(f, CV_32F);
+        std::vector<cv::Mat> obs{f};
+        cv::Mat res;
+        cv::denoise_TVL1(obs, res, lambda_, iterations_);
+        res.convertTo(out, CV_8U);
+        stats["lambda"] = lambda_;
+        stats["iterations"] = iterations_;
+    }
+private:
+    double lambda_ = 15.0;
+    int iterations_ = 30;
+};
+
 inline void registerRestoreOps(Registry& r) {
-    r.add("inpaint", [] { return std::make_unique<InpaintOp>(); });
+    r.add("inpaint",       [] { return std::make_unique<InpaintOp>(); });
+    r.add("denoise_tvl1",  [] { return std::make_unique<Tvl1Op>(); });
 }
 
 } // namespace ops

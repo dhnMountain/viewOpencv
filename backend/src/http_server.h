@@ -1,4 +1,5 @@
 #pragma once
+#include "geometry_tools.h"
 #include "session.h"
 
 #include <boost/asio/ip/tcp.hpp>
@@ -52,6 +53,7 @@ private:
     WsHub& hub_;
     std::string webRoot_;
     std::string dataRoot_;
+    geom::Tools geom_;
 };
 
 // 20 字节帧头 + JPEG 载荷

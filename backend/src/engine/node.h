@@ -47,6 +47,13 @@ public:
     virtual void setParams(const json& params) = 0;
     virtual void apply(const cv::Mat& in, cv::Mat& out, json& stats) = 0;
 
+    // 输入路数：1 = 单图（默认），2 = 双图合流
+    // 双输入节点只实现 apply2，单输入节点完全不用改
+    virtual int inputCount() const { return 1; }
+    virtual void apply2(const cv::Mat& a, const cv::Mat& b, cv::Mat& out, json& stats) {
+        apply(a, out, stats);   // 默认退化：忽略第二路
+    }
+
     double lastMs = 0.0;
     bool disabled = false;
 };
@@ -139,7 +146,10 @@ public:
         json arr = json::array();
         for (const auto& op : order_) {
             auto node = create(op);
-            if (node) arr.push_back(schemaOf(node->info()));
+            if (!node) continue;
+            json j = schemaOf(node->info());
+            j["inputCount"] = node->inputCount();   // 前端据此渲染 1 或 2 个输入口
+            arr.push_back(std::move(j));
         }
         return arr;
     }

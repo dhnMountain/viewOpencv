@@ -1,11 +1,13 @@
-const { app, BrowserWindow, shell, ipcMain } = require('electron')
+const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron')
 const { spawn } = require('node:child_process')
 const path = require('node:path')
 const http = require('node:http')
 const fs = require('node:fs')
+const setupTools = require('./setup-tools.cjs')
 
 const PORT = 8848
 const SMOKE = process.env.VN_SMOKE === '1'
+const SETUP = process.env.VN_SETUP === '1' || process.argv.includes('--setup')
 let backend = null
 
 function ping(cb) {
@@ -30,6 +32,23 @@ function projectRoot() {
   return path.join(__dirname, '..', '..')
 }
 
+// 从 OpenCV_DIR 环境变量推导 bin 目录，注入子进程 PATH。
+// 构建时 CMake 已把 Release DLL 拷到 exe 同目录，这里是双保险：
+// 换机器即使 DLL 没拷成功，只要设了 OpenCV_DIR 也能启动。
+function backendEnv() {
+  const env = { ...process.env }
+  const dir = env.OpenCV_DIR || env.OPENCV_DIR
+  if (!dir) return env
+  const bins = [
+    path.join(dir, 'x64', 'vc16', 'bin'),
+    path.join(dir, 'x64', 'vc17', 'bin'),
+    path.join(dir, 'bin'),
+    path.join(dir, '..', 'bin')
+  ].filter((p) => fs.existsSync(p))
+  if (bins.length) env.PATH = [...bins, env.PATH || ''].join(path.delimiter)
+  return env
+}
+
 function startBackend() {
   const root = projectRoot()
   const exe = path.join(root, 'build', 'bin', 'vision_node.exe')
@@ -40,7 +59,8 @@ function startBackend() {
   backend = spawn(exe, ['--port', String(PORT), '--web', path.join(root, 'web')], {
     cwd: root,
     stdio: 'ignore',
-    windowsHide: true
+    windowsHide: true,
+    env: backendEnv()
   })
   backend.on('exit', () => { backend = null })
 }
@@ -90,6 +110,95 @@ function createWindow() {
   })
 }
 
+// 环境配置窗口：加载本地 setup.html，不依赖后端服务
+function createSetupWindow() {
+  const win = new BrowserWindow({
+    width: 1060,
+    height: 780,
+    minWidth: 860,
+    minHeight: 620,
+    show: !SMOKE,
+    backgroundColor: '#101218',
+    icon: path.join(__dirname, 'icon.ico'),
+    frame: false,
+    titleBarStyle: 'hidden',
+    autoHideMenuBar: true,
+    title: '环境配置 - Vision Node',
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      preload: path.join(__dirname, 'preload.cjs')
+    }
+  })
+  const setupHtml = path.join(projectRoot(), 'web', 'setup.html')
+  win.loadFile(setupHtml)
+  win.webContents.on('did-finish-load', () => {
+    if (SMOKE) {
+      console.log('[smoke] setup page loaded')
+      // 让页面先渲染，再执行 IPC 检测；把结果打到 console 供自动化验收
+      setTimeout(async () => {
+        try {
+          const r = await setupTools.detect()
+          console.log('[smoke] detect ok=' + r.items.filter((i) => i.ok).length + '/' + r.items.length)
+          console.log('[smoke] config=' + JSON.stringify(r.config))
+        } catch (e) {
+          console.error('[smoke] detect failed:', e.message)
+          app.exit(1)
+        }
+        app.quit()
+      }, 500)
+    }
+  })
+  win.webContents.on('did-fail-load', (_e, code, desc) => {
+    console.error('[electron] setup page load failed', code, desc)
+    if (SMOKE) app.exit(1)
+  })
+  return win
+}
+
+// setup 模式的 IPC handlers
+function registerSetupIPC() {
+  ipcMain.handle('setup:detect', () => setupTools.detect())
+  ipcMain.handle('setup:get-config', () => setupTools.loadConfig())
+  ipcMain.handle('setup:save-config', (_e, cfg) => {
+    try { return { ok: true, config: setupTools.saveConfig(cfg) } }
+    catch (err) { return { ok: false, error: String(err.message || err) } }
+  })
+  ipcMain.handle('setup:pick-dir', async () => {
+    const r = await dialog.showOpenDialog({ properties: ['openDirectory'] })
+    return r.canceled ? '' : r.filePaths[0]
+  })
+
+  const runBuild = (fn) => (_e) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    const sendLog = (line, stream) => {
+      if (win && !win.isDestroyed()) win.webContents.send('setup:log', { line, stream })
+    }
+    const result = fn(sendLog, (code, stage) => {
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('setup:build-done', { code, stage, ok: code === 0 })
+      }
+    })
+    return result
+  }
+  ipcMain.handle('setup:build-backend', runBuild(setupTools.buildBackend))
+  ipcMain.handle('setup:build-frontend', runBuild(setupTools.buildFrontend))
+  ipcMain.handle('setup:cancel-build', () => ({ ok: setupTools.cancelBuild() }))
+  ipcMain.handle('setup:launch-app', () => {
+    // 重新以普通模式启动应用：新开一个 Electron 进程，本窗口退出
+    const exe = process.execPath
+    const child = spawn(exe, [path.join(__dirname, '..')], {
+      cwd: projectRoot(),
+      env: { ...process.env, VN_SETUP: '' },
+      stdio: 'ignore',
+      windowsHide: true
+    })
+    child.on('error', () => {})
+    setTimeout(() => app.quit(), 300)
+    return { ok: true }
+  })
+}
+
 app.whenReady().then(() => {
   // 窗口控制按钮（自绘标题栏用）
   const winOf = (e) => BrowserWindow.fromWebContents(e.sender)
@@ -101,6 +210,12 @@ app.whenReady().then(() => {
     else w.maximize()
   })
   ipcMain.on('win:close', (e) => { const w = winOf(e); if (w) w.close() })
+
+  if (SETUP) {
+    registerSetupIPC()
+    createSetupWindow()
+    return
+  }
 
   ping((running) => {
     if (!running) startBackend()

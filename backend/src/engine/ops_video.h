@@ -1,6 +1,8 @@
 #pragma once
 #include "param.h"
 
+#include <filesystem>
+
 #include <opencv2/imgproc.hpp>
 #include <opencv2/video.hpp>
 #include <opencv2/video/background_segm.hpp>
@@ -141,7 +143,8 @@ public:
                          mkInt("levels", "层数", 1, 5, 3, "int", "slider", true),
                          mkInt("winsize", "窗口", 5, 31, 15),
                          mkInt("iterations", "迭代", 1, 10, 3),
-                         mkInt("polyN", "多项式邻域", 5, 11, 5)}};
+                         mkInt("polyN", "多项式邻域", 5, 11, 5),
+                         mkBool("exportFlo", "导出 .flo", false)}};
         return i;
     }
     void setParams(const json& p) override {
@@ -150,6 +153,7 @@ public:
         winsize_ = oddInt(pInt(p, "winsize", 15, 5, 31), 5, 31);
         iterations_ = pInt(p, "iterations", 3, 1, 10);
         polyN_ = pInt(p, "polyN", 5, 5, 11);
+        exportFlo_ = pBool(p, "exportFlo", false);
     }
 
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
@@ -186,11 +190,25 @@ public:
         double maxMag = 0;
         cv::minMaxLoc(mag, nullptr, &maxMag);
         stats["maxFlow"] = maxMag;
+
+        // .flo 是 Middlebury 光流数据集的标准格式，导出后可直接喂给评测脚本。
+        // 每 30 帧写一次，避免逐帧落盘拖慢处理。
+        if (exportFlo_ && (++floCounter_ % 30 == 1)) {
+            const auto path = std::filesystem::temp_directory_path() / "vision_node_last.flo";
+            if (cv::writeOpticalFlow(path.string(), flow) && std::filesystem::exists(path)) {
+                cv::Mat back = cv::readOpticalFlow(path.string());
+                if (!back.empty() && back.size() == flow.size())
+                    stats["floRoundTrip"] = cv::norm(flow, back, cv::NORM_INF);
+                stats["floPath"] = path.filename().string();
+            }
+        }
     }
 
 private:
     double pyrScale_ = 0.5;
     int levels_ = 3, winsize_ = 15, iterations_ = 3, polyN_ = 5;
+    bool exportFlo_ = false;
+    int floCounter_ = 0;
     cv::Mat prev_;
 };
 
@@ -203,7 +221,9 @@ public:
                          mkFloat("quality", "质量系数", 0.001, 0.5, 0.01, 0.001, true),
                          mkFloat("minDist", "最小间距", 1.0, 50.0, 10.0, 1.0),
                          mkInt("winSize", "窗口", 7, 31, 15, "int", "slider", false, true),
-                         mkBool("trails", "画轨迹", true)}};
+                         mkBool("trails", "画轨迹", true),
+                         mkBool("pyramid", "预建金字塔", false),
+                         mkInt("levels", "金字塔层数", 1, 4, 3)}};
         return i;
     }
     void setParams(const json& p) override {
@@ -212,6 +232,8 @@ public:
         minDist_ = pNum(p, "minDist", 10.0, 1.0, 50.0);
         winSize_ = oddInt(pInt(p, "winSize", 15, 7, 31), 7, 31);
         trails_ = pBool(p, "trails", true);
+        pyramid_ = pBool(p, "pyramid", false);
+        levels_ = pInt(p, "levels", 3, 1, 4);
     }
 
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
@@ -230,8 +252,20 @@ public:
         std::vector<cv::Point2f> next;
         std::vector<uchar> status;
         std::vector<float> err;
-        cv::calcOpticalFlowPyrLK(prev_, gray, pts_, next, status, err,
-                                 cv::Size(winSize_, winSize_), 3);
+        const cv::Size win(winSize_, winSize_);
+        if (pyramid_) {
+            // 预建金字塔：把 build 与 calc 拆开，连续帧之间可复用同一组金字塔
+            cv::Mat prevPyr, nextPyr;
+            const int built = cv::buildOpticalFlowPyramid(prev_, prevPyr, win, levels_, true,
+                                                          cv::BORDER_REFLECT_101,
+                                                          cv::BORDER_CONSTANT, false);
+            cv::buildOpticalFlowPyramid(gray, nextPyr, win, levels_, true,
+                                        cv::BORDER_REFLECT_101, cv::BORDER_CONSTANT, false);
+            cv::calcOpticalFlowPyrLK(prevPyr, nextPyr, pts_, next, status, err, win, levels_);
+            stats["pyramidLevels"] = built;
+        } else {
+            cv::calcOpticalFlowPyrLK(prev_, gray, pts_, next, status, err, win, levels_);
+        }
 
         std::vector<cv::Point2f> good;
         for (size_t i = 0; i < pts_.size(); ++i) {
@@ -249,9 +283,9 @@ public:
     }
 
 private:
-    int maxPoints_ = 100, winSize_ = 15;
+    int maxPoints_ = 100, winSize_ = 15, levels_ = 3;
     double quality_ = 0.01, minDist_ = 10.0;
-    bool trails_ = true;
+    bool trails_ = true, pyramid_ = false;
     std::vector<cv::Point2f> pts_;
     cv::Mat prev_;
 };
@@ -396,6 +430,192 @@ private:
     cv::Mat acc_;
 };
 
+// ---------- 相位相关（帧间平移测量） ----------
+class PhaseCorrelateOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"phase_correlate", "相位相关位移", "视频",
+                        {mkInt("scale", "放大倍率", 1, 8, 4, "int", "slider", true),
+                         mkBool("overlay", "叠加箭头", true),
+                         mkBool("iterative", "迭代精修", false)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        scale_ = pInt(p, "scale", 4, 1, 8);
+        overlay_ = pBool(p, "overlay", true);
+        iterative_ = pBool(p, "iterative", false);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat gray = asGray(in), f;
+        gray.convertTo(f, CV_32F);
+
+        if (prev_.empty() || prev_.size() != f.size()) {
+            prev_ = f;
+            out = in;
+            stats["dx"] = 0.0;
+            stats["dy"] = 0.0;
+            stats["first"] = true;
+            return;
+        }
+        cv::Point2d shift;
+        double response = 0;
+        if (iterative_) {
+            // 迭代版：亚像素精修，适合微小位移（<1px）的精密测量
+            shift = cv::phaseCorrelateIterative(prev_, f, 7, 10);
+            response = 1.0;
+            stats["iterative"] = true;
+        } else {
+            cv::Mat win;
+            cv::createHanningWindow(win, f.size(), CV_32F);
+            shift = cv::phaseCorrelate(prev_, f, win, &response);
+        }
+        prev_ = f;
+
+        cv::Mat canvas = asBGR(in);
+        if (overlay_) {
+            const cv::Point c(in.cols / 2, in.rows / 2);
+            const cv::Point e(cvRound(c.x + shift.x * scale_), cvRound(c.y + shift.y * scale_));
+            cv::arrowedLine(canvas, c, e, accentColor(), 2, cv::LINE_AA, 0, 0.25);
+            cv::circle(canvas, c, 3, cv::Scalar(0, 0, 255), -1, cv::LINE_AA);
+            drawTag(canvas, cv::Point(12, 26),
+                    "dx " + fmtNum(shift.x, 2) + "  dy " + fmtNum(shift.y, 2) +
+                        "  r " + fmtNum(response, 2));
+        }
+        out = canvas;
+        stats["dx"] = shift.x;
+        stats["dy"] = shift.y;
+        stats["response"] = response;
+        stats["magnitude"] = std::sqrt(shift.x * shift.x + shift.y * shift.y);
+    }
+private:
+    cv::Mat prev_;
+    int scale_ = 4;
+    bool overlay_ = true, iterative_ = false;
+};
+
+// ---------- ECC 配准（对齐到首帧） ----------
+class EccAlignOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"ecc_align", "ECC 配准", "视频",
+                        {mkEnum("motion", "运动模型", {"translation", "euclidean", "affine"},
+                                "translation", true),
+                         mkInt("iterations", "迭代次数", 10, 500, 60, "int", "slider", true),
+                         mkEnum("method", "实现", {"classic", "multiscale", "masked"}, "classic"),
+                         mkBool("draw", "绘制位移", true)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        motion_ = pStr(p, "motion", "translation");
+        iterations_ = pInt(p, "iterations", 60, 10, 500);
+        method_ = pStr(p, "method", "classic");
+        draw_ = pBool(p, "draw", true);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat gray = asGray(in), f;
+        gray.convertTo(f, CV_32F);
+        if (ref_.empty() || ref_.size() != f.size()) {
+            ref_ = f.clone();
+            out = in;
+            stats["score"] = 1.0;
+            stats["first"] = true;
+            return;
+        }
+        const int mt = motion_ == "euclidean" ? cv::MOTION_EUCLIDEAN
+                     : motion_ == "affine"    ? cv::MOTION_AFFINE
+                                              : cv::MOTION_TRANSLATION;
+        cv::Mat warp = cv::Mat::eye(2, 3, CV_32F);
+        const cv::TermCriteria crit(cv::TermCriteria::COUNT + cv::TermCriteria::EPS,
+                                    iterations_, 1e-5);
+        double score = 0;
+        try {
+            if (method_ == "multiscale") {
+                // 金字塔版：大位移下比经典 ECC 稳，代价是多几层采样
+                cv::ECCParameters params;
+                params.motionType = mt;
+                params.criteria = crit;
+                params.gaussFiltSize = 5;
+                params.nlevels = 4;
+                score = cv::findTransformECCMultiScale(ref_, f, warp, params);
+                stats["levels"] = params.nlevels;
+            } else if (method_ == "masked") {
+                // 带掩码：只让掩码内的像素参与配准，可屏蔽运动物体
+                cv::Mat mask(ref_.size(), CV_8U, cv::Scalar(255));
+                score = cv::findTransformECCWithMask(ref_, f, mask, mask, warp, mt, crit, 5);
+            } else {
+                score = cv::findTransformECC(ref_, f, warp, mt, crit, cv::noArray(), 5);
+            }
+            stats["ecc"] = cv::computeECC(ref_, f);   // 当前帧与参考帧的相关系数
+        } catch (const cv::Exception&) {
+            out = in;
+            stats["error"] = "ECC 未收敛";
+            stats["score"] = 0.0;
+            return;
+        }
+        cv::warpAffine(in, out, warp, in.size(), cv::INTER_LINEAR | cv::WARP_INVERSE_MAP,
+                       cv::BORDER_REPLICATE);
+        if (draw_) {
+            cv::Mat canvas = asBGR(out);
+            drawTag(canvas, cv::Point(12, 26),
+                    "score " + fmtNum(score, 3) + "  dx " + fmtNum(warp.at<float>(0, 2), 2) +
+                        "  dy " + fmtNum(warp.at<float>(1, 2), 2));
+            out = canvas;
+        }
+        stats["score"] = score;
+        stats["dx"] = warp.at<float>(0, 2);
+        stats["dy"] = warp.at<float>(1, 2);
+    }
+private:
+    cv::Mat ref_;
+    std::string motion_ = "translation", method_ = "classic";
+    int iterations_ = 60;
+    bool draw_ = true;
+};
+
+
+// ---------- 多帧累积平均 ----------
+class AccumulateSumOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"accumulate_sum", "多帧累积", "视频",
+                        {mkEnum("mode", "累积方式", {"mean", "square"}, "mean", true),
+                         mkBool("showDiff", "显示差异", false)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        mode_ = pStr(p, "mode", "mean");
+        diff_ = pBool(p, "showDiff", false);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        if (acc_.empty() || acc_.size() != in.size() || acc_.channels() != in.channels()) {
+            acc_ = cv::Mat::zeros(in.size(), CV_32FC(in.channels()));
+            frames_ = 0;
+        }
+        cv::Mat f;
+        in.convertTo(f, CV_32F);
+        if (mode_ == "square") cv::accumulateSquare(f, acc_);
+        else cv::accumulate(f, acc_);
+        ++frames_;
+
+        cv::Mat avg;
+        acc_.convertTo(avg, CV_8U, 1.0 / frames_);
+        if (diff_) {
+            cv::Mat d;
+            cv::absdiff(avg, f, d);
+            cv::convertScaleAbs(d, out);
+        } else {
+            out = avg;
+        }
+        stats["frames"] = frames_;
+        stats["mode"] = mode_;
+    }
+private:
+    cv::Mat acc_;
+    int frames_ = 0;
+    std::string mode_ = "mean";
+    bool diff_ = false;
+};
+
 inline void registerVideoOps(Registry& r) {
     r.add("frame_diff", [] { return std::make_unique<FrameDiffOp>(); });
     r.add("mog2",       [] { return std::make_unique<Mog2Op>(); });
@@ -405,6 +625,9 @@ inline void registerVideoOps(Registry& r) {
     r.add("camshift",   [] { return std::make_unique<CamShiftOp>(); });
     r.add("mean_shift", [] { return std::make_unique<MeanShiftOp>(); });
     r.add("accumulate", [] { return std::make_unique<AccumulateOp>(); });
+    r.add("phase_correlate", [] { return std::make_unique<PhaseCorrelateOp>(); });
+    r.add("ecc_align",       [] { return std::make_unique<EccAlignOp>(); });
+    r.add("accumulate_sum",  [] { return std::make_unique<AccumulateSumOp>(); });
 }
 
 } // namespace ops

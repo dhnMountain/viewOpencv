@@ -2,6 +2,10 @@
 
 #include <opencv2/imgcodecs.hpp>
 
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+
 Session::Session() {
     graph_ = json::parse(R"({
       "nodes": [
@@ -40,6 +44,45 @@ bool Session::openVideo(const std::string& path, std::string& err) {
     frameId_ = 0;
     sourceName_ = path;
     return true;
+}
+
+// 文件夹图片序列：按文件名排序后当作序列帧，复用视频的播放/暂停/seek
+bool Session::openSequence(const std::string& dir, double fps, std::string& err) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::is_directory(fs::u8path(dir), ec)) {
+        err = "目录不存在: " + dir;
+        return false;
+    }
+    std::vector<std::string> files;
+    for (const auto& e : fs::directory_iterator(fs::u8path(dir), ec)) {
+        if (!e.is_regular_file()) continue;
+        std::string ext = e.path().extension().string();
+        for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp")
+            files.push_back(e.path().string());
+    }
+    std::sort(files.begin(), files.end());
+    if (files.empty()) {
+        err = "目录里没有图片: " + dir;
+        return false;
+    }
+
+    auto player = std::make_unique<VideoPlayer>();
+    if (!player->openSequence(files, fps, "sequence:" + dir, err)) return false;
+    std::lock_guard<std::mutex> lk(m_);
+    if (video_) video_->close();
+    video_ = std::move(player);
+    src_.release();
+    lastOut_.release();
+    frameId_ = 0;
+    sourceName_ = "sequence:" + dir;
+    return true;
+}
+
+bool Session::isSequence() const {
+    std::lock_guard<std::mutex> lk(m_);
+    return video_ && video_->isOpen() && video_->isSequence();
 }
 
 bool Session::isVideo() const {

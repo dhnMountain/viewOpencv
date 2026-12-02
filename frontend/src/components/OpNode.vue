@@ -47,12 +47,18 @@ function fmt(v) {
 
 <template>
   <div class="op-node" :class="{ selected, disabled: data.disabled, error: data.error }">
-    <Handle type="target" :position="Position.Left" />
+    <!-- 双输入节点：上下两个入口，in0 走上游主路，in1 走第二条分支 -->
+    <template v-if="data.inputCount >= 2">
+      <Handle id="in0" type="target" :position="Position.Left" class="in-a" />
+      <Handle id="in1" type="target" :position="Position.Left" class="in-b" />
+    </template>
+    <Handle v-else type="target" :position="Position.Left" />
     <div class="nd-hd">
       <span class="nd-title">
         <el-icon class="nd-ico"><component :is="icon" /></el-icon>
         {{ data.title }}
       </span>
+      <span v-if="data.inputCount >= 2" class="nd-dual">双入</span>
       <span class="nd-ms">{{ data.ms ? data.ms.toFixed(1) + 'ms' : '' }}</span>
     </div>
     <div class="nd-body">

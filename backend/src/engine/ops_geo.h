@@ -242,13 +242,15 @@ public:
         static OpInfo i{"remap", "重映射", "几何",
                         {mkEnum("mode", "模式", {"wave", "swirl", "fisheye", "mirror"}, "wave", true),
                          mkFloat("amount", "强度", 0.0, 50.0, 10.0, 1.0, true),
-                         mkFloat("period", "周期", 10.0, 200.0, 60.0, 5.0)}};
+                         mkFloat("period", "周期", 10.0, 200.0, 60.0, 5.0),
+                         mkBool("fixedPoint", "定点映射表", false)}};
         return i;
     }
     void setParams(const json& p) override {
         mode_ = pStr(p, "mode", "wave");
         amount_ = pNum(p, "amount", 10.0, 0.0, 50.0);
         period_ = pNum(p, "period", 60.0, 10.0, 200.0);
+        fixed_ = pBool(p, "fixedPoint", false);
     }
 
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
@@ -284,13 +286,53 @@ public:
                 my[x] = std::clamp(sy, 0.0f, h - 1.0f);
             }
         }
-        cv::remap(in, out, mapx, mapy, cv::INTER_LINEAR, cv::BORDER_REPLICATE);
+        if (fixed_) {
+            // CV_16SC2 定点表 + 可选 CV_16UC1 插值表：内存减半，连续帧复用更快
+            cv::Mat m1, m2;
+            cv::convertMaps(mapx, mapy, m1, m2, CV_16SC2);
+            cv::remap(in, out, m1, m2, cv::INTER_LINEAR, cv::BORDER_REPLICATE);
+            stats["mapType"] = "CV_16SC2";
+        } else {
+            cv::remap(in, out, mapx, mapy, cv::INTER_LINEAR, cv::BORDER_REPLICATE);
+            stats["mapType"] = "CV_32FC1";
+        }
         stats["mode"] = mode_;
     }
 
 private:
     std::string mode_ = "wave";
     double amount_ = 10.0, period_ = 60.0;
+    bool fixed_ = false;
+};
+
+// ---------- 亚像素取块 ----------
+class PatchOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"patch", "亚像素取块", "几何",
+                        {mkInt("cx", "中心 X %", 0, 100, 50, "int", "slider", true),
+                         mkInt("cy", "中心 Y %", 0, 100, 50, "int", "slider", true),
+                         mkInt("w", "宽 px", 8, 2048, 200),
+                         mkInt("h", "高 px", 8, 2048, 200)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        cx_ = pInt(p, "cx", 50, 0, 100);
+        cy_ = pInt(p, "cy", 50, 0, 100);
+        w_ = pInt(p, "w", 200, 8, 2048);
+        h_ = pInt(p, "h", 200, 8, 2048);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        const cv::Point2f center(in.cols * cx_ / 100.0f, in.rows * cy_ / 100.0f);
+        // 允许中心落在像素之间，输出仍是整数尺寸
+        cv::getRectSubPix(in, cv::Size(w_, h_), center, out, in.type());
+        stats["outWidth"] = out.cols;
+        stats["outHeight"] = out.rows;
+        stats["cx"] = center.x;
+        stats["cy"] = center.y;
+    }
+private:
+    int cx_ = 50, cy_ = 50, w_ = 200, h_ = 200;
 };
 
 inline void registerGeoOps(Registry& r) {
@@ -303,6 +345,7 @@ inline void registerGeoOps(Registry& r) {
     r.add("pyramid",     [] { return std::make_unique<PyramidOp>(); });
     r.add("transpose",   [] { return std::make_unique<TransposeOp>(); });
     r.add("remap",       [] { return std::make_unique<RemapOp>(); });
+    r.add("patch",       [] { return std::make_unique<PatchOp>(); });
 }
 
 } // namespace ops

@@ -14,6 +14,15 @@ data/uploads/
 data/videos/
 data/templates/
 data/samples/*.avi
+# 运行设置（线程数 / 硬件加速等），因人因机而异，不入库
+data/settings.json
+# 编译依赖路径（由 setup.bat 配置窗口写入），因机器而异，不入库
+data/build-env.json
+data/build-env.cmd
+# 相机标定产物：内参与样本图随相机而变，不入库
+data/calib/camera.json
+data/calib/out/
+data/calib/samples/
 
 # 测试临时文件
 tools/frame_test.jpg
