@@ -111,7 +111,7 @@ function createWindow() {
   win.webContents.on('did-finish-load', () => {
     if (SMOKE) {
       console.log('[smoke] page loaded')
-      // 诊断注入：直接在渲染进程里测 localStorage / fetch，定位 DOMException 来源
+      // 诊断注入：在渲染进程里直测 localStorage / operators fetch
       win.webContents
         .executeJavaScript(`(async () => {
           const out = [];

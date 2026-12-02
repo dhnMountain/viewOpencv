@@ -35,6 +35,7 @@ const assetMeta = computed(() =>
 )
 
 function set(key, value) {
+  if (state.locked) return   // 默认演示方案只读
   if (props.data.onParam) props.data.onParam({ [key]: value })
 }
 
@@ -43,16 +44,36 @@ function fmt(v) {
   if (typeof v === 'number') return Number.isInteger(v) ? String(v) : v.toFixed(2)
   return String(v)
 }
+
+// 命中徽标后面的分数细节，按算子各自语义展示
+const hitDetail = computed(() => {
+  const s = props.data.outStats
+  if (!s) return ''
+  const f = (v, d = 2) => Number(v).toFixed(d)
+  switch (props.data.op) {
+    case 'template_match': return `${s.count} 处 · 最高 ${f(s.best)}`
+    case 'feature_match': return `内点 ${s.inliers ?? 0}/${s.matched ?? 0}`
+    case 'shape_match': return `${s.count} 处 · 最低 ${f(s.best, 3)}`
+    case 'backproject': return s.w ? `框 ${s.w}x${s.h} · ${f((s.hitRatio || 0) * 100, 1)}%` : `占比 ${f((s.hitRatio || 0) * 100, 1)}%`
+    case 'compare_hist': return `score ${f(s.score, 3)}`
+    case 'psnr': return `${f(s.psnr, 1)} dB`
+    case 'ssim': return `SSIM ${f(s.ssim, 4)}`
+    case 'img_hash': return `距离 ${s.hamming}/64`
+    default: return ''
+  }
+})
 </script>
 
 <template>
-  <div class="op-node" :class="{ selected, disabled: data.disabled, error: data.error }">
+  <div class="op-node" :class="{ selected, disabled: data.disabled, error: data.error, locked: state.locked }">
     <!-- 双输入节点：上下两个入口，in0 走上游主路，in1 走第二条分支 -->
     <template v-if="data.inputCount >= 2">
       <Handle id="in0" type="target" :position="Position.Left" class="in-a" />
       <Handle id="in1" type="target" :position="Position.Left" class="in-b" />
     </template>
-    <Handle v-else type="target" :position="Position.Left" />
+    <!-- 单入口显式 id="in0"：方案保存/加载会给边补 targetHandle='in0'，
+         handle 无 id 时 Vue Flow 匹配失败导致连线不渲染（表现为"节点未连接"） -->
+    <Handle v-else id="in0" type="target" :position="Position.Left" />
     <div class="nd-hd">
       <span class="nd-title">
         <el-icon class="nd-ico"><component :is="icon" /></el-icon>
@@ -105,21 +126,16 @@ function fmt(v) {
       </div>
 
       <div
-        v-if="data.op === 'template_match'"
+        v-if="data.outStats && data.outStats.hit !== undefined"
         class="nd-stat"
-        :class="{ miss: data.outStats && data.outStats.count === 0 }"
+        :class="{ miss: data.outStats.hit === false }"
       >
-        <template v-if="data.outStats && data.outStats.count">
-          命中 {{ data.outStats.count }} · 最高 {{ Number(data.outStats.best || 0).toFixed(2) }}
-        </template>
-        <template v-else-if="data.outStats && data.outStats.count === 0">
-          未命中 · 最高 {{ Number(data.outStats.topScore || 0).toFixed(2) }}
-        </template>
-        <template v-else>命中 —</template>
+        {{ data.outStats.hit ? '命中' : '未命中' }}
+        <span v-if="hitDetail" class="nd-hit-detail">{{ hitDetail }}</span>
       </div>
       <div v-if="data.outStats && data.outStats.error" class="nd-err">{{ data.outStats.error }}</div>
       <div v-else-if="data.error" class="nd-err">参数或链路错误</div>
     </div>
-    <Handle type="source" :position="Position.Right" />
+    <Handle id="out" type="source" :position="Position.Right" />
   </div>
 </template>

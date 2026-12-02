@@ -12,6 +12,7 @@ export const state = reactive({
   selectedId: null,
   connected: false,
   cropping: false,
+  locked: false,          // 默认演示方案模式：画布只读，禁止改节点
   previewRequest: 0   // 自增即请求展开右侧预览面板
 })
 

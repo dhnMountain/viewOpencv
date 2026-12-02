@@ -4,6 +4,7 @@
 #include "param.h"
 
 #include <opencv2/imgproc.hpp>
+#include <algorithm>
 #include <sstream>
 
 namespace ops {
@@ -233,45 +234,8 @@ public:
         if (method_ == "ccorr") method = cv::TM_CCORR_NORMED;
         else if (method_ == "sqdiff") { method = cv::TM_SQDIFF_NORMED; higherBetter = false; }
 
-        // ---- 多尺度搜索：目标尺寸未知时按比例金字塔找最优尺度 ----
+        // ---- 多尺度搜索：每个尺度独立提取命中再合并，不同尺寸的多个目标都能出 ----
         // 默认 scaleMin=scaleMax=1.0 单尺度，行为与旧版一致
-        cv::Mat tplScaled = tplGray, res;
-        double bestScale = 1.0;
-        double bestPeak = higherBetter ? -1e9 : 1e9;
-        if (scaleSteps_ > 1 || scaleMin_ < 0.999 || scaleMax_ > 1.001) {
-            for (int i = 0; i < scaleSteps_; ++i) {
-                const double s = scaleSteps_ == 1
-                    ? scaleMin_ + (scaleMax_ - scaleMin_) * (scaleSteps_ > 1 ? 1 : 0)
-                    : scaleMin_ + (scaleMax_ - scaleMin_) * i / (scaleSteps_ - 1);
-                cv::Mat t;
-                if (std::abs(s - 1.0) < 1e-6) t = tplGray;
-                else cv::resize(tplGray, t, cv::Size(), s, s,
-                                s < 1.0 ? cv::INTER_AREA : cv::INTER_CUBIC);
-                if (t.cols < 8 || t.rows < 8 || t.cols > gray.cols || t.rows > gray.rows)
-                    continue;
-                cv::Mat r;
-                cv::matchTemplate(gray, t, r, method);
-                double minv = 0, maxv = 0;
-                cv::minMaxLoc(r, &minv, &maxv);
-                const double peak = higherBetter ? maxv : minv;
-                const bool better = higherBetter ? (peak > bestPeak) : (peak < bestPeak);
-                if (better) {
-                    bestPeak = peak;
-                    bestScale = s;
-                    tplScaled = t;
-                    res = r;
-                }
-            }
-            if (tplScaled.empty()) {
-                out = in;
-                stats["error"] = "所有尺度下模板均大于输入图像";
-                return;
-            }
-            stats["scale"] = bestScale;
-        } else {
-            cv::matchTemplate(gray, tplGray, res, method);
-        }
-
         cv::Mat canvas;
         if (in.channels() == 1) cv::cvtColor(in, canvas, cv::COLOR_GRAY2BGR);
         else canvas = in.clone();
@@ -279,50 +243,97 @@ public:
         json findings = json::array();
         double best = 0.0;
         double topScore = 0.0;   // 不论是否过阈值，记录最高分，用于未命中提示
+        double bestScale = 1.0;
 
         // 线宽与字号跟随图像宽度自适应，缩放到预览尺寸后仍然看得清
         const int lineTh = std::max(2, static_cast<int>(canvas.cols / 460.0));
         const double labelScale = std::max(0.55, canvas.cols / 900.0);
         const int labelTh = std::max(1, static_cast<int>(labelScale * 2));
 
-        for (int k = 0; k < maxCount_; ++k) {
-            if (res.empty()) break;
-            double minv = 0, maxv = 0;
-            cv::Point minl, maxl;
-            cv::minMaxLoc(res, &minv, &maxv, &minl, &maxl);
-            double score = higherBetter ? maxv : 1.0 - minv;
-            cv::Point loc = higherBetter ? maxl : minl;
-            if (score > topScore) topScore = score;
-            if (score < threshold_) break;
+        std::vector<double> scales;
+        if (scaleSteps_ <= 1 || (scaleMin_ >= 0.999 && scaleMax_ <= 1.001)) {
+            scales.push_back(1.0);
+        } else {
+            for (int i = 0; i < scaleSteps_; ++i)
+                scales.push_back(scaleMin_ + (scaleMax_ - scaleMin_) * i / std::max(1, scaleSteps_ - 1));
+        }
 
-            cv::Rect r(loc.x, loc.y, tplScaled.cols, tplScaled.rows);
+        bool anyScale = false;
+        struct MatchCand { double score; cv::Rect r; double scale; };
+        std::vector<MatchCand> cands;
+        for (double s : scales) {
+            cv::Mat t;
+            if (std::abs(s - 1.0) < 1e-6) t = tplGray;
+            else cv::resize(tplGray, t, cv::Size(), s, s,
+                            s < 1.0 ? cv::INTER_AREA : cv::INTER_CUBIC);
+            if (t.cols < 8 || t.rows < 8 || t.cols > gray.cols || t.rows > gray.rows)
+                continue;
+            anyScale = true;
+            cv::Mat res;
+            cv::matchTemplate(gray, t, res, method);
+
+            // 该尺度上的多命中提取（取峰值 + 尺度内邻域抑制）
+            for (int k = 0; k < maxCount_; ++k) {
+                double minv = 0, maxv = 0;
+                cv::Point minl, maxl;
+                cv::minMaxLoc(res, &minv, &maxv, &minl, &maxl);
+                double score = higherBetter ? maxv : 1.0 - minv;
+                cv::Point loc = higherBetter ? maxl : minl;
+                if (score > topScore) topScore = score;
+                if (score < threshold_) break;
+                cands.push_back({score, cv::Rect(loc.x, loc.y, t.cols, t.rows), s});
+
+                // 抑制邻域，避免重复命中同一目标
+                cv::Rect r = cands.back().r;
+                int mx = std::max(0, r.x - r.width / 2);
+                int my = std::max(0, r.y - r.height / 2);
+                int mw = std::min(res.cols - mx, r.width * 2);
+                int mh = std::min(res.rows - my, r.height * 2);
+                if (mw > 0 && mh > 0) {
+                    cv::rectangle(res, cv::Rect(mx, my, mw, mh),
+                                  higherBetter ? -1.0 : 1.0, cv::FILLED);
+                }
+            }
+        }
+        if (!anyScale) {
+            out = in;
+            stats["error"] = "所有尺度下模板均大于输入图像";
+            return;
+        }
+
+        // 全局 NMS：多尺度时同一目标会在相邻尺度重复命中，按分数降序做 IoU 抑制
+        std::sort(cands.begin(), cands.end(),
+                  [](const MatchCand& a, const MatchCand& b) { return a.score > b.score; });
+        std::vector<MatchCand> keep;
+        for (const auto& c : cands) {
+            bool dup = false;
+            for (const auto& k : keep) {
+                const double inter = static_cast<double>((c.r & k.r).area());
+                const double uni = static_cast<double>(c.r.area() + k.r.area()) - inter;
+                if (uni > 0 && inter / uni > 0.3) { dup = true; break; }
+            }
+            if (!dup) keep.push_back(c);
+            if (static_cast<int>(keep.size()) >= maxCount_) break;
+        }
+        for (const auto& c : keep) {
             findings.push_back({{"label", assetId_},
-                                {"score", score},
-                                {"x", r.x}, {"y", r.y}, {"w", r.width}, {"h", r.height}});
-            if (score > best) best = score;
-
+                                {"score", c.score},
+                                {"scale", c.scale},
+                                {"x", c.r.x}, {"y", c.r.y}, {"w", c.r.width}, {"h", c.r.height}});
+            if (c.score > best) { best = c.score; bestScale = c.scale; }
             if (draw_) {
-                cv::rectangle(canvas, r, cv::Scalar(0, 220, 120), lineTh);
+                cv::rectangle(canvas, c.r, cv::Scalar(0, 220, 120), lineTh);
                 std::ostringstream oss;
                 oss.setf(std::ios::fixed);
                 oss.precision(2);
-                oss << score;
-                const int baseY = std::max(static_cast<int>(14 + labelScale * 18), r.y - 8);
-                cv::putText(canvas, oss.str(), cv::Point(r.x, baseY),
+                oss << c.score;
+                const int baseY = std::max(static_cast<int>(14 + labelScale * 18), c.r.y - 8);
+                cv::putText(canvas, oss.str(), cv::Point(c.r.x, baseY),
                             cv::FONT_HERSHEY_SIMPLEX, labelScale, cv::Scalar(0, 220, 120),
                             labelTh, cv::LINE_AA);
             }
-
-            // 抑制邻域，避免重复命中同一目标
-            int mx = std::max(0, r.x - r.width / 2);
-            int my = std::max(0, r.y - r.height / 2);
-            int mw = std::min(res.cols - mx, r.width * 2);
-            int mh = std::min(res.rows - my, r.height * 2);
-            if (mw > 0 && mh > 0) {
-                cv::rectangle(res, cv::Rect(mx, my, mw, mh),
-                              higherBetter ? -1.0 : 1.0, cv::FILLED);
-            }
         }
+        if (scales.size() > 1) stats["scale"] = bestScale;
 
         // 未命中：整帧红色边框 + 分数提示，一眼能看出"这次没找到"
         if (draw_ && findings.empty()) {

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Check, Delete, Download, Upload, VideoPlay, VideoPause, Picture, Star, StarFilled, Setting, Aim } from '@element-plus/icons-vue'
+import { Plus, Check, Delete, Download, Upload, VideoPlay, VideoPause, Picture, Star, StarFilled, Setting, Aim, Lock } from '@element-plus/icons-vue'
 import OpPalette from './components/OpPalette.vue'
 import FlowCanvas from './components/FlowCanvas.vue'
 import PreviewPanel from './components/PreviewPanel.vue'
@@ -48,6 +48,7 @@ function currentGraph() {
 }
 
 function saveScheme(silent) {
+  if (demoMode.value || state.locked) return   // 默认演示方案只读，不落盘
   const graph = currentGraph()
   if (!activeScheme.value) {
     const s = { id: newId(), name: `方案 ${schemes.value.length + 1}`, graph, updatedAt: Date.now() }
@@ -175,6 +176,122 @@ async function onCrop(rect) {
   }
 }
 
+/* ---------------- 默认演示方案 ---------------- */
+// 每个匹配算子一个内置示例（只读）。样本图随前端构建分发（public/samples/），
+// 加载时自动上传为数据源并按名字幂等注册内置模板。
+// useScene: true 用场景图（演示"在画面中找目标"），false 用模板图本身
+// （演示"标准图 vs 待测图"的质量比对，必然命中）。
+const DEMO_SCHEMES = [
+  { id: 'demo-template',   name: '模板匹配示例',   op: 'template_match', useScene: true,
+    params: { method: 'ccoeff', threshold: 0.6, maxCount: 5, scaleMin: 0.8, scaleMax: 1.2, scaleSteps: 9, draw: true } },
+  { id: 'demo-feature',    name: '特征匹配示例',   op: 'feature_match',  useScene: true,
+    params: { features: 800, ratio: 0.75, minInliers: 8, draw: true } },
+  { id: 'demo-backproject',name: '颜色反投影示例', op: 'backproject',    useScene: true,
+    params: { bins: 32, thresh: 60, alpha: 0.45, draw: true } },
+  { id: 'demo-shape',      name: '形状匹配示例',   op: 'shape_match',    useScene: true,
+    params: { method: 'hu1', limit: 0.5, minArea: 300, maxCount: 20 } },
+  { id: 'demo-compare',    name: '直方图比较示例', op: 'compare_hist',   useScene: false,
+    params: { method: 'corr', bins: 64, threshold: 0.5 } },
+  { id: 'demo-psnr',       name: 'PSNR 示例',      op: 'psnr',           useScene: false,
+    params: { threshold: 25, overlay: true } },
+  { id: 'demo-ssim',       name: '结构相似性示例', op: 'ssim',           useScene: false,
+    params: { win: 11, threshold: 0.5, heatmap: true, overlay: true } },
+  { id: 'demo-hash',       name: '图像哈希示例',   op: 'img_hash',       useScene: false,
+    params: { method: 'phash', maxDist: 12 } }
+]
+
+const demoMode = ref(false)
+const demoSchemeId = ref(DEMO_SCHEMES[0].id)
+let demoLoading = false   // 防重入：加载中再点开关/下拉不会并发触发两次 loadDemo
+
+// 下拉内容随模式切换：默认模式列出 8 个内置示例，自定义模式列出用户方案
+const schemeOptions = computed(() =>
+  demoMode.value
+    ? DEMO_SCHEMES.map(d => ({ id: d.id, name: d.name }))
+    : schemes.value.map(s => ({ id: s.id, name: s.name }))
+)
+const selectValue = computed(() =>
+  demoMode.value ? demoSchemeId.value : activeId.value
+)
+
+async function ensureBuiltinTemplate() {
+  let mark = (state.templates || []).find(t => t.name === '内置示例模板')
+  if (!mark) {
+    const buf = await fetch('/samples/sample-mark.png').then(r => r.arrayBuffer())
+    const res = await api.upload(
+      `/api/templates?name=${encodeURIComponent('内置示例模板')}&group=${encodeURIComponent('内置')}`,
+      buf
+    )
+    mark = { id: res.id, name: '内置示例模板' }
+  }
+  return mark
+}
+
+async function loadDemo(demoId) {
+  if (demoLoading) return
+  demoLoading = true
+  const d = DEMO_SCHEMES.find(x => x.id === demoId) || DEMO_SCHEMES[0]
+  state.locked = true
+  try {
+    // 数据源：定位类用场景图（找目标），质量类用模板图本身（标准 vs 待测，必然命中）
+    const sample = d.useScene ? '/samples/sample-scene.png' : '/samples/sample-mark.png'
+    const blob = await fetch(sample).then(r => {
+      if (!r.ok) throw new Error('样本图缺失')
+      return r.blob()
+    })
+    await api.upload('/api/source/upload?name=' + sample.split('/').pop(), blob)
+
+    const mark = await ensureBuiltinTemplate()
+
+    // 演示管线：数据源 → 灰度 → 对应匹配算子。
+    // y 坐标按各节点高度对齐 handle（handle 都在节点垂直中心），连线近乎水平不绕行
+    const params = { ...d.params, asset: mark.id }
+    canvasApi.loadGraph({
+      nodes: [
+        { id: 's1', type: 'source', name: sample.split('/').pop(), position: { x: 60, y: 268 } },
+        { id: 'n1', op: 'gray', params: {}, position: { x: 430, y: 300 } },
+        { id: 'n2', op: d.op, params, position: { x: 800, y: 210 } }
+      ],
+      edges: [
+        { source: 's1', target: 'n1' },
+        { source: 'n1', target: 'n2' }
+      ]
+    })
+    // loadGraph 内部在 nextTick 灌边后会自动 setTimeout(syncNow, 260)，
+    // 这里绝不能抢跑同步——边还没进 store 时 PUT 会得到空图并报"节点未连接"
+    ElMessage.success(`已加载${d.name}（只读）`)
+  } catch (err) {
+    ElMessage.error('默认方案加载失败: ' + err.message)
+    demoMode.value = false
+    state.locked = false
+  } finally {
+    demoLoading = false
+  }
+}
+
+function onModeChange(v) {
+  if (v) {
+    demoSchemeId.value = DEMO_SCHEMES[0].id
+    loadDemo(demoSchemeId.value)
+  } else {
+    state.locked = false
+    // loadGraph 内部会自动延时同步，这里只负责切回内容
+    canvasApi.loadGraph((activeScheme.value && activeScheme.value.graph) || { nodes: [], edges: [] })
+    ElMessage.success('已切回自定义方案')
+  }
+}
+
+function onSchemeSelect(id) {
+  if (demoMode.value) {
+    if (id !== demoSchemeId.value) {
+      demoSchemeId.value = id
+      loadDemo(id)
+    }
+  } else {
+    switchScheme(id)
+  }
+}
+
 /* ---------------- 初始化 ---------------- */
 async function loadSource() {
   try { state.source = await api.get('/api/source/state') } catch (e) { /* 静默 */ }
@@ -253,23 +370,35 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="scheme-bar">
+        <el-tooltip content="默认方案为内置演示（样本图+模板匹配，只读）；自定义方案可自由编辑" placement="bottom" :show-after="400">
+          <div class="mode-switch">
+            <el-icon class="mode-ico"><Lock /></el-icon>
+            <span class="mode-label">{{ demoMode ? '默认方案' : '自定义方案' }}</span>
+            <el-switch
+              v-model="demoMode"
+              size="small"
+              style="--el-switch-on-color: #4a9eff"
+              @change="onModeChange"
+            />
+          </div>
+        </el-tooltip>
         <el-select
-          :model-value="activeId"
+          :model-value="selectValue"
           class="scheme-sel"
           size="small"
           placeholder="未命名方案"
-          @change="switchScheme"
+          @change="onSchemeSelect"
         >
-          <el-option v-for="s in schemes" :key="s.id" :label="s.name" :value="s.id" />
+          <el-option v-for="s in schemeOptions" :key="s.id" :label="s.name" :value="s.id" />
         </el-select>
-        <el-button size="small" :icon="Plus" @click="createScheme">新建</el-button>
-        <el-button size="small" :icon="Check" @click="saveScheme(false)">保存</el-button>
-        <el-button size="small" :icon="Delete" @click="removeScheme">删除</el-button>
+        <el-button size="small" :icon="Plus" :disabled="demoMode" @click="createScheme">新建</el-button>
+        <el-button size="small" :icon="Check" :disabled="demoMode" @click="saveScheme(false)">保存</el-button>
+        <el-button size="small" :icon="Delete" :disabled="demoMode" @click="removeScheme">删除</el-button>
         <el-tooltip content="导出方案 JSON" placement="bottom" :show-after="400">
-          <el-button size="small" :icon="Download" circle @click="exportScheme" />
+          <el-button size="small" :icon="Download" circle :disabled="demoMode" @click="exportScheme" />
         </el-tooltip>
         <el-tooltip content="导入方案 JSON" placement="bottom" :show-after="400">
-          <el-button size="small" :icon="Upload" circle @click="importScheme" />
+          <el-button size="small" :icon="Upload" circle :disabled="demoMode" @click="importScheme" />
         </el-tooltip>
         <input ref="projInput" type="file" accept=".json" style="display:none" @change="onProjectFile" />
       </div>

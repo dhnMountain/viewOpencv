@@ -297,7 +297,7 @@ private:
 class ShapeMatchOp : public Node {
 public:
     const OpInfo& info() const override {
-        static OpInfo i{"shape_match", "形状匹配", "形状",
+        static OpInfo i{"shape_match", "形状匹配", "匹配",
                         {assetParam(),
                          mkEnum("method", "匹配方法", {"hu1", "hu2", "hu3"}, "hu1", true),
                          mkFloat("limit", "相似阈值", 0.0, 1.0, 0.2, 0.01, true),
@@ -353,6 +353,7 @@ public:
         out = canvas;
         stats["count"] = n;
         stats["best"] = (best < 1e9 ? best : -1);
+        stats["hit"] = n > 0;   // 命中：至少一个轮廓通过相似阈值
         if (!assetId_.empty()) {
             auto meta = AssetStore::instance().meta(assetId_);
             if (meta.is_object()) stats["template"] = meta.value("name", assetId_);

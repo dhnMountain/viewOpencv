@@ -16,6 +16,7 @@ const srcMeta = computed(() => {
 })
 
 function set(key, value) {
+  if (state.locked) return   // 默认演示方案只读
   // el-input-number 清空时回传 null，直接发给后端会触发参数校验失败；
   // 忽略空值（保持原值），等用户输入有效数字再 PATCH
   if (node.value && value !== null && value !== undefined) {
@@ -23,9 +24,11 @@ function set(key, value) {
   }
 }
 function onDisable(v) {
+  if (state.locked) return
   if (node.value) node.value.data.onDisable(v)
 }
 function remove() {
+  if (state.locked) return
   if (node.value) node.value.data.onRemove()
 }
 </script>

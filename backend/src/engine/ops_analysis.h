@@ -239,16 +239,18 @@ private:
 class CompareHistOp : public Node {
 public:
     const OpInfo& info() const override {
-        static OpInfo i{"compare_hist", "直方图比较", "分析",
+        static OpInfo i{"compare_hist", "直方图比较", "匹配",
                         {assetParam(),
                          mkEnum("method", "度量", {"corr", "chi", "intersect", "bhatt"}, "corr", true),
-                         mkInt("bins", "分箱数", 8, 256, 64, "int", "slider", true)}};
+                         mkInt("bins", "分箱数", 8, 256, 64, "int", "slider", true),
+                         mkFloat("threshold", "命中阈值", 0.0, 1.0, 0.5, 0.01, true)}};
         return i;
     }
     void setParams(const json& p) override {
         assetId_ = pStr(p, "asset", "");
         method_ = pStr(p, "method", "corr");
         bins_ = pInt(p, "bins", 64, 8, 256);
+        threshold_ = pNum(p, "threshold", 0.5, 0.0, 1.0);
     }
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
         cv::Mat ref = AssetStore::instance().image(assetId_);
@@ -286,6 +288,10 @@ public:
         out = canvas;
         stats["score"] = score;
         stats["method"] = method_;
+        // 命中判定按度量方向：corr 相关性越大越好、bhatt 距离越小越好；
+        // chi/intersect 分数无固定界，不输出 hit（节点不显示命中状态）
+        if (method_ == "corr") stats["hit"] = score >= threshold_;
+        else if (method_ == "bhatt") stats["hit"] = score <= threshold_;
     }
 private:
     static ParamDef assetParam() {
@@ -310,6 +316,7 @@ private:
     }
     std::string assetId_, method_ = "corr";
     int bins_ = 64;
+    double threshold_ = 0.5;
 };
 
 // ---------- 投影（行列和） ----------
@@ -579,13 +586,15 @@ private:
 class PsnrOp : public Node {
 public:
     const OpInfo& info() const override {
-        static OpInfo i{"psnr", "PSNR 质量", "分析",
+        static OpInfo i{"psnr", "PSNR 质量", "匹配",
                         {assetParam(),
+                         mkFloat("threshold", "命中阈值 dB", 0.0, 60.0, 25.0, 1.0, true),
                          mkBool("overlay", "叠加数值", true)}};
         return i;
     }
     void setParams(const json& p) override {
         assetId_ = pStr(p, "asset", "");
+        threshold_ = pNum(p, "threshold", 25.0, 0.0, 60.0);
         overlay_ = pBool(p, "overlay", true);
     }
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
@@ -602,6 +611,7 @@ public:
         if (overlay_) drawTag(canvas, cv::Point(14, 30), "PSNR " + fmtNum(v, 2) + " dB");
         out = canvas;
         stats["psnr"] = v;
+        stats["hit"] = v >= threshold_;   // dB 越高越相似
     }
 private:
     static ParamDef assetParam() {
@@ -615,6 +625,7 @@ private:
         return d;
     }
     std::string assetId_;
+    double threshold_ = 25.0;
     bool overlay_ = true;
 };
 
@@ -624,9 +635,10 @@ private:
 class SsimOp : public Node {
 public:
     const OpInfo& info() const override {
-        static OpInfo i{"ssim", "结构相似性", "分析",
+        static OpInfo i{"ssim", "结构相似性", "匹配",
                         {assetParam(),
                          mkInt("win", "窗口大小", 5, 21, 11, "int", "slider", true, true),
+                         mkFloat("threshold", "命中阈值", 0.0, 1.0, 0.8, 0.01, true),
                          mkBool("heatmap", "差异热图", true),
                          mkBool("overlay", "叠加数值", true)}};
         return i;
@@ -635,6 +647,7 @@ public:
         assetId_ = pStr(p, "asset", "");
         win_ = pInt(p, "win", 11, 5, 21);
         if (win_ % 2 == 0) win_ += 1;
+        threshold_ = pNum(p, "threshold", 0.8, 0.0, 1.0);
         heatmap_ = pBool(p, "heatmap", true);
         overlay_ = pBool(p, "overlay", true);
     }
@@ -672,6 +685,7 @@ public:
         cv::divide(num, den, ssimMap);
         const double score = cv::mean(ssimMap)[0];
         stats["ssim"] = score;
+        stats["hit"] = score >= threshold_;   // 0~1，越大越相似
 
         cv::Mat canvas = asBGR(in);
         if (heatmap_) {
@@ -706,6 +720,7 @@ private:
     }
     std::string assetId_;
     int win_ = 11;
+    double threshold_ = 0.8;
     bool heatmap_ = true, overlay_ = true;
 };
 
@@ -715,14 +730,16 @@ private:
 class ImgHashOp : public Node {
 public:
     const OpInfo& info() const override {
-        static OpInfo i{"img_hash", "图像哈希", "分析",
+        static OpInfo i{"img_hash", "图像哈希", "匹配",
                         {assetParam(),
-                         mkEnum("method", "哈希算法", {"ahash", "phash", "dhash"}, "phash", true)}};
+                         mkEnum("method", "哈希算法", {"ahash", "phash", "dhash"}, "phash", true),
+                         mkInt("maxDist", "最大汉明距离", 0, 64, 12, "int", "slider", true)}};
         return i;
     }
     void setParams(const json& p) override {
         assetId_ = pStr(p, "asset", "");
         method_ = pStr(p, "method", "phash");
+        maxDist_ = pInt(p, "maxDist", 12, 0, 64);
     }
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
         cv::Mat ref = AssetStore::instance().image(assetId_);
@@ -738,6 +755,7 @@ public:
         const double sim = 1.0 - ham / 64.0;
         stats["hamming"] = ham;
         stats["similarity"] = sim;
+        stats["hit"] = ham <= maxDist_;   // 距离越小越相似
         char b1[19], b2[19];
         snprintf(b1, sizeof b1, "%016llx", static_cast<unsigned long long>(h1));
         snprintf(b2, sizeof b2, "%016llx", static_cast<unsigned long long>(h2));
@@ -803,6 +821,7 @@ private:
     }
     std::string assetId_;
     std::string method_ = "phash";
+    int maxDist_ = 12;
 };
 
 // ---------- 行列极值位置 ----------

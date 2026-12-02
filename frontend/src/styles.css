@@ -109,6 +109,19 @@ html.dark {
 .brand .ver { font-size: 10px; color: #6f7889; font-weight: 400; }
 
 .scheme-bar { display: flex; align-items: center; gap: 6px; }
+/* 演示/自定义模式：状态文字 + 主题色紧凑开关 */
+.mode-switch {
+  display: flex; align-items: center; gap: 6px;
+  padding: 3px 8px; border-radius: 6px; background: #1c202a;
+  border: 1px solid #2e3440; margin-right: 4px;
+}
+.mode-switch .mode-ico { color: #8b93a3; font-size: 12px; }
+/* 固定宽度：状态文字在"自定义方案/默认方案"间切换时不挤压相邻控件（防抖动） */
+.mode-switch .mode-label {
+  color: #e8eaf0; font-size: 12px; white-space: nowrap;
+  width: 62px; text-align: right;
+}
+.mode-switch .el-switch .el-switch__core { min-width: 34px; }
 .scheme-sel { width: 148px; }
 
 /* 顶栏按钮：沿用 Element Plus 按钮，只压缩高度以适配 46px 标题栏 */
@@ -439,6 +452,10 @@ html.dark {
 .op-node .nd-tpl .nm { font-size: 11px; color: #b9c1cf; }
 .op-node .nd-stat { font-size: 11px; color: #3ddc97; }
 .op-node .nd-stat.miss { color: #f56c6c; }
+.op-node .nd-stat .nd-hit-detail { color: #8b93a3; margin-left: 6px; }
+/* 默认演示方案锁定态：节点内联控件只读 */
+.op-node.locked .nd-body { pointer-events: none; }
+.op-node.locked .nd-more { pointer-events: none; opacity: 0.5; }
 .op-node .nd-err { font-size: 11px; color: #f56c6c; }
 /* 卡片上「还有 N 个参数」：点击选中节点并展开右侧参数面板 */
 .op-node .nd-more {

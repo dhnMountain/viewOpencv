@@ -225,6 +225,7 @@ async function syncNow() {
     })),
     edges: es.filter(e => ids.has(e.source) && ids.has(e.target))
             .map(e => ({ source: e.source, target: e.target,
+                         sourceHandle: e.sourceHandle || 'out',
                          targetHandle: e.targetHandle || 'in0' }))
   }
   try {
@@ -263,6 +264,7 @@ function queuePatch(id, patch) {
 /* ---------------- 交互 ---------------- */
 function onDrop(e) {
   e.preventDefault()
+  if (state.locked) return   // 默认演示方案只读
   const pos = screenToFlowCoordinate({ x: e.clientX, y: e.clientY })
   if (e.dataTransfer.getData('application/x-source')) {
     addSourceNode(pos)
@@ -328,15 +330,24 @@ function loadGraph(graph) {
     id: newEdgeId(),
     source: e.source,
     target: e.target,
-    targetHandle: e.targetHandle || undefined
+    sourceHandle: e.sourceHandle || 'out',
+    targetHandle: e.targetHandle || 'in0'
   }))
 
-  setNodes(list)
-  // 等节点进入 store 后再灌边，否则边会被丢弃
+  // 一次性替换整张图：直接写 v-model 源 ref（setEdges 中转会被 onEdgesChange
+  // 的旧边列表回写覆盖，导致多条边只留一条，实测必现）
+  nodes.value = list
+  edges.value = []
   nextTick(() => {
-    setEdges(edgeList)
-    setTimeout(() => { try { fitView({ padding: 0.25 }) } catch (e) {} }, 60)
-    setTimeout(syncNow, 260)
+    edges.value = edgeList
+  })
+  nextTick(() => {
+    setTimeout(() => {
+      // 兜底：若仍有边被回写覆盖，用 setEdges 强制对齐一次
+      if (getEdges.value.length !== edgeList.length) setEdges(edgeList)
+      try { fitView({ padding: 0.25 }) } catch (e) {}
+    }, 80)
+    setTimeout(syncNow, 300)
   })
 }
 
@@ -355,10 +366,13 @@ onMounted(() => {
       ? { id: n.id, type: 'source', name: n.data.name, position: n.position }
       : { id: n.id, op: n.data.op, params: n.data.params, disabled: !!n.data.disabled, position: n.position }),
     edges: getEdges.value.map(e => ({ source: e.source, target: e.target,
+                                       sourceHandle: e.sourceHandle || 'out',
                                        targetHandle: e.targetHandle || 'in0' }))
   })
   canvasApi.removeNode = (id) => { removeNodes([id]); scheduleSync() }
   canvasApi.fit = () => fitView({ padding: 0.25 })
+  // 主动把当前画布同步到后端（加载方案/默认方案后调用，后端管线与画布保持一致）
+  canvasApi.syncNow = syncNow
 
   // 调试/自动化入口
   window.__vn = { nodes: getNodes, edges: getEdges, api: canvasApi, addSource: addSourceNode }
@@ -373,7 +387,10 @@ onMounted(() => {
       :default-viewport="{ zoom: 0.9 }"
       :min-zoom="0.2"
       :max-zoom="2"
-      :delete-key-code="['Delete', 'Backspace']"
+      :delete-key-code="state.locked ? null : ['Delete', 'Backspace']"
+      :nodes-draggable="!state.locked"
+      :nodes-connectable="!state.locked"
+      :edges-updatable="!state.locked"
       :is-valid-connection="isValid"
       :default-edge-options="{ type: 'smoothstep' }"
       @connect="onConnect"

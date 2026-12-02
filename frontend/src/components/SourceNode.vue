@@ -90,6 +90,6 @@ async function onFile(e) {
       >{{ info ? '更换文件' : '选择文件' }}</el-button>
       <input ref="input" type="file" accept="image/*,video/*" style="display:none" @change="onFile" />
     </div>
-    <Handle type="source" :position="Position.Right" />
+    <Handle id="out" type="source" :position="Position.Right" />
   </div>
 </template>

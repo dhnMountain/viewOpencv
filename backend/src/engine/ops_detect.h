@@ -738,6 +738,7 @@ public:
                         {assetParam(),
                          mkInt("features", "特征点数", 50, 4000, 500, "int", "slider", true),
                          mkFloat("ratio", "比值阈值", 0.5, 0.95, 0.75, 0.01, true),
+                         mkInt("minInliers", "最少内点", 0, 100, 8, "int", "slider", true),
                          mkBool("draw", "绘制匹配", true)}};
         return i;
     }
@@ -745,6 +746,7 @@ public:
         assetId_ = pStr(p, "asset", "");
         features_ = pInt(p, "features", 500, 50, 4000);
         ratio_ = pNum(p, "ratio", 0.75, 0.5, 0.95);
+        minInliers_ = pInt(p, "minInliers", 8, 0, 100);
         draw_ = pBool(p, "draw", true);
     }
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
@@ -831,6 +833,7 @@ public:
             }
         }
         stats["matched"] = static_cast<int>(good.size());
+        stats["hit"] = inliers >= minInliers_;   // 命中：单应内点数达标
 
         if (draw_) {
             cv::drawMatches(g1, k1, g2, k2, good, out, cv::Scalar(0, 220, 120),
@@ -861,6 +864,7 @@ private:
     std::string assetId_;
     int features_ = 500;
     double ratio_ = 0.75;
+    int minInliers_ = 8;
     bool draw_ = true;
 };
 
@@ -1057,8 +1061,9 @@ public:
         cv::applyColorMap(nrm, heat, cv::COLORMAP_HOT);
         cv::addWeighted(heat, alpha_, canvas, 1.0 - alpha_, 0, canvas);
 
-        // 命中区域最大连通域外接框（可下游接 contour 细化）
-        if (draw_ && hits > 0) {
+        // 最大连通域外接框：命中判定与是否绘制解耦（供节点"命中/未命中"徽标）
+        bool found = false;
+        if (hits > 0) {
             cv::Mat grown;
             cv::morphologyEx(mask, grown, cv::MORPH_CLOSE,
                              cv::getStructuringElement(cv::MORPH_RECT, {9, 9}));
@@ -1071,12 +1076,16 @@ public:
                     const double a = cv::contourArea(cs[i]);
                     if (a > bestArea) { bestArea = a; best = i; }
                 }
-                const cv::Rect r = cv::boundingRect(cs[best]);
-                cv::rectangle(canvas, r, cv::Scalar(0, 220, 120), 2);
-                stats["x"] = r.x; stats["y"] = r.y;
-                stats["w"] = r.width; stats["h"] = r.height;
+                if (bestArea > 0) {
+                    found = true;
+                    const cv::Rect r = cv::boundingRect(cs[best]);
+                    if (draw_) cv::rectangle(canvas, r, cv::Scalar(0, 220, 120), 2);
+                    stats["x"] = r.x; stats["y"] = r.y;
+                    stats["w"] = r.width; stats["h"] = r.height;
+                }
             }
         }
+        stats["hit"] = found;
         out = canvas;
         if (!assetId_.empty()) {
             auto meta = AssetStore::instance().meta(assetId_);
