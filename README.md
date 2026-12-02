@@ -76,6 +76,8 @@ vision-app/
 ├─ frontend/
 │  ├─ package.json / vite.config.js
 │  ├─ electron/main.cjs     Electron 主进程（拉起后端 + 加载页面）
+│  ├─ electron/icon.ico / icon.png  应用图标（节点图，见 tools/make_icon.py）
+│  ├─ electron/preload.cjs  窗口控制 IPC 桥
 │  ├─ electron/smoke*.cjs   自动化冒烟脚本
 │  └─ src/
 │     ├─ App.vue            顶栏 / 三栏布局 / 文件与方案
@@ -96,7 +98,8 @@ vision-app/
 │  └─ samples/test.avi      测试视频（tools/make_test_video 生成）
 └─ tools/
    ├─ ws_test.js            WS 收帧测试
-   └─ make_test_video.cpp   测试视频生成器
+   ├─ make_test_video.cpp   测试视频生成器
+   └─ make_icon.py          生成应用图标（PIL，ICO + PNG）
 ```
 
 ## 环境

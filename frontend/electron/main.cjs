@@ -53,6 +53,7 @@ function createWindow() {
     minHeight: 720,
     show: !SMOKE,
     backgroundColor: '#101218',
+    icon: path.join(__dirname, 'icon.ico'),   // 自绘节点图图标，不用 Electron 默认图标
     frame: false,          // 自绘标题栏，边框与按钮跟随主题
     titleBarStyle: 'hidden',
     autoHideMenuBar: true,
