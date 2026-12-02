@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, watch, nextTick } from 'vue'
+import { onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { VueFlow, useVueFlow } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import { Controls } from '@vue-flow/controls'
@@ -26,7 +26,10 @@ function newNodeId() {
     const m = /^n(\d+)$/.exec(n.id)
     if (m) max = Math.max(max, parseInt(m[1], 10))
   }
-  return `n${max + 1}`
+  // 防御导入的自定义 id 与 n数字 冲突
+  let id = `n${max + 1}`
+  while (getNodes.value.some(n => n.id === id)) id = `n${++max + 1}`
+  return id
 }
 function newEdgeId() { return `e${++edgeSeq}` }
 
@@ -177,7 +180,7 @@ function isValid(conn) {
 
 function onConnect(conn) {
   if (!isValid(conn)) {
-    ElMessage.warning('该连接会造成分叉、合流或成环（v1 仅支持单链）')
+    ElMessage.warning('该输入口已被占用，或连线会形成环路')
     return
   }
   addEdges([{
@@ -201,7 +204,17 @@ async function syncNow() {
   const es = getEdges.value
   // 数据源节点是纯前端概念，不进后端 pipeline
   const real = ns.filter(n => n.type !== 'source')
-  if (!real.length) return
+  if (!real.length) {
+    // 删空画布也要通知后端清空管线（后端 compile 支持空图），
+    // 否则旧管线继续推帧、且 onGraphChange 不触发导致已删节点"复活"
+    try {
+      await api.put('/api/pipeline', { nodes: [], edges: [] })
+      if (canvasApi.onGraphChange) canvasApi.onGraphChange()
+    } catch (err) {
+      ElMessage.error(err.message)
+    }
+    return
+  }
   const ids = new Set(real.map(n => n.id))
   const graph = {
     nodes: real.map(n => ({
@@ -239,6 +252,8 @@ function queuePatch(id, patch) {
       if (canvasApi.onGraphChange) canvasApi.onGraphChange()
     } catch (err) {
       ElMessage.error(err.message)
+      // 发送前已清空缓冲，失败时回填避免这批参数修改永久丢失
+      patchBuffers[id] = Object.assign(patchBuffers[id] || {}, body)
       const n = getNodes.value.find(x => x.id === id)
       if (n) n.data.error = true
     }
@@ -267,12 +282,17 @@ function onDrop(e) {
 
 function onNodesChange(changes) {
   const arr = Array.isArray(changes) ? changes : [changes]
+  let changed = false
   if (arr.some(c => c && c.type === 'remove')) {
     if (state.selectedId && !getNodes.value.find(n => n.id === state.selectedId)) {
       state.selectedId = null
     }
-    scheduleSync()
+    changed = true
   }
+  // 拖拽结束（dragging=false 的 position change）也要同步，
+  // 否则布局改动永不保存，刷新后回到旧坐标
+  if (arr.some(c => c && c.type === 'position' && c.dragging === false)) changed = true
+  if (changed) scheduleSync()
 }
 
 function onEdgesChange(changes) {
@@ -319,6 +339,11 @@ function loadGraph(graph) {
     setTimeout(syncNow, 260)
   })
 }
+
+onBeforeUnmount(() => {
+  if (syncTimer) clearTimeout(syncTimer)
+  for (const t of Object.values(patchTimers)) clearTimeout(t)
+})
 
 onMounted(() => {
   canvasApi.addNode = (def) => addOp(def)

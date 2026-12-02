@@ -85,8 +85,10 @@ inline std::string pStr(const json& p, const char* key, const std::string& def) 
     return def;
 }
 
-// 奇数钳制：越界先夹紧，偶数自动修正
+// 奇数钳制：越界先夹紧，偶数自动修正；<=0 原样返回 0，
+// 让 "0 = 禁用该步骤" 的语义（复合算子里的可选高斯/开闭）不被误改成 1
 inline int oddInt(int v, int lo, int hi) {
+    if (v <= 0) return 0;
     v = std::clamp(v, lo, hi);
     if (v % 2 == 0) {
         if (v + 1 <= hi) v += 1;

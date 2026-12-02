@@ -16,7 +16,11 @@ const srcMeta = computed(() => {
 })
 
 function set(key, value) {
-  if (node.value) node.value.data.onParam({ [key]: value })
+  // el-input-number 清空时回传 null，直接发给后端会触发参数校验失败；
+  // 忽略空值（保持原值），等用户输入有效数字再 PATCH
+  if (node.value && value !== null && value !== undefined) {
+    node.value.data.onParam({ [key]: value })
+  }
 }
 function onDisable(v) {
   if (node.value) node.value.data.onDisable(v)

@@ -28,6 +28,7 @@ data/calib/samples/
 tools/frame_test.jpg
 tools/match_test.jpg
 tools/t1_thumb.png
+tools/ui_smoke.png
 *.log
 
 # 系统

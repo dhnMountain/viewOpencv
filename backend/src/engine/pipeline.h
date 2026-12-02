@@ -39,9 +39,10 @@ public:
             return false;
         }
         const auto& nodes = graph["nodes"];
+        // 空图合法：用于前端「删空画布」后清空后端管线（run 时报"管线为空"）
         if (nodes.empty()) {
-            err = "节点链为空";
-            return false;
+            sinkId_.clear();
+            return true;
         }
 
         // ---- 1. 建节点 ----
@@ -90,8 +91,16 @@ public:
                 // 缺省 in0，兼容所有 v0.x 时期保存的方案
                 std::string handle = e.value("targetHandle", "in0");
                 int slot = 0;
-                if (handle.size() == 3 && handle.rfind("in", 0) == 0 && std::isdigit(handle[2]))
+                if (handle == "in0") {
+                    slot = 0;
+                } else if (handle.size() == 3 && handle.rfind("in", 0) == 0 &&
+                           std::isdigit(static_cast<unsigned char>(handle[2]))) {
                     slot = handle[2] - '0';
+                } else {
+                    // 畸形 handle（"in10"/"input1" 等）明确报错，避免静默误路由
+                    err = "节点 " + dst + " 的连线句柄非法: " + handle;
+                    return false;
+                }
                 if (slot >= steps[di].inCount) {
                     err = "节点 " + dst + " 只接受 " + std::to_string(steps[di].inCount) +
                           " 路输入，连线指向 " + handle;
@@ -167,7 +176,7 @@ public:
             return false;
         }
         if (order_.empty()) {
-            err = "管线未编译";
+            err = "管线为空";
             return false;
         }
 
@@ -212,7 +221,7 @@ public:
             total += ms;
 
             if (!o.empty()) s.cache = o;
-            else if (s.cache.empty()) s.cache = a;   // 节点没产出时透传，避免下游空图
+            else s.cache = a;   // 节点没产出时透传本帧输入——绝不复用上一帧旧数据
 
             json item = {{"id", s.id}, {"op", s.node->info().op}, {"ms", ms}, {"stats", st}};
             if (s.inCount >= 2) item["inputs"] = s.inCount;

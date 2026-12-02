@@ -55,6 +55,13 @@ int main(int argc, char** argv) {
     std::cout << "web : " << webRoot << "\n";
     std::cout << "data: " << dataRoot.string() << "\n";
 
-    server.run(port);
+    try {
+        server.run(port);
+    } catch (const std::exception& e) {
+        // 典型场景：上一个实例未退净导致端口占用——Electron 场景下后端静默
+        // 消失很难排查，这里输出明确原因并以非零码退出
+        std::cerr << "[vision-node] 启动失败: " << e.what() << std::endl;
+        return 1;
+    }
     return 0;
 }

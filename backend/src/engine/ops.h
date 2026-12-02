@@ -60,7 +60,14 @@ public:
         low_ = pInt(p, "low", 100, 0, 500);
         high_ = pInt(p, "high", 200, 0, 500);
         if (high_ < low_) std::swap(low_, high_);
-        aperture_ = pInt(p, "aperture", 3, 3, 7);
+        // schema 用字符串枚举 {"3","5","7"}；兼容字符串与数字两种形式，
+        // 之前用 pInt 读字符串会静默回落 3，孔径参数完全失效
+        if (p.is_object() && p.contains("aperture")) {
+            const json& a = p["aperture"];
+            if (a.is_string()) aperture_ = std::atoi(a.get<std::string>().c_str());
+            else if (a.is_number()) aperture_ = a.get<int>();
+        }
+        if (aperture_ < 3 || aperture_ > 7) aperture_ = 3;
         if (aperture_ % 2 == 0) aperture_ = 3;
     }
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {

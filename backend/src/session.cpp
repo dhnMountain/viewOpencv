@@ -23,15 +23,18 @@ Session::Session() {
 }
 
 void Session::setImage(const cv::Mat& image, const std::string& name) {
-    std::lock_guard<std::mutex> lk(m_);
-    if (video_) {
-        video_->close();
-        video_.reset();
+    // 旧播放器的 close() 含线程 join（可能阻塞在文件 IO/解码），
+    // 必须在锁外做，否则换源期间全部请求在 m_ 上排队
+    std::unique_ptr<VideoPlayer> old;
+    {
+        std::lock_guard<std::mutex> lk(m_);
+        old = std::move(video_);
+        src_ = image.clone();
+        lastOut_.release();
+        frameId_ = 0;
+        sourceName_ = name;
     }
-    src_ = image.clone();
-    lastOut_.release();
-    frameId_ = 0;
-    sourceName_ = name;
+    if (old) old->close();   // 锁外 join，析构随 unique_ptr 完成
 }
 
 bool Session::openVideo(const std::string& path, std::string& err) {
@@ -70,13 +73,18 @@ bool Session::openSequence(const std::string& dir, double fps, std::string& err)
 
     auto player = std::make_unique<VideoPlayer>();
     if (!player->openSequence(files, fps, "sequence:" + dir, err)) return false;
-    std::lock_guard<std::mutex> lk(m_);
-    if (video_) video_->close();
-    video_ = std::move(player);
-    src_.release();
-    lastOut_.release();
-    frameId_ = 0;
-    sourceName_ = "sequence:" + dir;
+    // close() 含 join，放锁外（与 setImage 同理），锁内只做指针替换
+    std::unique_ptr<VideoPlayer> old;
+    {
+        std::lock_guard<std::mutex> lk(m_);
+        old = std::move(video_);
+        video_ = std::move(player);
+        src_.release();
+        lastOut_.release();
+        frameId_ = 0;
+        sourceName_ = "sequence:" + dir;
+    }
+    if (old) old->close();
     return true;
 }
 

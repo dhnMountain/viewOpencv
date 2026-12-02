@@ -22,6 +22,7 @@ namespace fs = std::filesystem;
 static std::string mimeOf(const std::string& path) {
     auto pos = path.rfind('.');
     std::string ext = (pos == std::string::npos) ? "" : path.substr(pos);
+    for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (ext == ".html" || ext == ".htm") return "text/html; charset=utf-8";
     if (ext == ".js" || ext == ".mjs") return "application/javascript; charset=utf-8";
     if (ext == ".css") return "text/css; charset=utf-8";
@@ -33,13 +34,42 @@ static std::string mimeOf(const std::string& path) {
     return "application/octet-stream";
 }
 
+// percent-decode：前端 fetch 会把 query 里的中文等编码成 %XX，这里还原
+static std::string urlDecode(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '%' && i + 2 < s.size() &&
+            std::isxdigit(static_cast<unsigned char>(s[i + 1])) &&
+            std::isxdigit(static_cast<unsigned char>(s[i + 2]))) {
+            auto hex = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                return c - 'A' + 10;
+            };
+            out += static_cast<char>(hex(s[i + 1]) * 16 + hex(s[i + 2]));
+            i += 2;
+        } else if (s[i] == '+') {
+            out += ' ';
+        } else {
+            out += s[i];
+        }
+    }
+    return out;
+}
+
 static std::string queryValue(const std::string& query, const std::string& key) {
-    std::string k = key + "=";
-    auto pos = query.find(k);
-    if (pos == std::string::npos) return {};
-    pos += k.size();
-    auto end = query.find('&', pos);
-    return query.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+    // 按 & 精确分段匹配，避免 "name=" 匹配到 "username=" 之类的前缀误命中
+    const std::string want = key + "=";
+    size_t start = 0;
+    while (start <= query.size()) {
+        size_t amp = query.find('&', start);
+        std::string seg = query.substr(start, amp == std::string::npos ? std::string::npos : amp - start);
+        if (seg.rfind(want, 0) == 0) return urlDecode(seg.substr(want.size()));
+        if (amp == std::string::npos) break;
+        start = amp + 1;
+    }
+    return {};
 }
 
 static std::string sanitizeName(std::string name) {
@@ -70,19 +100,36 @@ static bool hasNonAscii(const std::string& s) {
     return false;
 }
 
-static cv::Mat decodeImage(const std::string& bytes) {    if (bytes.empty()) return {};
+static cv::Mat decodeImage(const std::string& bytes) {
+    if (bytes.empty()) return {};
     std::vector<uchar> buf(bytes.begin(), bytes.end());
     cv::Mat m = cv::imdecode(buf, cv::IMREAD_UNCHANGED);
-    if (!m.empty() && m.channels() == 4) cv::cvtColor(m, m, cv::COLOR_BGRA2BGR);
+    if (m.empty()) return {};
+    if (m.channels() == 4) cv::cvtColor(m, m, cv::COLOR_BGRA2BGR);
+    // 16-bit / 浮点深度图统一归一化到 8U：下游绝大多数算子（adaptiveThreshold
+    // 等）只接受 8U，否则每帧抛异常整条管线失败
+    const int depth = CV_MAT_DEPTH(m.type());
+    if (depth == CV_16U || depth == CV_32F || depth == CV_64F || depth == CV_16S) {
+        cv::Mat u8;
+        double alpha = (depth == CV_16U) ? 1.0 / 256.0 : 255.0;
+        double beta = 0.0;
+        if (depth == CV_32F || depth == CV_64F) {
+            double mn = 0, mx = 0;
+            cv::minMaxLoc(m.reshape(1), &mn, &mx);
+            alpha = (mx > mn) ? 255.0 / (mx - mn) : 1.0;
+            beta = -mn * alpha;
+        }
+        m.convertTo(u8, CV_8U, alpha, beta);
+        m = u8;
+    }
     return m;
 }
 
 static http::response<http::string_body> makeJson(const json& j, unsigned status = 200) {
     http::response<http::string_body> res{static_cast<http::status>(status), 11};
     res.set(http::field::content_type, "application/json; charset=utf-8");
-    res.set("Access-Control-Allow-Origin", "*");
-    res.set("Access-Control-Allow-Methods", "GET, PUT, POST, PATCH, DELETE, OPTIONS");
-    res.set("Access-Control-Allow-Headers", "content-type");
+    // 不带 CORS 头：前端与后端同源部署（Vite dev 走服务端代理），
+    // 任何外部网页都无法跨域读取本服务的响应
     res.body() = j.dump();
     res.keep_alive(false);
     return res;
@@ -144,7 +191,11 @@ Server::Server(Session& session, WsHub& hub, std::string webRoot, std::string da
 
 void Server::run(unsigned short port) {
     net::io_context ioc{1};
-    tcp::acceptor acceptor{ioc, tcp::endpoint{tcp::v4(), port}};
+    // 只绑回环地址：/api/source/open、/api/export 可按本机路径读写文件，
+    // 绑 0.0.0.0 会把整个 API 暴露给局域网（日志文案保持 127.0.0.1 一致）
+    // reuse_addr=false：Windows 的 SO_REUSEADDR 允许第二个进程抢绑同一端口
+    // （与 Linux 语义不同），不关掉的话端口占用检测形同虚设
+    tcp::acceptor acceptor{ioc, tcp::endpoint{net::ip::address_v4::loopback(), port}, /*reuse_addr=*/false};
     std::cout << "[vision-node] listening on http://127.0.0.1:" << port
               << "  webRoot=" << webRoot_ << std::endl;
 
@@ -183,6 +234,9 @@ void Server::run(unsigned short port) {
 }
 
 void Server::pushFrame() {
+    // 串行化「取帧-编码-广播」：帧 JPEG 与 stats JSON 成对下发，
+    // 防止泵线程与连接建立线程并发 pushFrame 时两路交错错位
+    std::lock_guard<std::mutex> lk(pushMtx_);
     std::string jpeg;
     json stats;
     std::string err;
@@ -218,6 +272,19 @@ void Server::handleConn(tcp::socket sock) {
     bool isWs = target == "/ws" || target.rfind("/ws?", 0) == 0;
 
     if (isWs && websocket::is_upgrade(req)) {
+        // Origin 校验：浏览器端 WebSocket 不受 CORS 限制，必须按 Origin 白名单拦截
+        // 非本机前端；空 Origin（curl 等工具）绑定回环后仅本机可达，放行
+        const std::string origin{req[http::field::origin]};
+        if (!origin.empty() && origin.find("127.0.0.1:") == std::string::npos &&
+            origin.find("localhost:") == std::string::npos) {
+            http::response<http::string_body> res{http::status::forbidden, 11};
+            res.set(http::field::content_type, "application/json; charset=utf-8");
+            res.body() = json({{"ok", false}, {"error", "Origin 不被允许"}}).dump();
+            res.keep_alive(false);
+            http::write(sock, res, ec);
+            return;
+        }
+
         websocket::stream<tcp::socket> ws(std::move(sock));
         ws.accept(req, ec);
         if (ec) return;
@@ -225,19 +292,35 @@ void Server::handleConn(tcp::socket sock) {
         auto client = std::make_shared<WsClient>();
         client->ws = &ws;
         hub_.add(client);
-        pushFrame();   // 连上先推一帧
+        // RAII 清理：accept 后任何路径（含异常）离开作用域都会把 client 从 hub
+        // 摘除并置空 ws 指针，避免广播线程解引用已析构的栈对象
+        struct WsCleanup {
+            WsHub& hub;
+            std::shared_ptr<WsClient> c;
+            ~WsCleanup() {
+                std::lock_guard<std::mutex> lk(c->m);
+                c->alive = false;
+                c->ws = nullptr;
+                hub.remove(c);
+            }
+        } cleanup{hub_, client};
 
-        while (true) {
-            beast::flat_buffer b;
-            ws.read(b, ec);
-            if (ec) break;
+        // 广播 write 是同步阻塞调用：前端标签页隐藏 / TCP 半开时无超时会冻结
+        // 整个推帧泵。SO_SNDTIMEO 对阻塞 send 生效，超时后 write 报错 → alive=false
+        const DWORD sndTimeoutMs = 3000;
+        ::setsockopt(ws.next_layer().native_handle(), SOL_SOCKET, SO_SNDTIMEO,
+                     reinterpret_cast<const char*>(&sndTimeoutMs), sizeof(sndTimeoutMs));
+
+        try {
+            pushFrame();   // 连上先推一帧
+            while (true) {
+                beast::flat_buffer b;
+                ws.read(b, ec);
+                if (ec) break;
+            }
+        } catch (const std::exception&) {
+            // 读循环/编码异常：离开作用域由 cleanup 统一摘除
         }
-        {
-            std::lock_guard<std::mutex> lk(client->m);
-            client->alive = false;
-            client->ws = nullptr;
-        }
-        hub_.remove(client);
         return;
     }
 
@@ -279,10 +362,8 @@ http::response<http::string_body> Server::route(const http::request<http::string
     }
 
     if (method == http::verb::options) {
+        // 同源部署不需要 CORS 预检放行；保留 204 以兼容探测工具
         http::response<http::string_body> res{http::status::no_content, 11};
-        res.set("Access-Control-Allow-Origin", "*");
-        res.set("Access-Control-Allow-Methods", "GET, PUT, POST, PATCH, DELETE, OPTIONS");
-        res.set("Access-Control-Allow-Headers", "content-type");
         res.keep_alive(false);
         return res;
     }

@@ -129,9 +129,9 @@ public:
         j["frameIndex"] = idx_.load();
         j["frameCount"] = count_.load();
         j["fps"] = fps_.load();
-        j["path"] = path_;
         {
             std::lock_guard<std::mutex> lk(m_);
+            j["path"] = path_;   // path_ 非原子，读取移入锁内
             if (!latest_.empty()) {
                 j["width"] = latest_.cols;
                 j["height"] = latest_.rows;

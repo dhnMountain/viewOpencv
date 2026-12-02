@@ -335,17 +335,45 @@ html.dark {
 .tpl-empty { font-size: 12px; color: #6f7889; padding: 10px 2px; line-height: 1.7; }
 
 /* ---------- 画布 ---------- */
-.canvas-wrap { flex: 1; position: relative; min-width: 0; background: #101218; }
+.canvas-wrap {
+  flex: 1; position: relative; min-width: 0; background: #101218;
+  /* Vue Flow 主题变量重定义：theme-default.css 的 :root 值在此被继承值覆盖，
+     拖拽连线等无需再用高特异性类名去打 */
+  --vf-connection-path: #4a5a72;
+  --vf-handle: #171a21;
+}
 .canvas-wrap .vue-flow { width: 100%; height: 100%; }
 .canvas-empty {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   color: #4d5666; font-size: 13px; pointer-events: none;
 }
-.vue-flow__edge-path { stroke: #4a5a72; stroke-width: 1.6; }
-.vue-flow__edge.selected .vue-flow__edge-path { stroke: #4a9eff; }
-.vue-flow__controls { background: #171a21; border: 1px solid #2e3440; border-radius: 8px; overflow: hidden; }
-.vue-flow__controls-button { background: #171a21; border-bottom: 1px solid #2e3440; fill: #b9c1cf; }
-.vue-flow__controls-button:hover { background: #1e232d; }
+/* Vue Flow 默认样式位于入口 chunk（main-*.css），加载晚于本文件（共享 chunk），
+   同特异性会被反杀（缩放控件白底、连接点白边即此原因）——
+   因此画布内对 vue-flow 的覆盖一律带 .canvas-wrap 前缀抬高特异性 */
+.canvas-wrap .vue-flow__edge-path { stroke: #4a5a72; stroke-width: 1.6; }
+.canvas-wrap .vue-flow__edge.selected .vue-flow__edge-path { stroke: var(--el-color-primary); }
+.canvas-wrap .vue-flow__edge.updating .vue-flow__edge-path { stroke: var(--el-color-primary); }
+.canvas-wrap .vue-flow__connection-path { stroke: var(--vf-connection-path); stroke-width: 1.6; }
+.canvas-wrap .vue-flow__edge-text { fill: #8b93a3; font-size: 10px; }
+.canvas-wrap .vue-flow__edge-textbg { fill: var(--el-bg-color); }
+.canvas-wrap .vue-flow__selection,
+.canvas-wrap .vue-flow__nodesselection-rect {
+  background: rgba(74, 158, 255, .08);
+  border: 1px dashed rgba(74, 158, 255, .6);
+}
+.canvas-wrap .vue-flow__controls {
+  background: var(--el-bg-color-overlay);
+  border: 1px solid var(--el-border-color);
+  border-radius: var(--el-border-radius-base);
+  overflow: hidden;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .4);
+}
+.canvas-wrap .vue-flow__controls-button {
+  background: var(--el-bg-color-overlay);
+  border-bottom: 1px solid var(--el-border-color-light);
+  fill: var(--el-text-color-regular);
+}
+.canvas-wrap .vue-flow__controls-button:hover { background: #1e232d; fill: var(--el-text-color-primary); }
 
 /* ---------- 节点 ---------- */
 .op-node {
@@ -422,11 +450,11 @@ html.dark {
 }
 .op-node .nd-more:hover { background: rgba(74, 158, 255, .16); border-color: #35527a; color: #a8cdff; }
 .op-node .nd-more .el-icon { font-size: 11px; }
-.vue-flow__handle {
-  width: 9px; height: 9px; background: #171a21; border: 1.5px solid #4a9eff; border-radius: 50%;
+.canvas-wrap .vue-flow__handle {
+  width: 9px; height: 9px; background: #171a21; border: 1.5px solid var(--el-color-primary); border-radius: 50%;
 }
-.vue-flow__handle-left { left: -5px; }
-.vue-flow__handle-right { right: -5px; }
+.canvas-wrap .vue-flow__handle-left { left: -5px; }
+.canvas-wrap .vue-flow__handle-right { right: -5px; }
 
 /* ---------- 数据源节点 ---------- */
 .src-node { border-color: #2c4a3a; }

@@ -294,6 +294,11 @@ private:
 class HistTrackerBase {
 protected:
     void ensureModel(const cv::Mat& hsv) {
+        // 输入尺寸变化后旧窗口/直方图失效（window_ 可能越界），重建
+        if (inited_ && hist_.empty()) inited_ = false;
+        if (inited_ && !hist_.empty() &&
+            (window_.x + window_.width > hsv.cols || window_.y + window_.height > hsv.rows))
+            inited_ = false;
         if (inited_) return;
         window_ = cv::Rect(hsv.cols * x_ / 100, hsv.rows * y_ / 100,
                            std::max(4, hsv.cols * w_ / 100), std::max(4, hsv.rows * h_ / 100));
@@ -583,7 +588,14 @@ public:
         return i;
     }
     void setParams(const json& p) override {
-        mode_ = pStr(p, "mode", "mean");
+        const std::string newMode = pStr(p, "mode", "mean");
+        // 累积语义切换后旧累积值（Σf 或 Σf²）与新语义混算会静默出错，
+        // 参照 Mog2Op::setParams 的 model_.release() 惯例重置
+        if (newMode != mode_) {
+            acc_.release();
+            frames_ = 0;
+        }
+        mode_ = newMode;
         diff_ = pBool(p, "showDiff", false);
     }
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {

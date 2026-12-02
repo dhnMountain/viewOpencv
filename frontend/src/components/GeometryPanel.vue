@@ -80,7 +80,9 @@ async function uploadOne(options) {
     body: buf
   })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
-  return res.json()
+  const data = await res.json()
+  if (data.ok === false) throw new Error(data.error || '上传失败')
+  return data
 }
 
 async function onUploadDone() {

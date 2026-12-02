@@ -32,6 +32,10 @@ function loadConfig() {
 
 const ENV_CMD_PATH = path.join(PROJECT_ROOT, 'data', 'build-env.cmd')
 
+// 路径会写进 build-env.cmd 被 cmd.exe 解释，含引号/元字符时可逃逸 set 上下文
+// 执行任意命令；白名单只放行路径常见字符
+const SAFE_PATH_RE = /^[\w\s:\/\\.()\-+]+$/
+
 function saveConfig(cfg) {
   const data = {
     opencvDir: String(cfg.opencvDir || '').trim().replace(/\\/g, '/'),
@@ -40,11 +44,16 @@ function saveConfig(cfg) {
   if (!data.opencvDir || !data.boostRoot) {
     throw new Error('OpenCV_DIR 与 BOOST_ROOT 都不能为空')
   }
+  for (const [k, v] of Object.entries(data)) {
+    if (!SAFE_PATH_RE.test(v)) {
+      throw new Error(`${k} 含不允许的字符（引号、&、|、% 等会被 cmd 解释），请检查路径`)
+    }
+  }
   fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true })
   fs.writeFileSync(CONFIG_PATH, JSON.stringify(data, null, 2) + '\n', 'utf8')
 
   // 同时生成 batch 环境文件：start.bat / start-app.bat 直接 call，
-  // 避免在 cmd 里解析 JSON。只把实际存在的 bin 目录写进 PATH。
+  // 避免在 cmd 里解析 JSON。
   const cv = opencvInfo(data.opencvDir)
   // vc16/vc17 是主流工具集目录，无条件写进 PATH：本机可能只有其中一个，
   // 但换机器后无需重新跑配置窗口即可用另一个。其它目录按存在与否决定。
@@ -94,28 +103,37 @@ function runVersion(exe, args, timeout = 4000) {
 }
 
 function findVS() {
-  // 优先 vswhere（VS2017+ 官方定位器），再退回常见安装路径
+  // 优先 vswhere（VS2017+ 官方定位器），再退回常见安装路径。
+  // execFileSync 会阻塞主进程最长 4 秒（期间所有 IPC 冻结），这里改异步
   const candidates = [
     'C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe',
     'C:/Program Files/Microsoft Visual Studio/Installer/vswhere.exe'
   ]
-  for (const exe of candidates) {
-    if (!exists(exe)) continue
+  const runOnce = (exe) => new Promise((resolve) => {
     try {
-      const out = require('node:child_process').execFileSync(exe, [
-        '-latest', '-products', '*', '-property', 'installationPath'
-      ], { encoding: 'utf8', timeout: 4000, windowsHide: true }).trim()
-      if (out) return out.split('\n')[0].trim()
-    } catch (e) { /* 继续尝试下一个 */ }
-  }
-  for (const p of [
-    'C:/Program Files (x86)/Microsoft Visual Studio/2019',
-    'C:/Program Files/Microsoft Visual Studio/2022',
-    'E:/install/VS2019'
-  ]) {
-    if (exists(p)) return p
-  }
-  return ''
+      execFile(exe, ['-latest', '-products', '*', '-property', 'installationPath'],
+        { encoding: 'utf8', timeout: 4000, windowsHide: true }, (err, stdout) => {
+          if (err && !stdout) return resolve('')
+          const out = String(stdout || '').trim()
+          resolve(out ? out.split('\n')[0].trim() : '')
+        })
+    } catch (e) { resolve('') }
+  })
+  return (async () => {
+    for (const exe of candidates) {
+      if (!exists(exe)) continue
+      const out = await runOnce(exe)
+      if (out) return out
+    }
+    for (const p of [
+      'C:/Program Files (x86)/Microsoft Visual Studio/2019',
+      'C:/Program Files/Microsoft Visual Studio/2022',
+      'E:/install/VS2019'
+    ]) {
+      if (exists(p)) return p
+    }
+    return ''
+  })()
 }
 
 function opencvInfo(dir) {
@@ -162,7 +180,7 @@ async function detect() {
   const nodeVer = await runVersion('node', ['--version'])
   // Windows 上 npm 是 npm.cmd，execFile 不认；用 shell 让 PATH 解析
   const npmVer = await runVersion(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['--version'])
-  const vs = findVS()
+  const vs = await findVS()
   const cv = opencvInfo(cfg.opencvDir)
   const bs = boostInfo(cfg.boostRoot)
 
@@ -276,9 +294,17 @@ function runCommand(cmd, args, cwd, onLog, onDone) {
 }
 
 let activeChild = null
+let lastCancelAt_ = 0
+
+// 取消后 taskkill 杀树需要一小段时间，窗口期内拒绝再次构建，
+// 防止新旧两个 cmake 并发写 build 目录
+function cancelCooldown() {
+  return Date.now() - lastCancelAt_ < 800
+}
 
 function buildBackend(onLog, onDone) {
   if (activeChild) return { ok: false, error: '已有构建任务在运行' }
+  if (cancelCooldown()) return { ok: false, error: '刚刚取消了构建，请稍候再试' }
   const cfg = loadConfig()
   const args = [
     '-S', '.', '-B', 'build', '-G', 'Visual Studio 16 2019', '-A', 'x64',
@@ -297,6 +323,7 @@ function buildBackend(onLog, onDone) {
 
 function buildFrontend(onLog, onDone) {
   if (activeChild) return { ok: false, error: '已有构建任务在运行' }
+  if (cancelCooldown()) return { ok: false, error: '刚刚取消了构建，请稍候再试' }
   const frontend = path.join(PROJECT_ROOT, 'frontend')
   const needsInstall = !exists(path.join(frontend, 'node_modules', 'electron', 'dist', 'electron.exe'))
   const step = (next) => {
@@ -320,8 +347,19 @@ function buildFrontend(onLog, onDone) {
 
 function cancelBuild() {
   if (!activeChild) return false
-  try { activeChild.kill() } catch (e) { /* ignore */ }
+  const pid = activeChild.pid
+  try {
+    // shell:true 时 activeChild 只是 cmd.exe 外壳，kill() 杀不掉 cmake/msbuild
+    // 孙进程，会留下继续写 build 目录的孤儿。用 taskkill 杀整棵进程树
+    if (process.platform === 'win32' && pid) {
+      spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+        .on('error', () => {})
+    } else {
+      activeChild.kill()
+    }
+  } catch (e) { /* ignore */ }
   activeChild = null
+  lastCancelAt_ = Date.now()
   return true
 }
 

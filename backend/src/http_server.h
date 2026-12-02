@@ -49,6 +49,7 @@ private:
     http::response<http::string_body> route(const http::request<http::string_body>& req);
     http::response<http::string_body> serveStatic(const std::string& target);
 
+    std::mutex pushMtx_;   // 串行化「编码 + 两次广播」，保证帧与 stats 成对下发
     Session& session_;
     WsHub& hub_;
     std::string webRoot_;

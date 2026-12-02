@@ -13,6 +13,7 @@ const dragging = ref(false)
 let ws = null
 let retry = null
 let start = null
+let disposed = false   // 卸载后 ws.close() 仍会异步触发 onclose，防止僵尸重连
 
 const statsLine = computed(() => {
   const s = state.stats
@@ -27,12 +28,13 @@ function wsUrl() {
 }
 
 function connect() {
+  if (disposed) return
   try { ws = new WebSocket(wsUrl()) } catch { return }
   ws.binaryType = 'arraybuffer'
   ws.onopen = () => { state.connected = true }
   ws.onclose = () => {
     state.connected = false
-    retry = setTimeout(connect, 1200)
+    if (!disposed) retry = setTimeout(connect, 1200)
   }
   ws.onerror = () => { try { ws.close() } catch (e) {} }
   ws.onmessage = (ev) => {
@@ -45,21 +47,30 @@ function connect() {
 }
 
 async function drawFrame(buf) {
-  if (!buf || buf.byteLength < 20) return
-  const dv = new DataView(buf)
-  if (dv.getUint32(0, true) !== 0x444F4E56) return
-  const w = dv.getUint16(8, true)
-  const h = dv.getUint16(10, true)
-  const len = dv.getUint32(16, true)
-  if (!w || !h) return
-  const blob = new Blob([buf.slice(20, 20 + len)], { type: 'image/jpeg' })
-  const bmp = await createImageBitmap(blob)
-  const c = cv.value
-  if (!c) return
-  if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
-  c.getContext('2d').drawImage(bmp, 0, 0)
-  hasFrame.value = true
-  if (bmp.close) bmp.close()
+  // 单帧失败只丢帧，绝不能让 rejection 流到全局（async 函数无 try-catch 会静默堆栈报错）
+  let bmp = null
+  try {
+    if (!buf || buf.byteLength < 20) return
+    const dv = new DataView(buf)
+    if (dv.getUint32(0, true) !== 0x444F4E56) return
+    const w = dv.getUint16(8, true)
+    const h = dv.getUint16(10, true)
+    const len = dv.getUint32(16, true)
+    if (!w || !h) return
+    if (20 + len > buf.byteLength) return   // 长度字段异常，防止坏帧
+    const blob = new Blob([buf.slice(20, 20 + len)], { type: 'image/jpeg' })
+    bmp = await createImageBitmap(blob)
+    const c = cv.value
+    if (!c) return
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
+    c.getContext('2d').drawImage(bmp, 0, 0)
+    hasFrame.value = true
+  } catch (e) {
+    // 解码失败（半帧/坏帧）：静默丢帧
+  } finally {
+    // 提前 return 的所有路径都要释放位图，否则按帧频率泄漏原生内存
+    if (bmp && bmp.close) bmp.close()
+  }
 }
 
 /* ---------- 框选 ---------- */
@@ -147,6 +158,7 @@ onMounted(() => {
   window.addEventListener('keydown', onKey)
 })
 onBeforeUnmount(() => {
+  disposed = true
   window.removeEventListener('keydown', onKey)
   if (retry) clearTimeout(retry)
   if (ws) { try { ws.close() } catch (e) {} }

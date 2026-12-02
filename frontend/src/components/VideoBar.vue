@@ -11,6 +11,11 @@ const maxFrame = computed(() => Math.max(1, (src.value.frameCount || 1) - 1))
 
 async function ctl(action, extra = {}) {
   try {
+    // toggle 依赖 800ms 轮询的 src.playing，快速连点会基于滞后状态反向；
+    // 先乐观翻转本地状态，后端轮询会很快校准
+    if (action === 'toggle') {
+      state.source = { ...state.source, playing: !state.source.playing }
+    }
     await api.post('/api/source/control', { action, ...extra })
     state.source = await api.get('/api/source/state')
   } catch (err) {

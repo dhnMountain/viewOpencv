@@ -11,12 +11,15 @@ const SETUP = process.env.VN_SETUP === '1' || process.argv.includes('--setup')
 let backend = null
 
 function ping(cb) {
+  // destroy() 会同时触发 timeout 与 error，幂等保护防止回调双触发
+  let done = false
+  const finish = (ok) => { if (!done) { done = true; cb(ok) } }
   const req = http.get(
     { host: '127.0.0.1', port: PORT, path: '/api/health', timeout: 800 },
-    (res) => { res.resume(); cb(res.statusCode === 200) }
+    (res) => { res.resume(); finish(res.statusCode === 200) }
   )
-  req.on('error', () => cb(false))
-  req.on('timeout', () => { req.destroy(); cb(false) })
+  req.on('error', () => finish(false))
+  req.on('timeout', () => { req.destroy(); finish(false) })
 }
 
 function waitServer(cb, tries = 80) {
@@ -62,6 +65,11 @@ function startBackend() {
     windowsHide: true,
     env: backendEnv()
   })
+  // 无 error 监听时 spawn 失败（exe 损坏/被占用）会变成未捕获异常
+  backend.on('error', (e) => {
+    console.error('[electron] backend spawn failed:', e.message)
+    backend = null
+  })
   backend.on('exit', () => { backend = null })
 }
 
@@ -96,7 +104,18 @@ function createWindow() {
   win.webContents.on('did-finish-load', () => {
     if (SMOKE) {
       console.log('[smoke] page loaded')
-      setTimeout(() => app.quit(), 1200)
+      // 等渲染稳定后截整屏，供 UI 审计；隐藏窗口截图前关掉动画防止 el-drawer 停在半路
+      setTimeout(async () => {
+        try {
+          await win.webContents.insertCSS('*{transition:none!important;animation:none!important}')
+          const img = await win.webContents.capturePage()
+          fs.writeFileSync(path.join(projectRoot(), 'tools', 'ui_smoke.png'), img.toPNG())
+          console.log('[smoke] screenshot saved tools/ui_smoke.png')
+        } catch (e) {
+          console.error('[smoke] capture failed:', e.message)
+        }
+        app.quit()
+      }, 2200)
     }
   })
   win.webContents.on('did-fail-load', (_e, code, desc) => {
@@ -105,7 +124,7 @@ function createWindow() {
   })
 
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http')) shell.openExternal(url)
+    if (/^https?:\/\//.test(url)) shell.openExternal(url)
     return { action: 'deny' }
   })
 }

@@ -196,10 +196,24 @@ watch(() => state.previewRequest, () => { pinnedRight.value = true })
 
 onMounted(async () => {
   if (window.vnWin && window.vnWin.onState) window.vnWin.onState(v => { maximized.value = v })
+  // 各步骤独立容错：某一步失败（如后端短暂未就绪）不再中断后续步骤，
+  // 画布/模板/数据源尽可能加载；失败项给出明确提示
   try {
     state.operators = await api.get('/api/operators')
+  } catch (err) {
+    ElMessage.error('算子清单加载失败: ' + err.message)
+  }
+  try {
     await refreshTemplates()
+  } catch (err) {
+    ElMessage.error('模板库加载失败: ' + err.message)
+  }
+  try {
     await loadSource()
+  } catch (err) {
+    ElMessage.error('数据源状态加载失败: ' + err.message)
+  }
+  try {
     if (activeScheme.value) {
       if (canvasApi.loadGraph) canvasApi.loadGraph(activeScheme.value.graph)
     } else {
@@ -209,13 +223,16 @@ onMounted(async () => {
       setTimeout(() => { if (!activeScheme.value) saveScheme(true) }, 600)
     }
   } catch (err) {
-    ElMessage.error('初始化失败: ' + err.message)
+    ElMessage.error('方案加载失败: ' + err.message)
   }
   pollTimer = setInterval(loadSource, 800)
   canvasApi.onGraphChange = scheduleAutoSave
 })
 
-onBeforeUnmount(() => { if (pollTimer) clearInterval(pollTimer) })
+onBeforeUnmount(() => {
+  if (pollTimer) clearInterval(pollTimer)
+  if (autoSaveTimer) clearTimeout(autoSaveTimer)
+})
 </script>
 
 <template>
