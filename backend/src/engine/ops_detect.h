@@ -4,6 +4,7 @@
 
 #include <opencv2/features.hpp>
 #include <opencv2/geometry/2d.hpp>   // OpenCV 5: contourArea / boundingRect 在 geometry 模块
+#include <opencv2/geometry/3d.hpp>   // OpenCV 5: findHomography 移入 geometry 3d 模块
 #include <opencv2/imgproc.hpp>
 #include <opencv2/objdetect.hpp>
 #include <opencv2/objdetect/aruco_detector.hpp>
@@ -776,6 +777,61 @@ public:
                 good.push_back(pair[0]);
         }
 
+        // ---- RANSAC 单应：过滤误匹配 + 模板四角定位框 ----
+        // good matches 里混着错配（ratio 筛不干净），findHomography 用内点
+        // 估计模板到当前帧的透视变换，统计内点数并反算目标四角
+        int inliers = 0;
+        cv::Point2f center(-1, -1);
+        if (static_cast<int>(good.size()) >= 4) {
+            std::vector<cv::Point2f> src, dst;
+            src.reserve(good.size());
+            dst.reserve(good.size());
+            for (const auto& m : good) {
+                src.push_back(k1[m.queryIdx].pt);
+                dst.push_back(k2[m.trainIdx].pt);
+            }
+            cv::Mat H = cv::findHomography(src, dst, cv::RANSAC, 3.0);
+            if (!H.empty()) {
+                std::vector<cv::Point2f> proj;
+                cv::perspectiveTransform(src, proj, H);
+                for (size_t i = 0; i < src.size(); ++i)
+                    if (cv::norm(proj[i] - dst[i]) < 3.0) ++inliers;
+                stats["inliers"] = inliers;
+                stats["inlierRatio"] =
+                    static_cast<double>(inliers) / std::max<size_t>(1, good.size());
+
+                std::vector<cv::Point2f> corners = {
+                    {0.f, 0.f}, {static_cast<float>(g1.cols), 0.f},
+                    {static_cast<float>(g1.cols), static_cast<float>(g1.rows)},
+                    {0.f, static_cast<float>(g1.rows)}};
+                std::vector<cv::Point2f> mapped;
+                cv::perspectiveTransform(corners, mapped, H);
+                for (const auto& c : mapped) center += c;
+                center *= 0.25f;
+                stats["centerX"] = center.x;
+                stats["centerY"] = center.y;
+
+                if (draw_) {
+                    // 定位框画在 drawMatches 拼接图的右侧（当前帧区域偏移 g1.cols）
+                    std::vector<cv::Point> poly;
+                    for (const auto& c : mapped)
+                        poly.emplace_back(static_cast<int>(c.x) + g1.cols,
+                                          static_cast<int>(c.y));
+                    cv::polylines(out, poly, true, cv::Scalar(0, 220, 120), 2, cv::LINE_AA);
+                    std::ostringstream oss;
+                    oss << "inliers " << inliers << "/" << good.size();
+                    cv::putText(out, oss.str(),
+                                cv::Point(static_cast<int>(center.x) + g1.cols - 60,
+                                          static_cast<int>(center.y) + 4),
+                                cv::FONT_HERSHEY_SIMPLEX, 0.55, cv::Scalar(0, 220, 120),
+                                2, cv::LINE_AA);
+                }
+            } else {
+                stats["homography"] = false;
+            }
+        }
+        stats["matched"] = static_cast<int>(good.size());
+
         if (draw_) {
             cv::drawMatches(g1, k1, g2, k2, good, out, cv::Scalar(0, 220, 120),
                             cv::Scalar(120, 130, 150), std::vector<char>(),
@@ -941,6 +997,109 @@ private:
     bool draw_ = true;
 };
 
+// ---------- 颜色反投影 ----------
+// 从参考模板提取 HSV 的 H-S 二维直方图，calcBackProject 在当前帧上逐像素
+// 求"该颜色出现概率"，用于按颜色分布定位相似区域（与 compare_hist 的区别：
+// compare_hist 给整图一个分数，backproject 给出每个像素的响应图）
+class BackprojectOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"backproject", "颜色反投影", "匹配",
+                        {assetParam(),
+                         mkInt("bins", "直方图分箱", 8, 64, 32, "int", "slider", true),
+                         mkInt("thresh", "响应阈值", 0, 255, 60, "int", "slider", true),
+                         mkFloat("alpha", "热图浓度", 0.0, 1.0, 0.45, 0.05, true),
+                         mkBool("draw", "画命中框", true)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        assetId_ = pStr(p, "asset", "");
+        bins_ = pInt(p, "bins", 32, 8, 64);
+        thresh_ = pInt(p, "thresh", 60, 0, 255);
+        alpha_ = pNum(p, "alpha", 0.45, 0.0, 1.0);
+        draw_ = pBool(p, "draw", true);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat ref = AssetStore::instance().image(assetId_);
+        if (ref.empty()) {
+            out = in;
+            stats["error"] = "参考模板缺失: " + assetId_;
+            return;
+        }
+
+        cv::Mat refHSV, curHSV;
+        cv::cvtColor(asBGR(ref), refHSV, cv::COLOR_BGR2HSV);
+        cv::cvtColor(asBGR(in), curHSV, cv::COLOR_BGR2HSV);
+
+        // 参考图 H-S 2D 直方图，归一化到 0~255 作为概率查找表
+        const int channels[] = {0, 1};
+        const int histSize[] = {bins_, bins_};
+        const float hr[] = {0, 180}, sr[] = {0, 256};
+        const float* ranges[] = {hr, sr};
+        cv::Mat hist;
+        cv::calcHist(&refHSV, 1, channels, cv::Mat(), hist, 2, histSize, ranges);
+        cv::normalize(hist, hist, 0, 255, cv::NORM_MINMAX);
+
+        cv::Mat bp;
+        cv::calcBackProject(&curHSV, 1, channels, hist, bp, ranges);
+        cv::Mat mask;
+        cv::threshold(bp, mask, thresh_, 255, cv::THRESH_BINARY);
+        const int hits = cv::countNonZero(mask);
+        stats["hitRatio"] = static_cast<double>(hits) / std::max(1, bp.rows * bp.cols);
+        stats["hitPixels"] = hits;
+
+        // 响应热图叠加
+        cv::Mat canvas = asBGR(in);
+        cv::Mat nrm;
+        cv::normalize(bp, nrm, 0, 255, cv::NORM_MINMAX);
+        nrm.convertTo(nrm, CV_8U);
+        cv::Mat heat;
+        cv::applyColorMap(nrm, heat, cv::COLORMAP_HOT);
+        cv::addWeighted(heat, alpha_, canvas, 1.0 - alpha_, 0, canvas);
+
+        // 命中区域最大连通域外接框（可下游接 contour 细化）
+        if (draw_ && hits > 0) {
+            cv::Mat grown;
+            cv::morphologyEx(mask, grown, cv::MORPH_CLOSE,
+                             cv::getStructuringElement(cv::MORPH_RECT, {9, 9}));
+            std::vector<std::vector<cv::Point>> cs;
+            cv::findContours(grown, cs, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+            if (!cs.empty()) {
+                size_t best = 0;
+                double bestArea = 0;
+                for (size_t i = 0; i < cs.size(); ++i) {
+                    const double a = cv::contourArea(cs[i]);
+                    if (a > bestArea) { bestArea = a; best = i; }
+                }
+                const cv::Rect r = cv::boundingRect(cs[best]);
+                cv::rectangle(canvas, r, cv::Scalar(0, 220, 120), 2);
+                stats["x"] = r.x; stats["y"] = r.y;
+                stats["w"] = r.width; stats["h"] = r.height;
+            }
+        }
+        out = canvas;
+        if (!assetId_.empty()) {
+            auto meta = AssetStore::instance().meta(assetId_);
+            if (meta.is_object()) stats["template"] = meta.value("name", assetId_);
+        }
+    }
+private:
+    static ParamDef assetParam() {
+        ParamDef d;
+        d.key = "asset";
+        d.label = "参考模板";
+        d.type = "asset";
+        d.control = "asset";
+        d.primary = true;
+        d.def = "";
+        return d;
+    }
+    std::string assetId_;
+    int bins_ = 32, thresh_ = 60;
+    double alpha_ = 0.45;
+    bool draw_ = true;
+};
+
 inline void registerDetectOps(Registry& r) {
     r.add("contour",       [] { return std::make_unique<ContourOp>(); });
     r.add("hough_lines",   [] { return std::make_unique<HoughLinesOp>(); });
@@ -961,6 +1120,7 @@ inline void registerDetectOps(Registry& r) {
     r.add("circles_grid",    [] { return std::make_unique<CirclesGridOp>(); });
     r.add("aruco_gen",       [] { return std::make_unique<ArucoGenOp>(); });
     r.add("feature_match",   [] { return std::make_unique<FeatureMatchOp>(); });
+    r.add("backproject",     [] { return std::make_unique<BackprojectOp>(); });
     r.add("hough_pointset",     [] { return std::make_unique<HoughPointSetOp>(); });
     r.add("chessboard_check",   [] { return std::make_unique<ChessboardCheckOp>(); });
     r.add("chessboard_sharp",   [] { return std::make_unique<ChessboardSharpOp>(); });

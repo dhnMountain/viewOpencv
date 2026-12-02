@@ -200,8 +200,16 @@ onMounted(async () => {
   // 画布/模板/数据源尽可能加载；失败项给出明确提示
   try {
     state.operators = await api.get('/api/operators')
+    console.log('[init] operators loaded:', state.operators.length)
   } catch (err) {
+    // 启动竞态偶发失败时自动重试一次，避免算子库永远卡在"正在加载"
+    console.error('[init] operators FAILED:', err && (err.name + ': ' + err.message))
     ElMessage.error('算子清单加载失败: ' + err.message)
+    setTimeout(() => {
+      api.get('/api/operators')
+        .then((d) => { state.operators = d; console.log('[init] operators retry ok:', d.length) })
+        .catch((e) => console.error('[init] operators retry FAILED:', e && (e.name + ': ' + e.message)))
+    }, 3000)
   }
   try {
     await refreshTemplates()

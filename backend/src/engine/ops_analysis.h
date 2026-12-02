@@ -618,6 +618,193 @@ private:
     bool overlay_ = true;
 };
 
+// ---------- SSIM 结构相似性 ----------
+// Wang 2004 标准实现：高斯窗逐像素计算局部亮度/对比/结构相似度，均值为整体
+// 分数（0~1）。比 PSNR 更贴近人眼感知，是缺陷检测里"和标准件比"的主流打分。
+class SsimOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"ssim", "结构相似性", "分析",
+                        {assetParam(),
+                         mkInt("win", "窗口大小", 5, 21, 11, "int", "slider", true, true),
+                         mkBool("heatmap", "差异热图", true),
+                         mkBool("overlay", "叠加数值", true)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        assetId_ = pStr(p, "asset", "");
+        win_ = pInt(p, "win", 11, 5, 21);
+        if (win_ % 2 == 0) win_ += 1;
+        heatmap_ = pBool(p, "heatmap", true);
+        overlay_ = pBool(p, "overlay", true);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat ref = AssetStore::instance().image(assetId_);
+        if (ref.empty()) {
+            out = in;
+            stats["error"] = "参考模板缺失: " + assetId_;
+            return;
+        }
+        cv::Mat g1 = asGray(in), g2 = asGray(ref);
+        if (g2.size() != g1.size()) cv::resize(g2, g2, g1.size(), 0, 0, cv::INTER_AREA);
+
+        const double C1 = 6.5025, C2 = 58.5225;   // (0.01*255)^2 / (0.03*255)^2
+        cv::Mat k1d = cv::getGaussianKernel(win_, 1.5, CV_32F);
+        const cv::Mat win = k1d * k1d.t();         // 2D 高斯窗（一维外积）
+        const auto filt = [&win](const cv::Mat& m) {
+            cv::Mat r;
+            cv::filter2D(m, r, CV_32F, win, cv::Point(-1, -1), 0, cv::BORDER_REPLICATE);
+            return r;
+        };
+
+        cv::Mat g1f, g2f;
+        g1.convertTo(g1f, CV_32F);
+        g2.convertTo(g2f, CV_32F);
+        cv::Mat mu1 = filt(g1f), mu2 = filt(g2f);
+        cv::Mat mu1_sq = mu1.mul(mu1), mu2_sq = mu2.mul(mu2), mu1_mu2 = mu1.mul(mu2);
+        cv::Mat s1_sq = filt(g1f.mul(g1f)) - mu1_sq;
+        cv::Mat s2_sq = filt(g2f.mul(g2f)) - mu2_sq;
+        cv::Mat s12 = filt(g1f.mul(g2f)) - mu1_mu2;
+
+        cv::Mat num = (2 * mu1_mu2 + C1).mul(2 * s12 + C2);
+        cv::Mat den = (mu1_sq + mu2_sq + C1).mul(s1_sq + s2_sq + C2);
+        cv::Mat ssimMap;
+        cv::divide(num, den, ssimMap);
+        const double score = cv::mean(ssimMap)[0];
+        stats["ssim"] = score;
+
+        cv::Mat canvas = asBGR(in);
+        if (heatmap_) {
+            // 差异热图：1-ssim 归一化，差异越大越亮
+            double mn = 0, mx = 0;
+            cv::minMaxLoc(ssimMap, &mn, &mx);
+            cv::Mat nrm;
+            if (mx > mn) cv::multiply(cv::Scalar::all(1) - ssimMap / (mx - mn), 255.0, nrm);
+            else nrm = cv::Mat::zeros(ssimMap.size(), CV_32F);
+            nrm.convertTo(nrm, CV_8U);
+            cv::Mat heat;
+            cv::applyColorMap(nrm, heat, cv::COLORMAP_INFERNO);
+            cv::addWeighted(heat, 0.45, canvas, 0.55, 0, canvas);
+        }
+        if (overlay_) drawTag(canvas, cv::Point(14, 30), "SSIM " + fmtNum(score, 4));
+        out = canvas;
+        if (!assetId_.empty()) {
+            auto meta = AssetStore::instance().meta(assetId_);
+            if (meta.is_object()) stats["template"] = meta.value("name", assetId_);
+        }
+    }
+private:
+    static ParamDef assetParam() {
+        ParamDef d;
+        d.key = "asset";
+        d.label = "参考模板";
+        d.type = "asset";
+        d.control = "asset";
+        d.primary = true;
+        d.def = "";
+        return d;
+    }
+    std::string assetId_;
+    int win_ = 11;
+    bool heatmap_ = true, overlay_ = true;
+};
+
+// ---------- 图像哈希 ----------
+// aHash 均值哈希 / pHash 感知哈希（DCT 低频）/ dHash 差值哈希，
+// 64 位指纹 + 汉明距离：对尺寸、轻微压缩、亮度变化不敏感，批量检索/去重极快。
+class ImgHashOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"img_hash", "图像哈希", "分析",
+                        {assetParam(),
+                         mkEnum("method", "哈希算法", {"ahash", "phash", "dhash"}, "phash", true)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        assetId_ = pStr(p, "asset", "");
+        method_ = pStr(p, "method", "phash");
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        cv::Mat ref = AssetStore::instance().image(assetId_);
+        if (ref.empty()) {
+            out = in;
+            stats["error"] = "参考模板缺失: " + assetId_;
+            return;
+        }
+        const uint64_t h1 = hashOf(asGray(in));
+        const uint64_t h2 = hashOf(asGray(ref));
+        int ham = 0;
+        for (uint64_t x = h1 ^ h2; x; x >>= 1) ham += static_cast<int>(x & 1);
+        const double sim = 1.0 - ham / 64.0;
+        stats["hamming"] = ham;
+        stats["similarity"] = sim;
+        char b1[19], b2[19];
+        snprintf(b1, sizeof b1, "%016llx", static_cast<unsigned long long>(h1));
+        snprintf(b2, sizeof b2, "%016llx", static_cast<unsigned long long>(h2));
+        stats["hashCurrent"] = b1;
+        stats["hashRef"] = b2;
+
+        cv::Mat canvas = asBGR(in);
+        drawTag(canvas, cv::Point(14, 30),
+                method_ + " " + std::to_string(ham) + "/64  sim " + fmtNum(sim, 3));
+        out = canvas;
+        if (!assetId_.empty()) {
+            auto meta = AssetStore::instance().meta(assetId_);
+            if (meta.is_object()) stats["template"] = meta.value("name", assetId_);
+        }
+    }
+private:
+    uint64_t hashOf(const cv::Mat& gray) const {
+        if (method_ == "ahash") {
+            cv::Mat s;
+            cv::resize(gray, s, cv::Size(8, 8), 0, 0, cv::INTER_AREA);
+            const double m = cv::mean(s)[0];
+            uint64_t h = 0;
+            for (int r = 0; r < 8; ++r)
+                for (int c = 0; c < 8; ++c)
+                    if (s.at<uchar>(r, c) > m) h |= 1ull << (r * 8 + c);
+            return h;
+        }
+        if (method_ == "dhash") {
+            cv::Mat s;
+            cv::resize(gray, s, cv::Size(9, 8), 0, 0, cv::INTER_AREA);
+            uint64_t h = 0;
+            int bit = 0;
+            for (int r = 0; r < 8; ++r)
+                for (int c = 0; c < 8; ++c, ++bit)
+                    if (s.at<uchar>(r, c) > s.at<uchar>(r, c + 1)) h |= 1ull << bit;
+            return h;
+        }
+        // phash：32x32 灰度 → DCT → 左上 8x8 低频 → 中值二值化
+        cv::Mat s, f;
+        cv::resize(gray, s, cv::Size(32, 32), 0, 0, cv::INTER_AREA);
+        s.convertTo(s, CV_32F);
+        cv::dct(s, f);
+        double vals[64];
+        for (int r = 0, i = 0; r < 8; ++r)
+            for (int c = 0; c < 8; ++c) vals[i++] = f.at<float>(r, c);
+        std::sort(vals, vals + 64);
+        const double med = (vals[31] + vals[32]) / 2.0;
+        uint64_t h = 0;
+        for (int r = 0, i = 0; r < 8; ++r)
+            for (int c = 0; c < 8; ++c, ++i)
+                if (f.at<float>(r, c) > med) h |= 1ull << i;
+        return h;
+    }
+    static ParamDef assetParam() {
+        ParamDef d;
+        d.key = "asset";
+        d.label = "参考模板";
+        d.type = "asset";
+        d.control = "asset";
+        d.primary = true;
+        d.def = "";
+        return d;
+    }
+    std::string assetId_;
+    std::string method_ = "phash";
+};
+
 // ---------- 行列极值位置 ----------
 class ArgReduceOp : public Node {
 public:
@@ -674,6 +861,8 @@ inline void registerAnalysisOps(Registry& r) {
     r.add("phase_spectrum", [] { return std::make_unique<PhaseSpectrumOp>(); });
     r.add("dct_filter",     [] { return std::make_unique<DctFilterOp>(); });
     r.add("psnr",           [] { return std::make_unique<PsnrOp>(); });
+    r.add("ssim",           [] { return std::make_unique<SsimOp>(); });
+    r.add("img_hash",       [] { return std::make_unique<ImgHashOp>(); });
     r.add("arg_extreme",    [] { return std::make_unique<ArgReduceOp>(); });
 }
 

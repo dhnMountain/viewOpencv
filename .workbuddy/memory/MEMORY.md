@@ -32,7 +32,7 @@
 
 | 文件 | 职责 |
 |---|---|
-| `src/opIcons.js` | 18 个分类 + 145 个算子的 **Element Plus 图标映射**（返回组件对象），`iconOf(op, category)` |
+| `src/opIcons.js` | 18 个分类 + 148 个算子的 **Element Plus 图标映射**（返回组件对象），`iconOf(op, category)` |
 | `src/components/OpPalette.vue` | 左侧算子抽屉：图标条 + 悬浮/固定面板 + 模板库 |
 | `src/components/FlowCanvas.vue` | Vue Flow 画布，图同步、连线校验、节点增删 |
 | `src/components/SourceNode.vue` | 数据源节点（`type: 'source'`），选文件并上传 |

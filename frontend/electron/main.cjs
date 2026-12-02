@@ -101,9 +101,28 @@ function createWindow() {
 
   win.loadURL(`http://127.0.0.1:${PORT}/`)
 
+  // 渲染进程 console 转发到主进程 stdout：排查"界面正常但数据没加载"这类问题时
+  // 能直接看到前端报错（fetch 失败、JS 异常等）。level: 1=log 2=warn 3=error
+  win.webContents.on('console-message', (_e, level, message, line, sourceId) => {
+    if (level >= 1 && !/Electron Security Warning/.test(message))
+      console.log(`[renderer:${level}] ${message} (${sourceId}:${line})`)
+  })
+
   win.webContents.on('did-finish-load', () => {
     if (SMOKE) {
       console.log('[smoke] page loaded')
+      // 诊断注入：直接在渲染进程里测 localStorage / fetch，定位 DOMException 来源
+      win.webContents
+        .executeJavaScript(`(async () => {
+          const out = [];
+          try { localStorage.getItem('vn.schemes'); out.push('localStorage ok'); }
+          catch (e) { out.push('localStorage FAIL: ' + e.name + ': ' + e.message); }
+          try { const r = await fetch('/api/operators'); const d = await r.json(); out.push('operators ' + r.status + ' n=' + d.length); }
+          catch (e) { out.push('fetch FAIL: ' + e.name + ': ' + e.message); }
+          return out.join(' | ');
+        })()`)
+        .then((r) => console.log('[smoke] diag:', r))
+        .catch((e) => console.error('[smoke] diag error:', e.message))
       // 等渲染稳定后截整屏，供 UI 审计；隐藏窗口截图前关掉动画防止 el-drawer 停在半路
       setTimeout(async () => {
         try {

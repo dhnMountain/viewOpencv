@@ -189,6 +189,9 @@ public:
                          mkEnum("method", "匹配方法", {"ccoeff", "ccorr", "sqdiff"}, "ccoeff", true),
                          mkFloat("threshold", "相似度阈值", 0.0, 1.0, 0.7, 0.01, true),
                          mkInt("maxCount", "最多命中", 1, 50, 5),
+                         mkFloat("scaleMin", "最小尺度", 0.25, 2.0, 1.0, 0.05, true),
+                         mkFloat("scaleMax", "最大尺度", 0.25, 2.0, 1.0, 0.05, true),
+                         mkInt("scaleSteps", "尺度采样数", 1, 32, 1),
                          mkBool("draw", "画框", true)}};
         return i;
     }
@@ -198,6 +201,10 @@ public:
         method_ = pStr(p, "method", "ccoeff");
         threshold_ = pNum(p, "threshold", 0.7, 0.0, 1.0);
         maxCount_ = pInt(p, "maxCount", 5, 1, 50);
+        scaleMin_ = pNum(p, "scaleMin", 1.0, 0.25, 2.0);
+        scaleMax_ = pNum(p, "scaleMax", 1.0, 0.25, 2.0);
+        if (scaleMin_ > scaleMax_) std::swap(scaleMin_, scaleMax_);
+        scaleSteps_ = pInt(p, "scaleSteps", 1, 1, 32);
         draw_ = pBool(p, "draw", true);
     }
 
@@ -226,8 +233,44 @@ public:
         if (method_ == "ccorr") method = cv::TM_CCORR_NORMED;
         else if (method_ == "sqdiff") { method = cv::TM_SQDIFF_NORMED; higherBetter = false; }
 
-        cv::Mat res;
-        cv::matchTemplate(gray, tplGray, res, method);
+        // ---- 多尺度搜索：目标尺寸未知时按比例金字塔找最优尺度 ----
+        // 默认 scaleMin=scaleMax=1.0 单尺度，行为与旧版一致
+        cv::Mat tplScaled = tplGray, res;
+        double bestScale = 1.0;
+        double bestPeak = higherBetter ? -1e9 : 1e9;
+        if (scaleSteps_ > 1 || scaleMin_ < 0.999 || scaleMax_ > 1.001) {
+            for (int i = 0; i < scaleSteps_; ++i) {
+                const double s = scaleSteps_ == 1
+                    ? scaleMin_ + (scaleMax_ - scaleMin_) * (scaleSteps_ > 1 ? 1 : 0)
+                    : scaleMin_ + (scaleMax_ - scaleMin_) * i / (scaleSteps_ - 1);
+                cv::Mat t;
+                if (std::abs(s - 1.0) < 1e-6) t = tplGray;
+                else cv::resize(tplGray, t, cv::Size(), s, s,
+                                s < 1.0 ? cv::INTER_AREA : cv::INTER_CUBIC);
+                if (t.cols < 8 || t.rows < 8 || t.cols > gray.cols || t.rows > gray.rows)
+                    continue;
+                cv::Mat r;
+                cv::matchTemplate(gray, t, r, method);
+                double minv = 0, maxv = 0;
+                cv::minMaxLoc(r, &minv, &maxv);
+                const double peak = higherBetter ? maxv : minv;
+                const bool better = higherBetter ? (peak > bestPeak) : (peak < bestPeak);
+                if (better) {
+                    bestPeak = peak;
+                    bestScale = s;
+                    tplScaled = t;
+                    res = r;
+                }
+            }
+            if (tplScaled.empty()) {
+                out = in;
+                stats["error"] = "所有尺度下模板均大于输入图像";
+                return;
+            }
+            stats["scale"] = bestScale;
+        } else {
+            cv::matchTemplate(gray, tplGray, res, method);
+        }
 
         cv::Mat canvas;
         if (in.channels() == 1) cv::cvtColor(in, canvas, cv::COLOR_GRAY2BGR);
@@ -252,7 +295,7 @@ public:
             if (score > topScore) topScore = score;
             if (score < threshold_) break;
 
-            cv::Rect r(loc.x, loc.y, tplGray.cols, tplGray.rows);
+            cv::Rect r(loc.x, loc.y, tplScaled.cols, tplScaled.rows);
             findings.push_back({{"label", assetId_},
                                 {"score", score},
                                 {"x", r.x}, {"y", r.y}, {"w", r.width}, {"h", r.height}});
@@ -329,6 +372,8 @@ private:
     std::string assetId_, method_ = "ccoeff";
     double threshold_ = 0.7;
     int maxCount_ = 5;
+    double scaleMin_ = 1.0, scaleMax_ = 1.0;
+    int scaleSteps_ = 1;
     bool draw_ = true;
 };
 

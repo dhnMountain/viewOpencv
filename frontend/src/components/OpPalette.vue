@@ -55,7 +55,9 @@ function jumpTo(name) {
   })
 }
 
-function catIcon(name) { return CATEGORY_ICONS[name] || '•' }
+// 分类图标缺失时退回 Grid 组件（而不是字符串）：字符串会被 <component :is>
+// 当成 HTML 标签名去 createElement('•')，抛 InvalidCharacterError 导致整个算子列表渲染中止
+function catIcon(name) { return CATEGORY_ICONS[name] || Grid }
 
 function dragOp(e, op) {
   e.dataTransfer.setData('application/x-op', op.op)

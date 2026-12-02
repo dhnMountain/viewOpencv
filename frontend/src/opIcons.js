@@ -35,6 +35,7 @@ export const CATEGORY_ICONS = {
   绘制: Edit,
   修复: FirstAidKit,
   匹配: Search,
+  序列: List,
   复合: Connection,
   双图: Share
 }
@@ -153,6 +154,11 @@ export const OP_ICONS = {
 
   // 匹配
   template_match: Search,
+  feature_match: Connection,
+  backproject: Position,
+  shape_match: Medal,
+  ssim: Odometer,
+  img_hash: Key,
 
   // 复合
   edge_pipeline: TrendCharts,
