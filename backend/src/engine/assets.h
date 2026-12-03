@@ -83,11 +83,6 @@ public:
             err = "模板不存在: " + id;
             return false;
         }
-        // 内置示例模板随应用分发、被示例方案引用，禁止删除（前端也拦一道）
-        if (it->second.group == "内置示例") {
-            err = "内置示例模板不可删除";
-            return false;
-        }
         std::error_code ec;
         fs::remove(fs::u8path(dir_ + "/" + id + ".png"), ec);
         items_.erase(it);

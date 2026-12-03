@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, ref, watchEffect } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Grid, Files, Star, StarFilled, Camera, Search, Close, Lock } from '@element-plus/icons-vue'
+import { Grid, Files, Star, StarFilled, Camera, Search, Close } from '@element-plus/icons-vue'
 import { state, canvasApi, refreshTemplates, selectedNode } from '../store'
 import { api } from '../api'
 import { iconOf, CATEGORY_ICONS } from '../opIcons'
@@ -119,10 +119,6 @@ async function onUpload(e) {
 }
 
 async function removeTpl(t) {
-  if (t.group === '内置示例') {
-    ElMessage.warning('内置示例模板不可删除')
-    return
-  }
   try {
     await api.del(`/api/templates/${t.id}`)
     await refreshTemplates()
@@ -276,15 +272,7 @@ async function removeTpl(t) {
             >
               <img :src="`/api/templates/${t.id}/thumb`" alt="" />
               <div class="name">{{ t.name }}</div>
-              <el-tooltip
-                v-if="t.group === '内置示例'"
-                content="内置示例模板不可删除"
-                placement="top"
-                :show-after="400"
-              >
-                <el-button class="del builtin" size="small" circle :icon="Lock" @click.stop />
-              </el-tooltip>
-              <el-tooltip v-else content="删除模板" placement="top" :show-after="400">
+              <el-tooltip content="删除模板（内置示例删除后可重新生成）" placement="top" :show-after="400">
                 <el-button class="del" size="small" circle :icon="Close" @click.stop="removeTpl(t)" />
               </el-tooltip>
             </div>

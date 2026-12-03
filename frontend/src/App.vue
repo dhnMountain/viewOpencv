@@ -93,10 +93,6 @@ async function removeScheme() {
     ElMessage.info('当前没有方案')
     return
   }
-  if (activeScheme.value.builtin) {
-    ElMessage.warning('内置示例方案不可删除')
-    return
-  }
   try {
     await ElMessageBox.confirm(`删除方案「${activeScheme.value.name}」？此操作不可撤销。`, '删除方案', {
       type: 'warning',
@@ -374,12 +370,8 @@ onBeforeUnmount(() => {
         </el-select>
         <el-button size="small" :icon="Plus" @click="createScheme">新建</el-button>
         <el-button size="small" :icon="Check" @click="saveScheme(false)">保存</el-button>
-        <el-tooltip
-          :content="activeScheme && activeScheme.builtin ? '内置示例方案不可删除' : '删除当前方案'"
-          placement="bottom"
-          :show-after="400"
-        >
-          <el-button size="small" :icon="Delete" :disabled="!!(activeScheme && activeScheme.builtin)" @click="removeScheme">删除</el-button>
+        <el-tooltip content="删除当前方案（内置示例删除后可重新生成）" placement="bottom" :show-after="400">
+          <el-button size="small" :icon="Delete" @click="removeScheme">删除</el-button>
         </el-tooltip>
         <el-tooltip content="导出方案 JSON" placement="bottom" :show-after="400">
           <el-button size="small" :icon="Download" circle @click="exportScheme" />
@@ -459,7 +451,7 @@ onBeforeUnmount(() => {
     <VideoBar />
 
     <el-dialog v-model="demoDialog" title="选择匹配类型" width="520px" align-center>
-      <p class="demo-tip">选择一种示例，系统会用专属样本图自动生成方案并加入方案列表，生成后可自由编辑。</p>
+      <p class="demo-tip">选择一种示例，系统会用专属样本图自动生成方案并加入方案列表。方案和模板都可自由编辑或删除，删除后再次生成即可恢复。</p>
       <el-radio-group v-model="demoChoice" class="demo-grid">
         <el-radio
           v-for="d in DEMO_SCHEMES"
