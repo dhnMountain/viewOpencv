@@ -93,6 +93,10 @@ async function removeScheme() {
     ElMessage.info('当前没有方案')
     return
   }
+  if (activeScheme.value.builtin) {
+    ElMessage.warning('内置示例方案不可删除')
+    return
+  }
   try {
     await ElMessageBox.confirm(`删除方案「${activeScheme.value.name}」？此操作不可撤销。`, '删除方案', {
       type: 'warning',
@@ -199,8 +203,18 @@ const DEMO_SCHEMES = [
 ]
 
 let demoLoading = false          // 防重入
-let demoCursor = 0               // 轮换游标：每次点击生成下一个示例
+const demoDialog = ref(false)    // 选择匹配类型的弹窗
+const demoChoice = ref(DEMO_SCHEMES[0].key)
 const schemeOptions = computed(() => schemes.value.map(s => ({ id: s.id, name: s.name })))
+
+function openDemoDialog() {
+  demoChoice.value = DEMO_SCHEMES[0].key
+  demoDialog.value = true
+}
+function confirmDemo() {
+  demoDialog.value = false
+  generateDemo(demoChoice.value)
+}
 const selectValue = computed(() => activeId.value)
 
 async function registerSampleTemplate(key) {
@@ -221,11 +235,10 @@ async function registerSampleTemplate(key) {
   return tpl
 }
 
-async function generateDemo() {
+async function generateDemo(key) {
   if (demoLoading) return
   demoLoading = true
-  const d = DEMO_SCHEMES[demoCursor % DEMO_SCHEMES.length]
-  demoCursor++
+  const d = DEMO_SCHEMES.find(x => x.key === key) || DEMO_SCHEMES[0]
   try {
     const scene = `/samples/ex-${d.key}-scene.png`
     const blob = await fetch(scene).then(r => {
@@ -252,7 +265,7 @@ async function generateDemo() {
     // 先把当前画布存回旧方案，再把新示例作为普通方案追加并激活（可自由编辑）
     saveScheme(true)
     const name = `${d.name}示例 ${schemes.value.filter(s => s.name.startsWith(d.name)).length + 1}`
-    const s = { id: newId(), name, graph, updatedAt: Date.now() }
+    const s = { id: newId(), name, graph, builtin: true, updatedAt: Date.now() }
     schemes.value.push(s)
     activeId.value = s.id
     persist()
@@ -345,8 +358,8 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="scheme-bar">
-        <el-tooltip content="点击生成一个内置示例方案（自动配样本图与模板），生成后可自由编辑" placement="bottom" :show-after="400">
-          <el-button size="small" type="primary" plain :icon="Aim" :loading="demoLoading" @click="generateDemo">
+        <el-tooltip content="选择一个匹配类型，自动生成示例方案（可编辑、不可删除）" placement="bottom" :show-after="400">
+          <el-button size="small" type="primary" plain :icon="Aim" :loading="demoLoading" @click="openDemoDialog">
             生成示例
           </el-button>
         </el-tooltip>
@@ -361,7 +374,13 @@ onBeforeUnmount(() => {
         </el-select>
         <el-button size="small" :icon="Plus" @click="createScheme">新建</el-button>
         <el-button size="small" :icon="Check" @click="saveScheme(false)">保存</el-button>
-        <el-button size="small" :icon="Delete" @click="removeScheme">删除</el-button>
+        <el-tooltip
+          :content="activeScheme && activeScheme.builtin ? '内置示例方案不可删除' : '删除当前方案'"
+          placement="bottom"
+          :show-after="400"
+        >
+          <el-button size="small" :icon="Delete" :disabled="!!(activeScheme && activeScheme.builtin)" @click="removeScheme">删除</el-button>
+        </el-tooltip>
         <el-tooltip content="导出方案 JSON" placement="bottom" :show-after="400">
           <el-button size="small" :icon="Download" circle @click="exportScheme" />
         </el-tooltip>
@@ -438,6 +457,26 @@ onBeforeUnmount(() => {
     </div>
 
     <VideoBar />
+
+    <el-dialog v-model="demoDialog" title="选择匹配类型" width="520px" align-center>
+      <p class="demo-tip">选择一种示例，系统会用专属样本图自动生成方案并加入方案列表，生成后可自由编辑。</p>
+      <el-radio-group v-model="demoChoice" class="demo-grid">
+        <el-radio
+          v-for="d in DEMO_SCHEMES"
+          :key="d.key"
+          :value="d.key"
+          border
+        >
+          <span class="demo-name">{{ d.name }}</span>
+          <code>{{ d.op }}</code>
+        </el-radio>
+      </el-radio-group>
+      <template #footer>
+        <el-button @click="demoDialog = false">取消</el-button>
+        <el-button type="primary" :loading="demoLoading" @click="confirmDemo">生成</el-button>
+      </template>
+    </el-dialog>
+
     <SystemPanel v-model="showSystem" />
     <GeometryPanel v-model="showGeom" />
   </div>

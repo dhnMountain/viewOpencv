@@ -73,26 +73,29 @@ def save_pair(key, scene, mark):
     print("saved", key)
 
 
-# 定位类：场景图里贴入模板，保证命中
+# 三个互不重叠的目标位置（640×400 场景图内），让示例能看到「N 处」匹配个数
+TARGET_POSITIONS = [(56, 44), (392, 58), (236, 262)]
+
+
+def paste_targets(bg, mark, count=3):
+    for x, y in TARGET_POSITIONS[:count]:
+        bg.paste(mark, (x, y))
+    return bg
+
+
+# 定位类：场景图贴入多个相同目标 → 命中数 > 1，直观展示匹配个数
 m = checker()
-s = noisy_bg((32, 36, 46), 5, 1)
-s.paste(m, (410, 120))
-save_pair("template", s, m)
+save_pair("template", paste_targets(noisy_bg((32, 36, 46), 5, 1), m, 3), m)
 
 m = window_grid()
-s = noisy_bg((48, 44, 40), 5, 2)
-s.paste(m, (110, 90))
-save_pair("feature", s, m)
+# 特征匹配靠单应矩阵，目标过多会拉低内点比例，放 2 个即可
+save_pair("feature", paste_targets(noisy_bg((48, 44, 40), 5, 2), m, 2), m)
 
 m = blue_target()
-s = noisy_bg((62, 62, 64), 4, 3)
-s.paste(m, (370, 190))
-save_pair("backproject", s, m)
+save_pair("backproject", paste_targets(noisy_bg((62, 62, 64), 4, 3), m, 3), m)
 
 m = red_triangle()
-s = noisy_bg((72, 74, 78), 4, 4)
-s.paste(m, (190, 130))
-save_pair("shape", s, m)
+save_pair("shape", paste_targets(noisy_bg((72, 74, 78), 4, 4), m, 3), m)
 
 
 def quality_base(seed, style):
