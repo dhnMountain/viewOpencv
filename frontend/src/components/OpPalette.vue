@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, ref, watchEffect } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Grid, Files, Star, StarFilled, Camera, Search, Close } from '@element-plus/icons-vue'
+import { Grid, Files, Star, StarFilled, Camera, Search, Delete } from '@element-plus/icons-vue'
 import { state, canvasApi, refreshTemplates, selectedNode } from '../store'
 import { api } from '../api'
 import { iconOf, CATEGORY_ICONS } from '../opIcons'
@@ -273,7 +273,7 @@ async function removeTpl(t) {
               <img :src="`/api/templates/${t.id}/thumb`" alt="" />
               <div class="name">{{ t.name }}</div>
               <el-tooltip content="删除模板（内置示例删除后可重新生成）" placement="top" :show-after="400">
-                <el-button class="del" size="small" circle :icon="Close" @click.stop="removeTpl(t)" />
+                <el-button class="del" size="small" circle :icon="Delete" @click.stop="removeTpl(t)" />
               </el-tooltip>
             </div>
           </el-tooltip>
