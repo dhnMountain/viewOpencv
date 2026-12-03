@@ -331,7 +331,8 @@ function loadGraph(graph) {
     source: e.source,
     target: e.target,
     sourceHandle: e.sourceHandle || 'out',
-    targetHandle: e.targetHandle || 'in0'
+    targetHandle: e.targetHandle || 'in0',
+    type: e.type || 'default'   // 贝塞尔曲线（Vue Flow 注册名为 'default'）
   }))
 
   // 一次性替换整张图：直接写 v-model 源 ref（setEdges 中转会被 onEdgesChange
@@ -367,7 +368,8 @@ onMounted(() => {
       : { id: n.id, op: n.data.op, params: n.data.params, disabled: !!n.data.disabled, position: n.position }),
     edges: getEdges.value.map(e => ({ source: e.source, target: e.target,
                                        sourceHandle: e.sourceHandle || 'out',
-                                       targetHandle: e.targetHandle || 'in0' }))
+                                       targetHandle: e.targetHandle || 'in0',
+                                       type: e.type || 'default' }))
   })
   canvasApi.removeNode = (id) => { removeNodes([id]); scheduleSync() }
   canvasApi.fit = () => fitView({ padding: 0.25 })
@@ -392,7 +394,7 @@ onMounted(() => {
       :nodes-connectable="!state.locked"
       :edges-updatable="!state.locked"
       :is-valid-connection="isValid"
-      :default-edge-options="{ type: 'smoothstep' }"
+      :default-edge-options="{ type: 'default' }"
       @connect="onConnect"
       @nodes-change="onNodesChange"
       @edges-change="onEdgesChange"

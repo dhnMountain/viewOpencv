@@ -1,7 +1,9 @@
 <script setup>
 import { onMounted, onBeforeUnmount, ref, computed } from 'vue'
-import { Crop } from '@element-plus/icons-vue'
+import { Crop, Refresh, ZoomIn, ZoomOut, FullScreen, CircleCheck, CircleClose } from '@element-plus/icons-vue'
 import { state } from '../store'
+import { api } from '../api'
+import { ElMessage } from 'element-plus'
 
 const emit = defineEmits(['crop'])
 
@@ -9,6 +11,12 @@ const cv = ref(null)
 const ov = ref(null)
 const hasFrame = ref(false)
 const dragging = ref(false)
+const zoom = ref(1)          // 预览缩放倍率（仅显示，不改变画布原始像素）
+const refreshing = ref(false)
+
+const ZOOM_MIN = 0.5
+const ZOOM_MAX = 6
+const ZOOM_STEP = 0.25
 
 let ws = null
 let retry = null
@@ -20,6 +28,49 @@ const statsLine = computed(() => {
   if (!s || !s.width) return ''
   return `帧 ${s.frameId} · ${s.width}×${s.height} · ${(s.totalMs || 0).toFixed(1)}ms`
 })
+
+// 命中结果：从统计里挑出有 hit 字段的算子节点，配上中文名与细节
+const hitItems = computed(() => {
+  const nodes = (state.stats && state.stats.nodes) || []
+  return nodes.filter(n => n.stats && n.stats.hit !== undefined).map(n => {
+    const op = (state.operators || []).find(o => o.op === n.op)
+    const s = n.stats
+    let detail = ''
+    if (s.best !== undefined) detail = `最高 ${Number(s.best).toFixed(2)}`
+    else if (s.inliers !== undefined) detail = `内点 ${s.inliers}/${s.matched ?? 0}`
+    else if (s.hitRatio !== undefined) detail = `占比 ${(s.hitRatio * 100).toFixed(1)}%`
+    else if (s.psnr !== undefined) detail = `${Number(s.psnr).toFixed(1)} dB`
+    else if (s.ssim !== undefined) detail = Number(s.ssim).toFixed(4)
+    else if (s.hamming !== undefined) detail = `距离 ${s.hamming}/64`
+    else if (s.score !== undefined) detail = Number(s.score).toFixed(3)
+    return { id: n.id, name: (op && op.title) || n.op, hit: !!s.hit, detail, error: s.error || '' }
+  })
+})
+
+function zoomBy(delta) {
+  zoom.value = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round((zoom.value + delta) * 100) / 100))
+}
+function zoomFit() { zoom.value = 1 }
+
+function onWheel(e) {
+  if (!hasFrame.value) return
+  e.preventDefault()
+  zoomBy(e.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP)
+}
+
+async function refresh() {
+  if (refreshing.value) return
+  refreshing.value = true
+  try {
+    await api.post('/api/source/control', { action: 'reprocess' })
+    state.source = await api.get('/api/source/state')
+    ElMessage.success('已刷新预览')
+  } catch (err) {
+    ElMessage.error('刷新失败: ' + err.message)
+  } finally {
+    refreshing.value = false
+  }
+}
 
 function wsUrl() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
@@ -91,7 +142,9 @@ function clearOverlay() {
 
 function localPoint(e) {
   const r = cv.value.getBoundingClientRect()
-  return { x: e.clientX - r.left, y: e.clientY - r.top, rect: r }
+  // 画布外层套了 transform: scale(zoom)，屏幕坐标要除以倍率才回到布局坐标，
+  // 否则放大后框选位置会整体偏移
+  return { x: (e.clientX - r.left) / zoom.value, y: (e.clientY - r.top) / zoom.value, rect: r }
 }
 
 function onDown(e) {
@@ -172,10 +225,26 @@ onBeforeUnmount(() => {
       <span class="badge">最终输出</span>
       <span class="mini" />
       <slot name="tools" />
-      <span style="font-size:11px;color:#5b6474">{{ state.cropping ? '拖拽框选模板区域' : '' }}</span>
+      <el-tooltip content="重新处理当前图像并推送预览" placement="bottom" :show-after="300">
+        <el-button class="pv-tool" size="small" text :icon="Refresh" :loading="refreshing" @click="refresh" />
+      </el-tooltip>
+      <el-tooltip content="缩小" placement="bottom" :show-after="300">
+        <el-button class="pv-tool" size="small" text :icon="ZoomOut" :disabled="zoom <= ZOOM_MIN" @click="zoomBy(-ZOOM_STEP)" />
+      </el-tooltip>
+      <span class="pv-zoom-val">{{ Math.round(zoom * 100) }}%</span>
+      <el-tooltip content="放大（也可在画面上滚轮缩放）" placement="bottom" :show-after="300">
+        <el-button class="pv-tool" size="small" text :icon="ZoomIn" :disabled="zoom >= ZOOM_MAX" @click="zoomBy(ZOOM_STEP)" />
+      </el-tooltip>
+      <el-tooltip content="适应窗口" placement="bottom" :show-after="300">
+        <el-button class="pv-tool" size="small" text :icon="FullScreen" @click="zoomFit" />
+      </el-tooltip>
     </div>
-    <div class="pv-stage">
-      <div v-show="hasFrame" style="position:relative;display:inline-block;max-width:100%;max-height:100%">
+    <div class="pv-stage" @wheel="onWheel">
+      <div
+        v-show="hasFrame"
+        class="pv-frame"
+        :style="{ transform: `scale(${zoom})` }"
+      >
         <canvas ref="cv" class="pv-img"></canvas>
         <canvas
           ref="ov"
@@ -197,6 +266,19 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div v-if="statsLine" class="pv-stat">{{ statsLine }}</div>
+    </div>
+    <div v-if="hitItems.length" class="pv-hits">
+      <span
+        v-for="h in hitItems"
+        :key="h.id"
+        class="pv-hit"
+        :class="{ miss: !h.hit, err: !!h.error }"
+      >
+        <el-icon><component :is="h.hit ? CircleCheck : CircleClose" /></el-icon>
+        <b>{{ h.name }}</b>
+        <span>{{ h.error || (h.hit ? '命中' : '未命中') }}</span>
+        <em v-if="h.detail">{{ h.detail }}</em>
+      </span>
     </div>
   </div>
 </template>

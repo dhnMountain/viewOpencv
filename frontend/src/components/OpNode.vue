@@ -45,20 +45,20 @@ function fmt(v) {
   return String(v)
 }
 
-// 命中徽标后面的分数细节，按算子各自语义展示
+// 命中徽标后面的分数细节 + 中文解释（数值右侧的「· 说明」）
 const hitDetail = computed(() => {
   const s = props.data.outStats
   if (!s) return ''
   const f = (v, d = 2) => Number(v).toFixed(d)
   switch (props.data.op) {
-    case 'template_match': return `${s.count} 处 · 最高 ${f(s.best)}`
-    case 'feature_match': return `内点 ${s.inliers ?? 0}/${s.matched ?? 0}`
-    case 'shape_match': return `${s.count} 处 · 最低 ${f(s.best, 3)}`
-    case 'backproject': return s.w ? `框 ${s.w}x${s.h} · ${f((s.hitRatio || 0) * 100, 1)}%` : `占比 ${f((s.hitRatio || 0) * 100, 1)}%`
-    case 'compare_hist': return `score ${f(s.score, 3)}`
-    case 'psnr': return `${f(s.psnr, 1)} dB`
-    case 'ssim': return `SSIM ${f(s.ssim, 4)}`
-    case 'img_hash': return `距离 ${s.hamming}/64`
+    case 'template_match': return `${s.count} 处 · 最高 ${f(s.best)} · 匹配得分≥阈值`
+    case 'feature_match': return `内点 ${s.inliers ?? 0}/${s.matched ?? 0} · 几何一致点`
+    case 'shape_match': return `${s.count} 处 · 最低 ${f(s.best, 3)} · 轮廓相似度`
+    case 'backproject': return `占比 ${f((s.hitRatio || 0) * 100, 1)}% · 目标颜色覆盖率`
+    case 'compare_hist': return `${f(s.score, 3)} · 直方图相关性`
+    case 'psnr': return `${f(s.psnr, 1)} dB · 峰值信噪比`
+    case 'ssim': return `${f(s.ssim, 4)} · 结构相似度`
+    case 'img_hash': return `距离 ${s.hamming}/64 · 汉明距离`
     default: return ''
   }
 })
