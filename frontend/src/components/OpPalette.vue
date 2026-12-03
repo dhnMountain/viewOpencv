@@ -273,7 +273,7 @@ async function removeTpl(t) {
               <img :src="`/api/templates/${t.id}/thumb`" alt="" />
               <div class="name">{{ t.name }}</div>
               <el-tooltip content="删除模板（内置示例删除后可重新生成）" placement="top" :show-after="400">
-                <el-button class="del" size="small" circle :icon="Delete" @click.stop="removeTpl(t)" />
+                <el-button class="del" size="small" text :icon="Delete" @click.stop="removeTpl(t)" />
               </el-tooltip>
             </div>
           </el-tooltip>
