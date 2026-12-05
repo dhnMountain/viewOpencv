@@ -211,6 +211,8 @@ public:
                          mkInt("timeout", "超时 ms", 0, 10000, 0),
                          mkInt("modelRev", "模型版本", 0, 2000000000, 0, "int", "number"),
                          mkBool("subpixel", "亚像素", true),
+                         mkInt("lineWidth", "轮廓线宽", 0, 30, 0, "int", "number"),
+                         mkInt("pointsWidth", "匹配点线宽", 1, 30, 2, "int", "number"),
                          mkBool("drawPoints", "绘制匹配点", false),
                          mkBool("drawCenter", "绘制中心点", true),
                          mkBool("drawAngle", "绘制角度", true),
@@ -266,6 +268,8 @@ public:
         timeout_ = pInt(p, "timeout", 0, 0, 10000);
         modelRev_ = pInt(p, "modelRev", 0, 0, 2000000000);
         subpixel_ = pBool(p, "subpixel", true);
+        lineWidth_ = pInt(p, "lineWidth", 0, 0, 30);
+        pointsWidth_ = pInt(p, "pointsWidth", 2, 1, 30);
         drawPoints_ = pBool(p, "drawPoints", false);
         draw_ = pBool(p, "draw", true);
         drawCenter_ = pBool(p, "drawCenter", true);
@@ -448,7 +452,9 @@ public:
                                              model_.tplSize.height * c.sy);
                 const bool tiny = tplPx < 36.0f;
                 const bool small = tplPx < 160.0f;
-                const int lw = tiny ? 1 : (small ? 2 : lineTh);
+                // 用户指定了轮廓线宽时直接采用；0 = 按目标大小自适应（小目标细线）
+                const int lw = lineWidth_ > 0 ? lineWidth_
+                                              : (tiny ? 1 : (small ? 2 : lineTh));
                 const int cr = tiny ? 1 : centerR;
                 std::vector<cv::Point> ipoly;
                 ipoly.reserve(poly.size());
@@ -552,16 +558,56 @@ public:
                 item["hMM"] = model_.tplSize.height * c.sy * mmPerPixel_;
             }
             if (drawPoints_) {
-                std::vector<cv::Point2f> mp;
+                std::vector<MatchedPoint> mp;
                 collectMatchedPoints(levels.front(), c, mp);
                 json pts = json::array();
                 const int step = std::max(1, static_cast<int>(mp.size()) / 200);
                 for (int i = 0; i < static_cast<int>(mp.size()); i += step)
-                    pts.push_back({mp[i].x, mp[i].y});
+                    pts.push_back({mp[i].p.x, mp[i].p.y});
                 items.back()["points"] = std::move(pts);
                 if (draw_) {
-                    for (const auto& p : mp)
-                        cv::circle(canvas, p, 2, accentColor(), -1, cv::LINE_AA);
+                    // 匹配点按模板轮廓顺序排列：同一轮廓内连成折线，显示出目标轮廓。
+                    // 同一条轮廓上间距过大（抽稀或该段没匹配上）就断开，避免画跨目标的直线。
+                    const float tplPx = std::min(model_.tplSize.width * c.sx,
+                                                 model_.tplSize.height * c.sy);
+                    const float breakDist = std::max(6.0f, tplPx * 0.06f);
+                    const int pw = std::max(1, pointsWidth_);
+                    bool grouped = true;
+                    for (const auto& m : mp) {
+                        if (m.cid < 0) { grouped = false; break; }
+                    }
+                    if (grouped) {
+                        std::vector<cv::Point> poly;
+                        int curCid = -2;
+                        cv::Point2f prev;
+                        auto flush = [&]() {
+                            if (poly.size() >= 2)
+                                cv::polylines(canvas, poly, false, accentColor(), pw,
+                                              cv::LINE_AA);
+                            poly.clear();
+                        };
+                        for (const auto& m : mp) {
+                            bool newRun = poly.empty() || m.cid != curCid;
+                            if (!newRun) {
+                                const float dx = m.p.x - prev.x, dy = m.p.y - prev.y;
+                                newRun = dx * dx + dy * dy > breakDist * breakDist;
+                            }
+                            if (newRun) {
+                                flush();
+                                curCid = m.cid;
+                            }
+                            poly.emplace_back(cvRound(m.p.x), cvRound(m.p.y));
+                            prev = m.p;
+                        }
+                        flush();
+                    } else {
+                        // v1 旧模型没有轮廓编号，按离散小十字显示，避免按错误顺序连线
+                        const int markStep =
+                            std::max(1, (static_cast<int>(mp.size()) + 79) / 80);
+                        for (int i = 0; i < static_cast<int>(mp.size()); i += markStep)
+                            cv::drawMarker(canvas, mp[i].p, accentColor(),
+                                           cv::MARKER_CROSS, 3, 1, cv::LINE_AA);
+                    }
                 }
             }
         }
@@ -672,6 +718,7 @@ private:
         float x = 0.0f, y = 0.0f;   // 相对匹配点，单位：当前金字塔层像素
         float nx = 0.0f, ny = 0.0f; // 单位梯度方向（带正负极性）
         float w = 1.0f;             // 模板梯度幅值，抽稀时用于选强点
+        int cid = -1;               // 所属 Canny 轮廓编号，用于把匹配点连成线
     };
 
     struct CmLevel {
@@ -716,6 +763,11 @@ private:
         cv::Rect2f bbox;                  // offs 的包围盒
     };
 
+    struct MatchedPoint {
+        cv::Point2f p;      // 原图像素坐标
+        int cid = -1;       // 所属模板轮廓编号；-1 = 旧模型没有分组信息
+    };
+
     // ---------------- 模型构建 ----------------
     std::string modelKey(const cv::Mat& tpl) const {
         std::ostringstream oss;
@@ -728,7 +780,7 @@ private:
 
     json modelToJson(const CmModel& m, const std::string& key) const {
         json j;
-        j["version"] = 1;
+        j["version"] = 2;   // v2: 每个点追加 cid（轮廓编号），用于连续绘制匹配点
         j["key"] = key;
         j["assetId"] = assetId_;
         j["maskId"] = maskId_;
@@ -751,7 +803,7 @@ private:
             json pts = json::array();
             pts.get_ref<json::array_t&>().reserve(L.pts.size());
             for (const auto& p : L.pts) {
-                pts.push_back(json::array({p.x, p.y, p.nx, p.ny, p.w}));
+                pts.push_back(json::array({p.x, p.y, p.nx, p.ny, p.w, p.cid}));
             }
             lj["pts"] = std::move(pts);
             levels.push_back(std::move(lj));
@@ -783,6 +835,8 @@ private:
                     p.nx = a[2].get<float>();
                     p.ny = a[3].get<float>();
                     p.w = a[4].get<float>();
+                    // v1 旧模型没有 cid：保持 -1，绘制时退回离散点标记
+                    p.cid = a.size() >= 6 ? a[5].get<int>() : -1;
                     L.pts.push_back(p);
                 }
                 if (L.pts.size() < 8) continue;
@@ -884,26 +938,22 @@ private:
                 cv::resize(maskFull, levelMask, cv::Size(w, h), 0, 0, cv::INTER_NEAREST);
             }
 
+            // 始终用 findContours（而不是 findNonZero）建模型：这样特征点按轮廓顺序排列，
+            // 绘制时可以按顺序连成连续线条；minChain=0 时不过滤轮廓，点集与 findNonZero 等价。
             std::vector<std::vector<cv::Point>> contours;
             const double chainMin =
                 chainMode_ == "ratio"
                     ? (minChain_ > 0 ? minChain_ * 0.01 * std::max(w, h) : 0.0)
                     : minChain_ * 0.5 * (L.scaleX + L.scaleY);
-            if (minChain_ > 0) {
-                cv::Mat edgesCopy = edges.clone();
-                cv::findContours(edgesCopy, contours, cv::RETR_LIST, cv::CHAIN_APPROX_NONE);
-            } else {
-                std::vector<cv::Point> nz;
-                cv::findNonZero(edges, nz);
-                contours.push_back(std::move(nz));
-            }
+            cv::findContours(edges, contours, cv::RETR_LIST, cv::CHAIN_APPROX_NONE);
 
             const float cx = m.modelX * L.scaleX;
             const float cy = m.modelY * L.scaleY;
             std::vector<CmPoint> pts;
             pts.reserve(1024);
 
-            for (const auto& c : contours) {
+            for (int ci = 0; ci < static_cast<int>(contours.size()); ++ci) {
+                const auto& c = contours[ci];
                 if (chainMin > 0.0 && cv::arcLength(c, false) < chainMin) continue;
                 for (const cv::Point& p : c) {
                     if (p.x < 1 || p.y < 1 || p.x >= w - 1 || p.y >= h - 1) continue;
@@ -918,6 +968,7 @@ private:
                     cp.nx = vx / mag;
                     cp.ny = vy / mag;
                     cp.w = mag;
+                    cp.cid = ci;
                     pts.push_back(cp);
                 }
             }
@@ -958,12 +1009,18 @@ private:
             const int idx = gy * gw + gx;
             if (best[idx] < 0 || pts[i].w > pts[best[idx]].w) best[idx] = i;
         }
-        std::vector<CmPoint> out;
-        out.reserve(maxN);
+        // 选出点集后按原始下标排序：调用方（buildModel）按轮廓顺序存放 pts，
+        // 保持顺序后绘制匹配点才能沿轮廓连成连续线条。选中的集合与原逻辑一致。
+        std::vector<int> picked;
+        picked.reserve(maxN);
         for (int idx : best) {
-            if (idx >= 0) out.push_back(pts[idx]);
-            if (static_cast<int>(out.size()) >= maxN) break;
+            if (idx >= 0) picked.push_back(idx);
+            if (static_cast<int>(picked.size()) >= maxN) break;
         }
+        std::sort(picked.begin(), picked.end());
+        std::vector<CmPoint> out;
+        out.reserve(picked.size());
+        for (int idx : picked) out.push_back(pts[idx]);
         return out;
     }
 
@@ -1138,9 +1195,10 @@ private:
         coverage = total > 0 ? static_cast<float>(matched) / total : 0.0f;
     }
 
-    // 诊断：收集实际匹配上的模板点在原图上的坐标，供训练/调参时叠加显示
+    // 诊断：收集实际匹配上的模板点在原图上的坐标，供训练/调参时叠加显示。
+    // 保持模板点原有顺序（同一 cid 内沿轮廓顺序），便于绘制时连成连续线条。
     void collectMatchedPoints(const RuntimeLevel& rl, const Candidate& c,
-                              std::vector<cv::Point2f>& out) const {
+                              std::vector<MatchedPoint>& out) const {
         const std::vector<CmPoint>& pts = rl.model->pts;
         out.clear();
         if (pts.empty()) return;
@@ -1157,7 +1215,7 @@ private:
             const float dot = (gx * sh.normals[i].x + gy * sh.normals[i].y) / mag;
             const float s = polarity ? std::max(0.0f, dot) : std::abs(dot);
             if (s >= 0.5f) {
-                out.emplace_back(x / rl.scaleX, y / rl.scaleY);
+                out.push_back({cv::Point2f(x / rl.scaleX, y / rl.scaleY), pts[i].cid});
             }
         }
     }
@@ -1962,6 +2020,8 @@ __kernel void contour_score(
     int speed_ = 4, feature_ = 1, timeout_ = 0, modelRev_ = 0;
     double modelX_ = 50.0, modelY_ = 50.0;
     int roiX_ = 0, roiY_ = 0, roiW_ = 100, roiH_ = 100;
+    int lineWidth_ = 0;     // 轮廓框线宽 px，0 = 自适应
+    int pointsWidth_ = 2;   // 匹配点连线的线宽 px
     bool subpixel_ = true, draw_ = true, drawCenter_ = true;
     bool drawAngle_ = true, drawIndex_ = true;
     mutable bool oclUsed_ = false;   // 本次顶层粗搜是否走了 OpenCL

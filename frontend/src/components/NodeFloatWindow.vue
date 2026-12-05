@@ -61,7 +61,8 @@ async function tick() {
           const p = (nodeInfo.value && nodeInfo.value.data.params) || {}
           drawMatchOverlay(g, items, c.width, c.height, {
             showIndex: p.drawIndex !== false,
-            showAngle: p.drawAngle !== false
+            showAngle: p.drawAngle !== false,
+            lineWidth: p.lineWidth
           })
         }
         hasImage.value = true

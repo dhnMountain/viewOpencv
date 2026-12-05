@@ -5,7 +5,9 @@ export function drawMatchOverlay(g, items, width, height, opts = {}) {
   const showIndex = opts.showIndex !== false
   const showAngle = opts.showAngle !== false
   const longSide = Math.max(width, height)
-  const lw = Math.max(2, Math.min(4, Math.round(longSide / 420)))
+  // lineWidth > 0 时与后端「轮廓线宽」一致，0/未设置 = 按图像尺寸自适应
+  const lineWidth = Number(opts.lineWidth || 0)
+  const lw = lineWidth > 0 ? lineWidth : Math.max(2, Math.min(4, Math.round(longSide / 420)))
   const fontPx = Math.min(30, Math.max(12, Math.round(longSide / 48)))
   g.lineWidth = lw
   g.lineJoin = 'round'

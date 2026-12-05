@@ -411,7 +411,8 @@ function renderMatchOverlay() {
   const p = (matchPreviewNode.value && matchPreviewNode.value.data.params) || {}
   drawMatchOverlay(g, matchPreviewItems.value, o.width, o.height, {
     showIndex: p.drawIndex !== false,
-    showAngle: p.drawAngle !== false
+    showAngle: p.drawAngle !== false,
+    lineWidth: p.lineWidth
   })
 }
 
