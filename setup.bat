@@ -1,4 +1,6 @@
 @echo off
+rem npm/Vite 输出 UTF-8（含 ✓、│ 等符号），默认 936 代码页会显示成乱码
+chcp 65001 >nul
 cd /d "%~dp0"
 title Vision Node - Setup
 

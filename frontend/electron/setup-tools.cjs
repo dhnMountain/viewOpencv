@@ -4,6 +4,58 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { execFile, spawn } = require('node:child_process')
 
+// ------------------------------------------------------------------
+// 子进程输出解码
+// Windows 下同一次构建里输出编码并不统一：npm / Vite 输出 UTF-8，
+// cmd.exe / MSBuild 的本地化提示是 GBK（代码页 936）。如果按 UTF-8
+// 统一解码，中文会变成“閫傜敤浜�”之类的乱码；Vite 的 ANSI 颜色码
+// 也会直接显示成 [32m 之类的内容。这里按行取原始字节：先严格按
+// UTF-8 解码，失败再回退 GBK，最后去掉 ANSI 转义序列。
+// ------------------------------------------------------------------
+const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g
+const utf8Strict = new TextDecoder('utf-8', { fatal: true })
+let gbkDecoder = null
+try { gbkDecoder = new TextDecoder('gbk') } catch (e) { /* 无 GBK 解码器时保持 UTF-8 */ }
+
+function decodeOutputLine(buf) {
+  if (!buf.length) return ''
+  let text
+  try {
+    text = utf8Strict.decode(buf)
+  } catch (e) {
+    try { text = gbkDecoder ? gbkDecoder.decode(buf) : buf.toString('utf8') }
+    catch (e2) { text = buf.toString('utf8') }
+  }
+  return text.replace(ANSI_RE, '')
+}
+
+// 把任意分块的输出拼成完整行再解码：既避免 UTF-8 多字节字符被 chunk
+// 边界切开，也不会让半行日志各占一条。
+function makeLineReader(onLog, stream) {
+  let pending = Buffer.alloc(0)
+  const emit = (lineBuf) => {
+    if (lineBuf.length && lineBuf[lineBuf.length - 1] === 13)
+      lineBuf = lineBuf.subarray(0, lineBuf.length - 1)
+    const line = decodeOutputLine(lineBuf)
+    if (line.trim()) onLog(line, stream)
+  }
+  return {
+    push(buf) {
+      pending = pending.length ? Buffer.concat([pending, buf]) : buf
+      let idx
+      while ((idx = pending.indexOf(10)) >= 0) {
+        emit(pending.subarray(0, idx))
+        pending = pending.subarray(idx + 1)
+      }
+    },
+    flush() {
+      if (!pending.length) return
+      emit(pending)
+      pending = Buffer.alloc(0)
+    }
+  }
+}
+
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..')
 const CONFIG_PATH = path.join(PROJECT_ROOT, 'data', 'build-env.json')
 
@@ -392,18 +444,19 @@ function runCommand(cmd, args, cwd, onLog, onDone) {
     shell: true,
     windowsHide: true
   })
-  const push = (buf, stream) => {
-    String(buf).split(/\r?\n/).forEach((line) => {
-      if (line.trim()) onLog(line, stream)
-    })
-  }
-  child.stdout.on('data', (b) => push(b, 'stdout'))
-  child.stderr.on('data', (b) => push(b, 'stderr'))
+  const outReader = makeLineReader(onLog, 'stdout')
+  const errReader = makeLineReader(onLog, 'stderr')
+  child.stdout.on('data', (b) => outReader.push(b))
+  child.stderr.on('data', (b) => errReader.push(b))
   child.on('error', (e) => {
     onLog(String(e.message || e), 'stderr')
     onDone(-1)
   })
-  child.on('close', (code) => onDone(code == null ? -1 : code))
+  child.on('close', (code) => {
+    outReader.flush()
+    errReader.flush()
+    onDone(code == null ? -1 : code)
+  })
   return child
 }
 

@@ -115,9 +115,16 @@ async function launchApp() {
 function onMountedHooks() {
   setup.onLog?.((p) => pushLog(p))
   setup.onBuildDone?.((p) => {
+    // 完成提示统一用英文，日志末尾也补一行，方便截图/核对
+    const target = building.value
     building.value = ''
-    if (p.ok) ElMessage.success(`${p.stage === 'install' ? '前端安装' : '构建'}完成`)
-    else ElMessage.error(`构建失败（阶段 ${p.stage}，退出码 ${p.code}）`)
+    if (p.ok) {
+      const label = target === 'frontend' ? 'Frontend' : 'Backend'
+      pushLog({ line: `${label} build complete`, stream: 'cmd' })
+      ElMessage.success(`${label} build complete`)
+    } else {
+      ElMessage.error(`构建失败（阶段 ${p.stage}，退出码 ${p.code}）`)
+    }
     detect()
   })
   detect()
