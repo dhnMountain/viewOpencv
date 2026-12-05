@@ -6,7 +6,7 @@ import { Controls } from '@vue-flow/controls'
 import { ElMessage } from 'element-plus'
 import OpNode from './OpNode.vue'
 import SourceNode from './SourceNode.vue'
-import { nodes, edges, state, canvasApi } from '../store'
+import { nodes, edges, state, canvasApi, previewNodeId, nodeWindows } from '../store'
 import { api } from '../api'
 
 const {
@@ -210,11 +210,18 @@ async function syncNow() {
   const es = getEdges.value
   // 数据源节点是纯前端概念，不进后端 pipeline
   const real = ns.filter(n => n.type !== 'source')
+  // 预览节点/悬浮窗对应的节点被删除后自动清理
+  if (previewNodeId.value && !real.some(n => n.id === previewNodeId.value))
+    previewNodeId.value = ''
+  const liveIds = new Set(ns.map(n => n.id))
+  nodeWindows.value = nodeWindows.value.filter(id => liveIds.has(id))
   if (!real.length) {
     // 删空画布也要通知后端清空管线（后端 compile 支持空图），
     // 否则旧管线继续推帧、且 onGraphChange 不触发导致已删节点"复活"
     try {
-      await api.put('/api/pipeline', { nodes: [], edges: [] })
+      previewNodeId.value = ''
+      nodeWindows.value = []
+      await api.put('/api/pipeline', { nodes: [], edges: [], previewNode: '' })
       if (canvasApi.onGraphChange) canvasApi.onGraphChange()
     } catch (err) {
       ElMessage.error(err.message)
@@ -232,7 +239,8 @@ async function syncNow() {
     edges: es.filter(e => ids.has(e.source) && ids.has(e.target))
             .map(e => ({ source: e.source, target: e.target,
                          sourceHandle: e.sourceHandle || 'out',
-                         targetHandle: e.targetHandle || 'in0' }))
+                         targetHandle: e.targetHandle || 'in0' })),
+    previewNode: previewNodeId.value || ''
   }
   try {
     await api.put('/api/pipeline', graph)
@@ -340,6 +348,9 @@ function loadGraph(graph) {
     targetHandle: e.targetHandle || 'in0',
     type: e.type || 'default'   // 贝塞尔曲线（Vue Flow 注册名为 'default'）
   }))
+  const pv = graph.previewNode || ''
+  previewNodeId.value = (pv && list.some(n => n.id === pv && n.type !== 'source')) ? pv : ''
+  nodeWindows.value = []
 
   // 一次性替换整张图：直接写 v-model 源 ref（setEdges 中转会被 onEdgesChange
   // 的旧边列表回写覆盖，导致多条边只留一条，实测必现）
@@ -375,7 +386,8 @@ onMounted(() => {
     edges: getEdges.value.map(e => ({ source: e.source, target: e.target,
                                        sourceHandle: e.sourceHandle || 'out',
                                        targetHandle: e.targetHandle || 'in0',
-                                       type: e.type || 'default' }))
+                                       type: e.type || 'default' })),
+    previewNode: previewNodeId.value || ''
   })
   canvasApi.removeNode = (id) => { removeNodes([id]); scheduleSync() }
   canvasApi.fit = () => fitView({ padding: 0.25 })
@@ -407,7 +419,7 @@ onMounted(() => {
       @node-click="onNodeClick"
       @pane-click="onPaneClick"
     >
-      <Background :gap="18" :size="1" pattern-color="#242936" />
+      <Background :gap="18" :size="1" pattern-color="#1c2532" />
       <Controls :show-interactive="false" position="bottom-left" />
       <template #node-op="nodeProps">
         <OpNode v-bind="nodeProps" />

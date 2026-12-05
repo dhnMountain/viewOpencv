@@ -17,6 +17,7 @@
 #include <opencv2/core/utility.hpp>
 #include <opencv2/imgproc.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -67,13 +68,27 @@ inline Settings settingsFromJson(const json& j) {
 
 // 把设置真正下发给 OpenCV 运行时
 inline void applySettings(const Settings& s) {
-    cv::setNumThreads(s.threads);           // 0 = 自动
+    // 注意：OpenCV 的 setNumThreads(0) 是“关闭并行”，不是自动；
+    // 0 在这里按 UI 语义解释为使用全部逻辑核。
+    const int threads = s.threads > 0 ? s.threads : std::max(1, cv::getNumberOfCPUs());
+    cv::setNumThreads(threads);
     cv::setUseOptimized(s.optimized);
     cv::ipp::setUseIPP(s.ipp);
     cv::ipp::setUseIPP_NotExact(s.ippNotExact);
     // 没有 OpenCL 设备的机器上强行开启会让首次调用变慢，所以先探测
     if (cv::ocl::haveOpenCL()) cv::ocl::setUseOpenCL(s.opencl);
     current() = s;
+}
+
+// OpenCV 的 setUseOpenCL 是线程局部（TLS）设置：HTTP 线程改了不会影响
+// 实际跑管线的线程。每次处理帧前在“当前线程”重新下发一次 OpenCL 开关。
+inline void applyOpenCLToCurrentThread() {
+    const Settings& s = current();
+    if (s.opencl) {
+        if (cv::ocl::haveOpenCL()) cv::ocl::setUseOpenCL(true);
+    } else {
+        cv::ocl::setUseOpenCL(false);
+    }
 }
 
 inline void saveSettings(const std::string& path, const Settings& s) {

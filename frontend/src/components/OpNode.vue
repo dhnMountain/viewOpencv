@@ -30,6 +30,25 @@ function openParams() {
 
 const icon = computed(() => iconOf(props.data.op, props.data.category))
 
+const CAT_COLORS = {
+  色彩: '#38bdf8', 增强: '#f59e0b', 滤波: '#22d3ee', 边缘: '#a78bfa',
+  形态学: '#34d399', 阈值: '#fbbf24', 分割: '#f472b6', 形状: '#fb923c',
+  几何: '#60a5fa', 检测: '#c084fc', 视频: '#2dd4bf', 分析: '#818cf8',
+  绘制: '#f87171', 修复: '#facc15', 匹配: '#2f8cff', 复合: '#10b981',
+  双图: '#e879f9', 序列: '#94a3b8', 数据源: '#21d07a'
+}
+const catColor = computed(() => CAT_COLORS[props.data.category] || '#4a9eff')
+
+// 状态灯：错误 > 命中 > 未命中 > 已运行 > 空闲
+const status = computed(() => {
+  const s = props.data.outStats
+  if (props.data.error || (s && s.error)) return 'error'
+  if (s && s.hit === true) return 'hit'
+  if (s && s.hit === false) return 'miss'
+  if (s) return 'ran'
+  return 'idle'
+})
+
 const assetMeta = computed(() =>
   state.templates.find(t => t.id === props.data.params.asset) || null
 )
@@ -52,6 +71,10 @@ const hitDetail = computed(() => {
   const f = (v, d = 2) => Number(v).toFixed(d)
   switch (props.data.op) {
     case 'template_match': return `${s.count} 处 · 最高 ${f(s.best)} · 匹配得分≥阈值`
+    case 'contour_match': {
+      const cov = s.items && s.items[0] && s.items[0].coverage
+      return `${s.count} 处 · 最高 ${f(s.best)}${cov ? ' · 覆盖 ' + Math.round(cov * 100) + '%' : ''}`
+    }
     case 'feature_match': return `内点 ${s.inliers ?? 0}/${s.matched ?? 0} · 几何一致点`
     case 'shape_match': return `${s.count} 处 · 最低 ${f(s.best, 3)} · 轮廓相似度`
     case 'backproject': return `占比 ${f((s.hitRatio || 0) * 100, 1)}% · 目标颜色覆盖率`
@@ -65,7 +88,11 @@ const hitDetail = computed(() => {
 </script>
 
 <template>
-  <div class="op-node" :class="{ selected, disabled: data.disabled, error: data.error, locked: state.locked }">
+  <div
+    class="op-node"
+    :class="{ selected, disabled: data.disabled, error: data.error, locked: state.locked }"
+    :style="{ '--cat-color': catColor }"
+  >
     <!-- 双输入节点：上下两个入口，in0 走上游主路，in1 走第二条分支 -->
     <template v-if="data.inputCount >= 2">
       <Handle id="in0" type="target" :position="Position.Left" class="in-a" />
@@ -75,15 +102,19 @@ const hitDetail = computed(() => {
          handle 无 id 时 Vue Flow 匹配失败导致连线不渲染（表现为"节点未连接"） -->
     <Handle v-else id="in0" type="target" :position="Position.Left" />
     <div class="nd-hd">
+      <span class="nd-led" :class="status"></span>
       <span class="nd-title">
         <el-icon class="nd-ico"><component :is="icon" /></el-icon>
         {{ data.title }}
       </span>
       <span v-if="data.inputCount >= 2" class="nd-dual">双入</span>
-      <span class="nd-ms">{{ data.ms ? data.ms.toFixed(1) + 'ms' : '' }}</span>
+      <span class="nd-hd-right">
+        <span class="nd-id">#{{ id }}</span>
+        <span class="nd-ms">{{ data.ms ? data.ms.toFixed(1) + 'ms' : '' }}</span>
+      </span>
     </div>
     <div class="nd-body">
-      <div v-if="data.op === 'template_match'" class="nd-tpl nodrag nowheel">
+      <div v-if="data.op === 'template_match' || data.op === 'contour_match'" class="nd-tpl nodrag nowheel">
         <img v-if="assetMeta" :src="`/api/templates/${data.params.asset}/thumb`" alt="" />
         <div v-else class="ph">无</div>
         <span class="nm">{{ assetMeta ? assetMeta.name : '未选择模板' }}</span>

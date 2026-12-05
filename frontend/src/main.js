@@ -9,6 +9,7 @@ import '@vue-flow/core/dist/theme-default.css'
 import '@vue-flow/controls/dist/style.css'
 
 import './styles.css'
+import './visionmaster.css'
 import App from './App.vue'
 
 document.documentElement.classList.add('dark')

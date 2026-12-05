@@ -1,13 +1,15 @@
 <script setup>
 import { computed, nextTick, ref, watchEffect } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Grid, Files, Star, StarFilled, Camera, Search, Delete } from '@element-plus/icons-vue'
+import { Grid, Files, Star, StarFilled, Camera, Search, Delete, ArrowRight } from '@element-plus/icons-vue'
 import { state, canvasApi, refreshTemplates, selectedNode } from '../store'
 import { api } from '../api'
 import { iconOf, CATEGORY_ICONS } from '../opIcons'
 
 const tab = ref('ops')
-const pinned = ref(localStorage.getItem('vn.palettePin') === '1')
+// 首次使用默认展开工具树（VisionMaster 风格）；用户手动收起后记住选择
+const storedPin = localStorage.getItem('vn.palettePin')
+const pinned = ref(storedPin === null ? true : storedPin === '1')
 const uploadInput = ref(null)
 const query = ref('')
 
@@ -37,6 +39,16 @@ const groups = computed(() => {
 
 const total = computed(() => groups.value.reduce((n, g) => n + g.items.length, 0))
 
+// 分类折叠：默认全部展开；搜索时强制展开，避免结果被藏起来
+const collapsed = ref(new Set())
+function isCollapsed(name) { return !query.value && collapsed.value.has(name) }
+function toggleCat(name) {
+  const next = new Set(collapsed.value)
+  if (next.has(name)) next.delete(name)
+  else next.add(name)
+  collapsed.value = next
+}
+
 // 点左侧分类图标 = 滚动到该分类位置并短暂高亮，不改动搜索条件
 const listRef = ref(null)
 const flashCat = ref('')
@@ -44,6 +56,9 @@ const flashCat = ref('')
 function jumpTo(name) {
   tab.value = 'ops'
   query.value = ''
+  const next = new Set(collapsed.value)
+  next.delete(name)
+  collapsed.value = next
   nextTick(() => {
     const box = listRef.value
     if (!box) return
@@ -84,7 +99,8 @@ function addSource() {
 
 function useTemplate(t) {
   const node = selectedNode()
-  if (node && node.data.op === 'template_match' && node.data.onParam) {
+  const matchOps = ['template_match', 'contour_match']
+  if (node && matchOps.includes(node.data.op) && node.data.onParam) {
     node.data.onParam({ asset: t.id })
     ElMessage.success(`已应用模板「${t.name}」`)
     return
@@ -98,6 +114,7 @@ function startCrop() {
     ElMessage.warning('请先在画布上添加数据源节点并载入图片或视频')
     return
   }
+  state.cropNodeId = ''
   state.cropping = true
   state.previewRequest++     // 让右侧预览面板自动展开
   ElMessage.info('在右侧预览图上按住左键拖拽框选，松开后命名')
@@ -200,47 +217,62 @@ async function removeTpl(t) {
 
         <div ref="listRef" class="op-list">
           <div v-if="!query" class="cat" data-cat="数据源">
-            <div class="cat-t">数据源</div>
-            <el-tooltip content="拖入画布，或在画布上添加数据源节点" placement="right" :show-after="500" :offset="12">
-              <div
-                class="op-item src"
-                draggable="true"
-                @dragstart="dragSource"
-                @dblclick="addSource"
-              >
-                <el-icon class="ico"><Camera /></el-icon>
-                <span class="nm">图片 / 视频源</span>
-                <span class="tag">拖入</span>
-              </div>
-            </el-tooltip>
+            <div class="cat-t static">
+              <el-icon class="cat-ico"><Camera /></el-icon>
+              <span class="cat-name">数据源</span>
+              <span class="cat-count">1</span>
+            </div>
+            <div class="cat-items">
+              <el-tooltip content="拖入画布，或在画布上添加数据源节点" placement="right" :show-after="500" :offset="12">
+                <div
+                  class="op-item src"
+                  draggable="true"
+                  @dragstart="dragSource"
+                  @dblclick="addSource"
+                >
+                  <el-icon class="ico"><Camera /></el-icon>
+                  <span class="nm">图片 / 视频源</span>
+                  <span class="tag">拖入</span>
+                </div>
+              </el-tooltip>
+            </div>
           </div>
 
           <div
             v-for="g in groups"
             :key="g.name"
             class="cat"
-            :class="{ flash: flashCat === g.name }"
+            :class="{ flash: flashCat === g.name, collapsed: isCollapsed(g.name) }"
             :data-cat="g.name"
           >
-            <div class="cat-t"><el-icon><component :is="catIcon(g.name)" /></el-icon> {{ g.name }}</div>
-            <el-tooltip
-              v-for="op in g.items"
-              :key="op.op"
-              :content="`${op.title} · ${op.op}`"
-              placement="right"
-              :show-after="600"
-              :offset="12"
-            >
-              <div
-                class="op-item"
-                draggable="true"
-                @dragstart="dragOp($event, op)"
-                @dblclick="addOp(op)"
+            <div class="cat-t" @click="toggleCat(g.name)">
+              <el-icon class="cat-chev" :class="{ open: !isCollapsed(g.name) }">
+                <ArrowRight />
+              </el-icon>
+              <el-icon class="cat-ico"><component :is="catIcon(g.name)" /></el-icon>
+              <span class="cat-name">{{ g.name }}</span>
+              <span class="cat-count">{{ g.items.length }}</span>
+            </div>
+            <div v-show="!isCollapsed(g.name)" class="cat-items">
+              <el-tooltip
+                v-for="op in g.items"
+                :key="op.op"
+                :content="`${op.title} · ${op.op}`"
+                placement="right"
+                :show-after="600"
+                :offset="12"
               >
-                <el-icon class="ico"><component :is="iconOf(op.op, op.category)" /></el-icon>
-                <span class="nm">{{ op.title }}</span>
-              </div>
-            </el-tooltip>
+                <div
+                  class="op-item"
+                  draggable="true"
+                  @dragstart="dragOp($event, op)"
+                  @dblclick="addOp(op)"
+                >
+                  <el-icon class="ico"><component :is="iconOf(op.op, op.category)" /></el-icon>
+                  <span class="nm">{{ op.title }}</span>
+                </div>
+              </el-tooltip>
+            </div>
           </div>
           <div v-if="query && !groups.length" class="tpl-empty">
             没有匹配「{{ query }}」的算子

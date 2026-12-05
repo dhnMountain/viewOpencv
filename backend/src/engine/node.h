@@ -54,6 +54,17 @@ public:
         apply(a, out, stats);   // 默认退化：忽略第二路
     }
 
+    // 带管线上下文的执行入口：轮廓匹配写入位姿，位置修正等节点读取。
+    // 默认实现完全兼容旧算子，只有需要跨节点结果的算子才覆盖。
+    virtual void applyCtx(const cv::Mat& in, cv::Mat& out, json& stats, json& /*ctx*/) {
+        apply(in, out, stats);
+    }
+    virtual void apply2Ctx(const cv::Mat& a, const cv::Mat& b, cv::Mat& out, json& stats,
+                           json& /*ctx*/) {
+        apply2(a, b, out, stats);
+    }
+
+    std::string nodeId;   // 由 Pipeline::compile 写入
     double lastMs = 0.0;
     bool disabled = false;
 };

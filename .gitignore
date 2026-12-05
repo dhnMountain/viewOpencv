@@ -12,7 +12,9 @@ dist/
 # 运行时数据（用户上传 / 模板 / 视频）
 data/uploads/
 data/videos/
+data/sequences/
 data/templates/
+data/models/
 data/samples/*.avi
 # 运行设置（线程数 / 硬件加速等），因人因机而异，不入库
 data/settings.json
@@ -25,6 +27,8 @@ data/calib/out/
 data/calib/samples/
 
 # 测试临时文件
+log/
+__pycache__/
 tools/frame_test.jpg
 tools/match_test.jpg
 tools/t1_thumb.png

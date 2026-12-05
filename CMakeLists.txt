@@ -123,3 +123,33 @@ set_target_properties(make_test_video PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_BINARY_DIR}/bin
   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/bin
 )
+
+# 图片序列合成视频（开发辅助）
+add_executable(frames_to_video tools/frames_to_video.cpp)
+target_include_directories(frames_to_video PRIVATE ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(frames_to_video PRIVATE ${OpenCV_LIBS})
+if(MSVC)
+  target_compile_options(frames_to_video PRIVATE /utf-8 /W3 /wd4996)
+endif()
+set_target_properties(frames_to_video PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+  RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_BINARY_DIR}/bin
+  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/bin
+)
+
+# 轮廓匹配算法开发辅助测试（不属于运行时依赖）
+add_executable(test_contour_match tools/test_contour_match.cpp)
+target_include_directories(test_contour_match PRIVATE
+  backend/src
+  third_party
+  ${OpenCV_INCLUDE_DIRS}
+)
+target_link_libraries(test_contour_match PRIVATE ${OpenCV_LIBS})
+if(MSVC)
+  target_compile_options(test_contour_match PRIVATE /utf-8 /W3 /wd4996)
+endif()
+set_target_properties(test_contour_match PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+  RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_BINARY_DIR}/bin
+  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/bin
+)

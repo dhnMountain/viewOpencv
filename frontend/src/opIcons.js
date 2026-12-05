@@ -154,6 +154,13 @@ export const OP_ICONS = {
 
   // 匹配
   template_match: Search,
+  gray_match: Search,
+  contour_match: Aim,
+  fast_match: Lightning,
+  high_precision_match: Aim,
+  pose_align: Position,
+  tile_crop: Crop,
+  undistort_cam: Coordinate,
   feature_match: Connection,
   backproject: Position,
   shape_match: Medal,

@@ -1,4 +1,5 @@
 #include "session.h"
+#include "system.h"
 
 #include <opencv2/imgcodecs.hpp>
 
@@ -166,9 +167,14 @@ std::string Session::setGraph(const json& graph) {
     Pipeline next;
     std::string err;
     if (!next.compile(graph, err)) return err;
+    // 预览节点只影响“推给前端的图像”，不影响管线终点和下游执行。
+    // 节点被删除/改名后静默回退到真实终点。
+    std::string preview = graph.value("previewNode", "");
+    if (!preview.empty() && !next.hasNode(preview)) preview.clear();
     std::lock_guard<std::mutex> lk(m_);
     pipe_ = std::move(next);
     graph_ = graph;
+    previewNode_ = std::move(preview);
     lastStats_ = json::object();
     return {};
 }
@@ -219,12 +225,22 @@ bool Session::encodeFrame(std::string& jpeg, json& stats, std::string& err) {
         return false;
     }
 
-    cv::Mat out;
+    // OpenCL 开关是线程局部的，处理线程需要按当前设置重新下发
+    sysinfo::applyOpenCLToCurrentThread();
+
+    cv::Mat sinkOut;
     json st;
     std::string runErr;
-    if (!pipe_.run(frame, out, st, runErr)) {
+    if (!pipe_.run(frame, sinkOut, st, runErr)) {
         err = runErr;
         return false;
+    }
+
+    // 完整管线照常执行到终点；这里只把“推给前端的图像”换成被选中的中间节点。
+    cv::Mat out = sinkOut;
+    if (!previewNode_.empty()) {
+        cv::Mat pv = pipe_.outputOf(previewNode_);
+        if (!pv.empty()) out = pv;
     }
 
     std::vector<uchar> buf;
@@ -238,6 +254,7 @@ bool Session::encodeFrame(std::string& jpeg, json& stats, std::string& err) {
     lastOut_ = out;
     ++frameId_;
     st["frameId"] = frameId_;
+    st["previewNode"] = previewNode_;
     st["width"] = out.cols;
     st["height"] = out.rows;
     st["srcWidth"] = frame.cols;
@@ -254,4 +271,9 @@ bool Session::encodeFrame(std::string& jpeg, json& stats, std::string& err) {
 cv::Mat Session::lastOutput() const {
     std::lock_guard<std::mutex> lk(m_);
     return lastOut_;
+}
+
+cv::Mat Session::lastNodeOutput(const std::string& nodeId) {
+    std::lock_guard<std::mutex> lk(m_);
+    return pipe_.outputOf(nodeId);
 }

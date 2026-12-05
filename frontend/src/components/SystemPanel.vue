@@ -172,7 +172,7 @@ watch(tab, (v) => {
             <span class="sys-auto" v-if="settings.threads === 0">自动</span>
           </div>
           <div class="sys-hint">
-            0 = 由 OpenCV 按 {{ info ? info.cpu.count : '—' }} 个逻辑核自动决定。
+            0 = 自动使用全部 {{ info ? info.cpu.count : '—' }} 个逻辑核。
             限制后可避免与相机采集线程抢 CPU（大图视频流场景常见）。
           </div>
         </div>
@@ -186,7 +186,8 @@ watch(tab, (v) => {
             <el-switch v-model="settings.opencl" :disabled="!info || !info.opencl.have" />
           </div>
           <div class="sys-hint sys-warn" v-if="settings.opencl">
-            首次启用会有 1–2 秒的 kernel 编译开销，之后小核卷积/形态学明显加速。
+            首次启用会有 1–2 秒 kernel 编译开销；轮廓匹配的顶层粗搜会交给 GPU，
+            目标数/角度范围较大时提速明显，精修仍由 CPU 多线程完成。
           </div>
         </div>
 

@@ -1,5 +1,6 @@
 #include "http_server.h"
 
+#include "contour_motion.h"
 #include "engine/ops.h"
 #include "probe.h"
 #include "system.h"
@@ -13,6 +14,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <mutex>
 #include <sstream>
 #include <thread>
 
@@ -475,6 +477,53 @@ http::response<http::string_body> Server::route(const http::request<http::string
             return res;
         }
 
+        // 生成中的实时进度：前端用独立连接轮询（生成请求本身是同步阻塞的）
+        if (path == "/api/examples/contour-motion/progress" && method == http::verb::get) {
+            return makeJson(examples::motionProgressJson());
+        }
+
+        if (path == "/api/examples/contour-motion" && method == http::verb::post) {
+            // 每次点击生成示例时重新绘制 100 帧并编码 MP4，不依赖预生成数据或 Python
+            static std::mutex genMutex;
+            std::lock_guard<std::mutex> lk(genMutex);
+            examples::MotionVideoResult gen = examples::generateContourMotion(dataRoot_);
+            if (!gen.ok) {
+                return makeJson({{"ok", false}, {"error", gen.error}}, 500);
+            }
+            // 模板必须与本次绘制的物体同源，否则两者圆角/边缘细节不同，
+            // minScore 较高时会系统性漏检。同名模板直接复用，避免重复堆积。
+            const std::string tplName = "示例·运动视频轮廓";
+            std::string assetId;
+            for (const auto& a : AssetStore::instance().list()) {
+                if (a.value("name", "") == tplName) {
+                    assetId = a.value("id", "");
+                    break;
+                }
+            }
+            if (assetId.empty()) {
+                std::string aerr;
+                if (!AssetStore::instance().add(tplName, "内置示例", gen.markTemplate,
+                                                aerr, assetId)) {
+                    return makeJson({{"ok", false}, {"error", aerr}}, 500);
+                }
+            }
+            std::string verr;
+            if (!session_.openVideo(gen.videoPath, verr)) {
+                return makeJson({{"ok", false}, {"error", verr}}, 500);
+            }
+            pushFrame();
+            json st = session_.sourceState();
+            st["ok"] = true;
+            st["video"] = gen.videoPath;
+            st["videoName"] = gen.videoName;
+            st["framesDir"] = gen.framesDir;
+            st["template"] = gen.templatePath;
+            st["asset"] = assetId;
+            st["generatedFrames"] = gen.frameCount;
+            st["generatedObjects"] = gen.objectCount;
+            return makeJson(st);
+        }
+
         if (path == "/api/system/benchmark" && method == http::verb::post) {
             int iters = 5;
             if (!req.body().empty()) {
@@ -658,6 +707,26 @@ http::response<http::string_body> Server::route(const http::request<http::string
             return makeJson({{"ok", true}, {"state", session_.sourceState()}});
         }
 
+        // 单节点实时输出帧：供前端“节点图像”悬浮窗轮询。
+        // 直接读最近一帧的 pipeline 节点缓存，不重复跑管线。
+        if (path == "/api/preview/frame" && method == http::verb::get) {
+            const std::string id = queryValue(query, "id");
+            if (id.empty()) return makeJson({{"ok", false}, {"error", "缺少节点 id"}}, 400);
+            cv::Mat img = session_.lastNodeOutput(id);
+            if (img.empty()) return makeJson({{"ok", false}, {"error", "节点暂无输出"}}, 404);
+            std::vector<uchar> buf;
+            std::vector<int> prm = {cv::IMWRITE_JPEG_QUALITY, 82};
+            if (!cv::imencode(".jpg", img, buf, prm) || buf.empty()) {
+                return makeJson({{"ok", false}, {"error", "节点图像编码失败"}}, 500);
+            }
+            http::response<http::string_body> res{http::status::ok, 11};
+            res.set(http::field::content_type, "image/jpeg");
+            res.set(http::field::cache_control, "no-store");
+            res.body().assign(reinterpret_cast<const char*>(buf.data()), buf.size());
+            res.keep_alive(false);
+            return res;
+        }
+
         if (path == "/api/source/thumb" && method == http::verb::get) {
             cv::Mat img = session_.sourceImage();
             if (img.empty()) return makeJson({{"ok", false}, {"error", "当前没有图像"}}, 404);
@@ -710,6 +779,154 @@ http::response<http::string_body> Server::route(const http::request<http::string
             return makeJson({{"ok", true}, {"path", p}, {"bytes", buf.size()}});
         }
 
+        // ---- 轮廓匹配模型管理 ----
+        if (path == "/api/contour/models" && method == http::verb::get) {
+            return makeJson(ops::ContourModelStore::instance().list());
+        }
+        if (path == "/api/contour/models/import" && method == http::verb::post) {
+            json model = json::parse(req.body());
+            if (!model.is_object() || !model.contains("levels")) {
+                return makeJson({{"ok", false}, {"error", "不是有效的轮廓模型"}}, 400);
+            }
+            std::string id = "m" + std::to_string(
+                                     std::chrono::system_clock::now().time_since_epoch().count());
+            std::string name = model.value("name", "导入模型");
+            const auto now = std::chrono::system_clock::now().time_since_epoch();
+            model["id"] = id;
+            model["name"] = name;
+            model["createdAt"] =
+                std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+            if (!ops::ContourModelStore::instance().save(id, model))
+                return makeJson({{"ok", false}, {"error", "模型导入失败"}}, 500);
+            return makeJson({{"ok", true}, {"id", id}, {"name", name}});
+        }
+        if (path.rfind("/api/contour/models/", 0) == 0) {
+            const std::string id = path.substr(std::string("/api/contour/models/").size());
+            if (method == http::verb::get) {
+                const json model = ops::ContourModelStore::instance().load(id);
+                if (model.is_null())
+                    return makeJson({{"ok", false}, {"error", "模型不存在: " + id}}, 404);
+                return makeJson(model);
+            }
+            if (method == http::verb::patch) {
+                const json body = json::parse(req.body());
+                const std::string name = body.value("name", "");
+                if (name.empty())
+                    return makeJson({{"ok", false}, {"error", "缺少模型名称"}}, 400);
+                if (!ops::ContourModelStore::instance().rename(id, name))
+                    return makeJson({{"ok", false}, {"error", "模型不存在或 id 非法: " + id}}, 400);
+                return makeJson({{"ok", true}});
+            }
+            if (method == http::verb::delete_) {
+                if (!ops::ContourModelStore::instance().remove(id))
+                    return makeJson({{"ok", false}, {"error", "模型不存在或 id 非法: " + id}}, 400);
+                return makeJson({{"ok", true}});
+            }
+        }
+
+        // ---- 轮廓匹配模型训练（保存到 data/models/contour）----
+        if (path == "/api/contour/train" && method == http::verb::post) {
+            const json body = json::parse(req.body());
+            const std::string asset = body.value("asset", "");
+            cv::Mat tpl = AssetStore::instance().image(asset);
+            if (tpl.empty()) return makeJson({{"ok", false}, {"error", "模板不存在: " + asset}}, 400);
+
+            json params = body.value("params", json::object());
+            params["asset"] = asset;
+            ops::ContourMatchOp op;
+            op.setParams(params);
+
+            cv::Mat mask;
+            const bool hasRects = body.contains("maskRects") && body["maskRects"].is_array() &&
+                                  !body["maskRects"].empty();
+            const bool hasPolygons = body.contains("maskPolygons") &&
+                                     body["maskPolygons"].is_array() &&
+                                     !body["maskPolygons"].empty();
+            const bool hasStrokes = body.contains("maskStrokes") && body["maskStrokes"].is_array() &&
+                                    !body["maskStrokes"].empty();
+            if (hasRects || hasPolygons || hasStrokes) {
+                mask = cv::Mat(tpl.size(), CV_8U, cv::Scalar(255));
+                if (hasRects) {
+                    for (const auto& r : body["maskRects"]) {
+                        if (!r.is_array() || r.size() < 4) continue;
+                        const int x = r[0].get<int>(), y = r[1].get<int>();
+                        const int w = r[2].get<int>(), h = r[3].get<int>();
+                        cv::Rect rr(x, y, w, h);
+                        rr &= cv::Rect(0, 0, tpl.cols, tpl.rows);
+                        if (rr.width > 0 && rr.height > 0)
+                            cv::rectangle(mask, rr, cv::Scalar(0), cv::FILLED);
+                    }
+                }
+                if (hasPolygons) {
+                    for (const auto& poly : body["maskPolygons"]) {
+                        if (!poly.is_array() || poly.size() < 3) continue;
+                        std::vector<cv::Point> pts;
+                        for (const auto& p : poly) {
+                            if (!p.is_array() || p.size() < 2) continue;
+                            pts.emplace_back(cvRound(p[0].get<float>()),
+                                             cvRound(p[1].get<float>()));
+                        }
+                        if (pts.size() >= 3)
+                            cv::fillPoly(mask, std::vector<std::vector<cv::Point>>{pts},
+                                         cv::Scalar(0), cv::LINE_AA);
+                    }
+                }
+                if (hasStrokes) {
+                    for (const auto& s : body["maskStrokes"]) {
+                        if (!s.is_object() || !s.contains("points") || !s["points"].is_array())
+                            continue;
+                        const bool erase = s.value("erase", false);
+                        const int th = std::clamp(s.value("width", 8), 1, 200);
+                        std::vector<cv::Point> pts;
+                        for (const auto& p : s["points"]) {
+                            if (!p.is_array() || p.size() < 2) continue;
+                            pts.emplace_back(cvRound(p[0].get<float>()),
+                                             cvRound(p[1].get<float>()));
+                        }
+                        if (pts.empty()) continue;
+                        const cv::Scalar color = erase ? cv::Scalar(255) : cv::Scalar(0);
+                        if (pts.size() == 1)
+                            cv::circle(mask, pts[0], std::max(1, th / 2), color, cv::FILLED,
+                                       cv::LINE_AA);
+                        else
+                            cv::polylines(mask, pts, false, color, th, cv::LINE_AA);
+                    }
+                }
+            }
+
+            const bool save = body.value("save", false);
+            json model, stats;
+            std::string err;
+            // 统一由 API 负责命名与落盘，模型可以多次保存为不同名称
+            if (!op.train(tpl, mask, false, model, stats, err)) {
+                return makeJson({{"ok", false}, {"error", err}}, 400);
+            }
+            if (save) {
+                std::string id = body.value("modelId", "");
+                if (id.empty()) {
+                    id = "m" + std::to_string(
+                                   std::chrono::system_clock::now().time_since_epoch().count());
+                }
+                std::string name = body.value("modelName", "");
+                if (name.empty()) name = "轮廓模型";
+                const auto now = std::chrono::system_clock::now().time_since_epoch();
+                model["id"] = id;
+                model["name"] = name;
+                model["createdAt"] =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+                if (!ops::ContourModelStore::instance().save(id, model)) {
+                    return makeJson({{"ok", false}, {"error", "模型保存失败"}}, 500);
+                }
+                stats["saved"] = true;
+                stats["modelId"] = id;
+                stats["modelName"] = name;
+            } else {
+                stats["saved"] = false;
+            }
+            stats["asset"] = asset;
+            return makeJson({{"ok", true}, {"stats", stats}});
+        }
+
         // ---- 模板库 ----
         if (path == "/api/templates" && method == http::verb::get) {
             return makeJson(AssetStore::instance().list());
@@ -750,6 +967,23 @@ http::response<http::string_body> Server::route(const http::request<http::string
         if (path.rfind("/api/templates/", 0) == 0) {
             std::string rest = path.substr(std::string("/api/templates/").size());
             const std::string kThumb = "/thumb";
+            const std::string kImage = "/image";
+            if (method == http::verb::get && rest.size() > kImage.size() &&
+                rest.compare(rest.size() - kImage.size(), kImage.size(), kImage) == 0) {
+                std::string id = rest.substr(0, rest.size() - kImage.size());
+                cv::Mat img = AssetStore::instance().image(id);
+                if (img.empty()) return makeJson({{"ok", false}, {"error", "模板不存在"}}, 404);
+                std::vector<uchar> buf;
+                if (!cv::imencode(".png", img, buf)) {
+                    return makeJson({{"ok", false}, {"error", "模板编码失败"}}, 500);
+                }
+                http::response<http::string_body> res{http::status::ok, 11};
+                res.set(http::field::content_type, "image/png");
+                res.set("Cache-Control", "max-age=30");
+                res.body().assign(reinterpret_cast<const char*>(buf.data()), buf.size());
+                res.keep_alive(false);
+                return res;
+            }
             if (method == http::verb::get && rest.size() > kThumb.size() &&
                 rest.compare(rest.size() - kThumb.size(), kThumb.size(), kThumb) == 0) {
                 std::string id = rest.substr(0, rest.size() - kThumb.size());

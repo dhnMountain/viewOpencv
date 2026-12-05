@@ -63,6 +63,7 @@ public:
                 return false;
             }
             if (n.contains("params")) node->setParams(n["params"]);
+            node->nodeId = id;
             node->disabled = n.value("disabled", false);
 
             Step s;
@@ -181,6 +182,7 @@ public:
         }
 
         json arr = json::array();
+        json ctx = json::object();   // 帧内跨节点结果总线（位姿等）
         double total = 0.0;
 
         for (size_t i : order_) {
@@ -204,9 +206,9 @@ public:
                     const cv::Mat& b = (s.inputs.size() > 1 && s.inputs[1] != kFromSource)
                                            ? steps[s.inputs[1]].cache
                                            : a;
-                    s.node->apply2(a, b, o, st);
+                    s.node->apply2Ctx(a, b, o, st, ctx);
                 } else {
-                    s.node->apply(a, o, st);
+                    s.node->applyCtx(a, o, st, ctx);
                 }
             } catch (const cv::Exception& e) {
                 err = "节点 " + s.id + " 执行失败: " + e.what();
@@ -241,6 +243,16 @@ public:
         auto it = index_.find(id);
         if (it == index_.end()) return nullptr;
         return steps[it->second].node.get();
+    }
+
+    bool hasNode(const std::string& id) const { return index_.count(id) != 0; }
+
+    // 取某一节点本帧输出（供“预览中间节点”使用）。
+    // cv::Mat 浅拷贝引用计数，调用方拿到后管线不会被立即析构。
+    cv::Mat outputOf(const std::string& id) const {
+        auto it = index_.find(id);
+        if (it == index_.end()) return {};
+        return steps[it->second].cache;
     }
 
     const std::string& sinkId() const { return sinkId_; }

@@ -9,8 +9,13 @@ import ParamPanel from './components/ParamPanel.vue'
 import SystemPanel from './components/SystemPanel.vue'
 import GeometryPanel from './components/GeometryPanel.vue'
 import VideoBar from './components/VideoBar.vue'
+import NodeFloatWindow from './components/NodeFloatWindow.vue'
 import { api } from './api'
-import { state, canvasApi, refreshTemplates } from './store'
+import { iconOf } from './opIcons'
+import {
+  state, nodes, canvasApi, refreshTemplates, nodeWindows,
+  isNodeWindowOpen, toggleNodeWindow
+} from './store'
 
 const projInput = ref(null)
 const maximized = ref(false)
@@ -138,6 +143,15 @@ async function onProjectFile(e) {
 /* ---------------- 运行控制 ---------------- */
 const running = computed(() => !!(state.source && state.source.playing))
 const hasSource = computed(() => !!(state.source && state.source.type && state.source.type !== 'none'))
+const nodeCount = computed(() => nodes.value.length)
+const frameId = computed(() => Number((state.stats && state.stats.frameId) || 0))
+const totalMs = computed(() => Number((state.stats && state.stats.totalMs) || 0))
+const sourceLabel = computed(() => {
+  const s = state.source || {}
+  if (!s.type || s.type === 'none') return '未加载数据源'
+  const name = (s.name || '').split(/[\\/]/).pop()
+  return `${s.type === 'video' ? '视频' : '图像'} · ${name || '未命名'}`
+})
 
 async function toggleRun() {
   if (!hasSource.value) {
@@ -157,8 +171,30 @@ async function toggleRun() {
   }
 }
 
-/* ---------------- 预览框选建模板 ---------------- */
+/* ---------------- 预览框选：搜索 ROI / 建模板 ---------------- */
 async function onCrop(rect) {
+  // 参数面板点「框选 ROI」：框选结果写回该节点的 roiX/Y/W/H（按预览输出尺寸的百分比）
+  if (state.cropNodeId) {
+    const nodeId = state.cropNodeId
+    const n = nodes.value.find(x => x.id === nodeId)
+    const W = (state.stats && state.stats.width) || (state.source && state.source.width) || 0
+    const H = (state.stats && state.stats.height) || (state.source && state.source.height) || 0
+    state.cropNodeId = ''
+    state.cropping = false
+    if (!n || !W || !H) {
+      ElMessage.error('没有可用的预览图像，无法设置 ROI')
+      return
+    }
+    let x = Math.max(0, Math.min(99, Math.round(rect.x / W * 100)))
+    let y = Math.max(0, Math.min(99, Math.round(rect.y / H * 100)))
+    let w = Math.max(1, Math.round(rect.w / W * 100))
+    let h = Math.max(1, Math.round(rect.h / H * 100))
+    if (x + w > 100) w = 100 - x
+    if (y + h > 100) h = 100 - y
+    n.data.onParam({ roiX: x, roiY: y, roiW: w, roiH: h, searchMode: 'roi' })
+    ElMessage.success(`搜索 ROI 已更新：X ${x}% Y ${y}% W ${w}% H ${h}%`)
+    return
+  }
   try {
     const { value } = await ElMessageBox.prompt('给模板起个名字', '从框选创建模板', {
       confirmButtonText: '创建',
@@ -175,6 +211,9 @@ async function onCrop(rect) {
   }
 }
 
+// Esc / 取消框选时清掉 ROI 目标节点，避免下一次框选误写
+watch(() => state.cropping, (v) => { if (!v) state.cropNodeId = '' })
+
 /* ---------------- 自动生成示例方案 ---------------- */
 // 每个示例配一套独立样本图（tools/gen_demo_samples.py 生成，随前端分发并入库）。
 // 点击按钮 = 单步触发：上传该例场景图 → 注册该例模板 → 生成完整管线 →
@@ -188,6 +227,19 @@ const DEMO_SCHEMES = [
     params: { bins: 32, thresh: 60, alpha: 0.45, draw: true } },
   { key: 'shape',      name: '形状匹配',   op: 'shape_match',
     params: { method: 'hu1', limit: 0.5, minArea: 300, maxCount: 20 } },
+  { key: 'contour',    sampleKey: 'contour1280center', name: '轮廓匹配',   op: 'contour_match',
+    params: { angleMin: -180, angleMax: 180, angleStep: 2,
+              scaleMin: 0.9, scaleMax: 1.1, scaleSteps: 6,
+              minScore: 0.4, maxCount: 20, overlap: 80, sort: 'xy',
+              contrast: 30, speed: 8, feature: 1,
+              draw: true, drawCenter: false, drawAngle: true, drawIndex: true } },
+  { key: 'contour_align', sampleKey: 'contour1280center', name: '轮廓匹配 + 位置修正', op: 'contour_match',
+    params: { angleMin: -180, angleMax: 180, angleStep: 2,
+              scaleMin: 0.9, scaleMax: 1.1, scaleSteps: 6,
+              minScore: 0.4, maxCount: 20, overlap: 80, sort: 'xy',
+              contrast: 30, speed: 8, feature: 1,
+              draw: false, drawCenter: false, drawAngle: true, drawIndex: true },
+    chain: [{ op: 'pose_align', params: { count: 1, padding: 8, draw: true } }] },
   { key: 'compare',    name: '直方图比较', op: 'compare_hist',
     params: { method: 'corr', bins: 64, threshold: 0.5 } },
   { key: 'psnr',       name: 'PSNR 质量',  op: 'psnr',
@@ -195,16 +247,85 @@ const DEMO_SCHEMES = [
   { key: 'ssim',       name: '结构相似性', op: 'ssim',
     params: { win: 11, threshold: 0.5, heatmap: true, overlay: true } },
   { key: 'hash',       name: '图像哈希',   op: 'img_hash',
-    params: { method: 'phash', maxDist: 12 } }
+    params: { method: 'phash', maxDist: 12 } },
+  // 视频示例放在最后：生成耗时较长，选中后显示实时进度。
+  { key: 'contour_video', sampleKey: 'contour1280center', backendVideo: true,
+    name: '轮廓匹配（运动视频）', op: 'contour_match',
+    params: { angleMin: -180, angleMax: 180, angleStep: 2,
+              scaleMin: 0.9, scaleMax: 1.1, scaleSteps: 6,
+              minScore: 0.4, maxCount: 20, overlap: 80, sort: 'xy',
+              contrast: 30, speed: 8, feature: 1,
+              draw: true, drawCenter: false, drawAngle: true, drawIndex: true } }
 ]
 
+const DEFAULT_DEMO = DEMO_SCHEMES.find(d => !d.backendVideo) || DEMO_SCHEMES[0]
 let demoLoading = false          // 防重入
 const demoDialog = ref(false)    // 选择匹配类型的弹窗
-const demoChoice = ref(DEMO_SCHEMES[0].key)
+const demoChoice = ref(DEFAULT_DEMO.key)   // 图片示例优先
 const schemeOptions = computed(() => schemes.value.map(s => ({ id: s.id, name: s.name })))
 
+// 右侧图标条：每个处理节点一个图标按钮（点击开/关实时悬浮窗）
+const nodeRailItems = computed(() => nodes.value
+  .filter(n => n.type !== 'source' && n.data && n.data.op)
+  .map(n => ({
+    id: n.id,
+    title: n.data.title || n.data.op,
+    icon: iconOf(n.data.op, n.data.category)
+  })))
+function nodeTip(n) {
+  const open = isNodeWindowOpen(n.id)
+  return `${n.id} · ${n.title}（点击${open ? '关闭' : '显示'}悬浮窗）`
+}
+
+// 视频示例生成进度（后端每帧更新，前端轮询画进度条）
+const videoGenDlg = ref(false)
+const videoGenPercent = ref(0)
+const videoGenStage = ref('准备生成…')
+let genPollTimer = null
+
+function scheduleGenPoll() {
+  genPollTimer = setTimeout(pollGenProgress, 120)
+}
+async function pollGenProgress() {
+  genPollTimer = null
+  if (!videoGenDlg.value) return
+  try {
+    const p = await api.get('/api/examples/contour-motion/progress')
+    if (!videoGenDlg.value) return
+    // 忽略上一次生成遗留的 done 快照，避免新一轮刚打开就显示 100%/“生成完成”
+    if (!p.done) {
+      const pct = Number(p.percent)
+      if (Number.isFinite(pct)) videoGenPercent.value = Math.max(videoGenPercent.value, Math.min(99, pct))
+      if (p.stage) {
+        videoGenStage.value = p.running && p.frameIndex > 0 && p.frameCount
+          ? `${p.stage}（${p.frameIndex}/${p.frameCount} 帧）`
+          : p.stage
+      }
+    }
+  } catch (e) { /* 生成结束/连接切换时忽略，继续轮询直到 POST 返回 */ }
+  if (videoGenDlg.value) scheduleGenPoll()
+}
+function startVideoGenProgress() {
+  videoGenPercent.value = 0
+  videoGenStage.value = '准备生成…'
+  videoGenDlg.value = true
+  clearTimeout(genPollTimer)
+  genPollTimer = setTimeout(pollGenProgress, 120)
+}
+function finishVideoGenProgress(ok) {
+  clearTimeout(genPollTimer)
+  genPollTimer = null
+  if (ok) {
+    videoGenPercent.value = 100
+    videoGenStage.value = '生成完成，正在加载视频…'
+    setTimeout(() => { videoGenDlg.value = false }, 500)
+  } else {
+    videoGenDlg.value = false
+  }
+}
+
 function openDemoDialog() {
-  demoChoice.value = DEMO_SCHEMES[0].key
+  demoChoice.value = DEFAULT_DEMO.key
   demoDialog.value = true
 }
 function confirmDemo() {
@@ -235,28 +356,58 @@ async function generateDemo(key) {
   if (demoLoading) return
   demoLoading = true
   const d = DEMO_SCHEMES.find(x => x.key === key) || DEMO_SCHEMES[0]
+  const isVideoDemo = !!d.backendVideo
+  if (isVideoDemo) startVideoGenProgress()
   try {
-    const scene = `/samples/ex-${d.key}-scene.png`
-    const blob = await fetch(scene).then(r => {
-      if (!r.ok) throw new Error(`场景图缺失: ${d.key}`)
-      return r.blob()
-    })
-    await api.upload('/api/source/upload?name=' + scene.split('/').pop(), blob)
-    const tpl = await registerSampleTemplate(d.key)
-
-    // 管线：数据源 → 灰度 → 匹配算子。y 按各节点 handle 垂直中心对齐，连线近乎水平。
-    // 边显式带 type: 'bezier'，与画布默认曲线样式一致。
-    const graph = {
-      nodes: [
-        { id: 's1', type: 'source', name: scene.split('/').pop(), position: { x: 60, y: 268 } },
-        { id: 'n1', op: 'gray', params: {}, position: { x: 430, y: 300 } },
-        { id: 'n2', op: d.op, params: { ...d.params, asset: tpl.id }, position: { x: 800, y: 210 } }
-      ],
-      edges: [
-        { source: 's1', target: 'n1', type: 'default' },
-        { source: 'n1', target: 'n2', type: 'default' }
-      ]
+    const sampleKey = d.sampleKey || d.key
+    let sourceName = ''
+    let videoAsset = ''
+    if (d.backendVideo) {
+      // 由后端实时绘制 100 帧并编码 MP4；模板也由同一次绘制生成，
+      // 不依赖预生成视频、Python 或静态示例模板。
+      const st = await api.post('/api/examples/contour-motion', {})
+      sourceName = st.videoName || 'contour_motion_demo.mp4'
+      videoAsset = st.asset || ''
+      videoGenPercent.value = Math.max(videoGenPercent.value, 98)
+      videoGenStage.value = '视频已生成，正在加载…'
+      await refreshTemplates()
+    } else {
+      const scene = `/samples/ex-${sampleKey}-scene.png`
+      const blob = await fetch(scene).then(r => {
+        if (!r.ok) throw new Error(`场景图缺失: ${sampleKey}`)
+        return r.blob()
+      })
+      await api.upload('/api/source/upload?name=' + scene.split('/').pop(), blob)
+      sourceName = scene.split('/').pop()
     }
+    const tpl = videoAsset
+      ? { id: videoAsset, name: '示例·运动视频轮廓' }
+      : await registerSampleTemplate(sampleKey)
+    await loadSource()
+
+    // 管线：数据源 → 灰度 → 匹配算子（→ 可选后续算子，如位置修正）。
+    // y 按各节点 handle 垂直中心对齐，连线近乎水平。
+    // 边显式带 type: 'bezier'，与画布默认曲线样式一致。
+    const nodes = [
+      { id: 's1', type: 'source', name: sourceName, position: { x: 60, y: 268 } },
+      { id: 'n1', op: 'gray', params: {}, position: { x: 430, y: 300 } },
+      { id: 'n2', op: d.op, params: { ...d.params, asset: tpl.id }, position: { x: 800, y: 210 } }
+    ]
+    const edges = [
+      { source: 's1', target: 'n1', type: 'default' },
+      { source: 'n1', target: 'n2', type: 'default' }
+    ]
+    let prev = 'n2'
+    ;(d.chain || []).forEach((step, i) => {
+      const id = `n${i + 3}`
+      nodes.push({
+        id, op: step.op, params: { ...(step.params || {}) },
+        position: { x: 800 + (i + 1) * 300, y: 210 }
+      })
+      edges.push({ source: prev, target: id, type: 'default' })
+      prev = id
+    })
+    const graph = { nodes, edges }
 
     // 先把当前画布存回旧方案，再把新示例作为普通方案追加并激活（可自由编辑）
     saveScheme(true)
@@ -267,7 +418,9 @@ async function generateDemo(key) {
     persist()
     canvasApi.loadGraph(graph)
     ElMessage.success(`已生成「${name}」，可自由编辑`)
+    if (isVideoDemo) finishVideoGenProgress(true)
   } catch (err) {
+    if (isVideoDemo) finishVideoGenProgress(false)
     ElMessage.error('示例生成失败: ' + err.message)
   } finally {
     demoLoading = false
@@ -352,6 +505,7 @@ onBeforeUnmount(() => {
         <span class="name">Vision Node</span>
         <span class="ver">v0.3</span>
       </div>
+      <span class="tb-sep"></span>
 
       <div class="scheme-bar">
         <el-tooltip content="选择一个匹配类型，自动生成示例方案（可编辑、不可删除）" placement="bottom" :show-after="400">
@@ -381,14 +535,17 @@ onBeforeUnmount(() => {
         </el-tooltip>
         <input ref="projInput" type="file" accept=".json" style="display:none" @change="onProjectFile" />
       </div>
+      <span class="tb-sep"></span>
 
       <el-button
+        class="run-btn"
         size="small"
         :type="running ? 'warning' : 'success'"
         :icon="running ? VideoPause : VideoPlay"
         @click="toggleRun"
       >{{ running ? '暂停' : '运行' }}</el-button>
 
+      <span class="tb-sep tb-sep-right"></span>
       <div class="spacer"></div>
 
       <el-tooltip content="相机几何（标定 / 位姿 / 立体）" placement="bottom" :show-after="400">
@@ -427,6 +584,26 @@ onBeforeUnmount(() => {
               <el-icon><Picture /></el-icon>
             </button>
           </el-tooltip>
+          <div v-if="nodeRailItems.length" class="rail-sep"></div>
+          <div v-if="nodeRailItems.length" class="rail-nodes">
+            <el-tooltip
+              v-for="n in nodeRailItems"
+              :key="n.id"
+              :content="nodeTip(n)"
+              placement="left"
+              :show-after="260"
+              :offset="10"
+            >
+              <button
+                class="rail-btn rail-node-btn"
+                :class="{ active: isNodeWindowOpen(n.id) }"
+                @click="toggleNodeWindow(n.id)"
+              >
+                <el-icon><component :is="n.icon" /></el-icon>
+                <i v-if="isNodeWindowOpen(n.id)" class="rail-node-dot"></i>
+              </button>
+            </el-tooltip>
+          </div>
         </div>
         <div class="panel">
           <PreviewPanel @crop="onCrop">
@@ -450,18 +627,46 @@ onBeforeUnmount(() => {
 
     <VideoBar />
 
+    <footer class="statusbar">
+      <div class="sb-group">
+        <span class="sb-dot" :class="{ ok: state.connected }"></span>
+        <span class="sb-item">{{ state.connected ? '在线' : '离线' }}</span>
+        <span class="sb-sep"></span>
+        <span class="sb-item">{{ sourceLabel }}</span>
+        <span v-if="state.source && state.source.width" class="sb-sep"></span>
+        <span v-if="state.source && state.source.width" class="sb-item">
+          {{ state.source.width }}×{{ state.source.height }}
+        </span>
+        <span v-if="state.source && state.source.type === 'video'" class="sb-item">
+          {{ Math.round(state.source.fps || 0) }} fps
+        </span>
+      </div>
+      <div class="sb-group sb-center">
+        <span class="sb-item">方案 · {{ activeScheme ? activeScheme.name : '未命名' }}</span>
+        <span class="sb-sep"></span>
+        <span class="sb-item">{{ nodeCount }} 个节点</span>
+        <span v-if="frameId" class="sb-sep"></span>
+        <span v-if="frameId" class="sb-item">帧 {{ frameId }}</span>
+      </div>
+      <div class="sb-group sb-right">
+        <span class="sb-item">处理耗时 {{ totalMs.toFixed(1) }} ms</span>
+        <span class="sb-sep"></span>
+        <span class="sb-item">Vision Node v0.3</span>
+      </div>
+    </footer>
+
     <el-dialog v-model="demoDialog" title="选择匹配类型" width="520px" align-center>
-      <p class="demo-tip">选择一种示例，系统会用专属样本图自动生成方案并加入方案列表。方案和模板都可自由编辑或删除，删除后再次生成即可恢复。</p>
+      <p class="demo-tip">图片示例优先展示；选择视频示例后，后端会实时绘制并编码 MP4，生成过程显示进度条。方案和模板都可自由编辑或删除，删除后再次生成即可恢复。</p>
       <el-radio-group v-model="demoChoice" class="demo-grid">
-        <el-radio
-          v-for="d in DEMO_SCHEMES"
-          :key="d.key"
-          :value="d.key"
-          border
-        >
-          <span class="demo-name">{{ d.name }}</span>
-          <code>{{ d.op }}</code>
-        </el-radio>
+        <template v-for="d in DEMO_SCHEMES" :key="d.key">
+          <div v-if="d.backendVideo" class="demo-divider">
+            视频示例 <span>生成约 4 秒 · 显示实时进度</span>
+          </div>
+          <el-radio :value="d.key" border>
+            <span class="demo-name">{{ d.name }}</span>
+            <code>{{ d.op }}</code>
+          </el-radio>
+        </template>
       </el-radio-group>
       <template #footer>
         <el-button @click="demoDialog = false">取消</el-button>
@@ -469,7 +674,34 @@ onBeforeUnmount(() => {
       </template>
     </el-dialog>
 
+    <el-dialog
+      v-model="videoGenDlg"
+      title="正在生成运动视频"
+      width="420px"
+      align-center
+      :close-on-click-modal="false"
+      :close-on-press-escape="false"
+      :show-close="false"
+    >
+      <div class="gen-progress">
+        <el-progress
+          :percentage="videoGenPercent"
+          :stroke-width="10"
+          :status="videoGenPercent >= 100 ? 'success' : undefined"
+        />
+        <p class="gen-stage">{{ videoGenStage }}</p>
+        <p class="gen-hint">后端正在实时绘制 20 个目标 × 100 帧，并编码为 10fps MP4；同时生成同源匹配模板。</p>
+      </div>
+    </el-dialog>
+
     <SystemPanel v-model="showSystem" />
     <GeometryPanel v-model="showGeom" />
+
+    <NodeFloatWindow
+      v-for="(id, i) in nodeWindows"
+      :key="id"
+      :node-id="id"
+      :index="i"
+    />
   </div>
 </template>

@@ -3,6 +3,8 @@ import { api } from './api'
 
 export const nodes = ref([])
 export const edges = ref([])
+// 结果预览输出节点：空 = 管线终点；否则预览该中间节点的输出（不影响下游执行）
+export const previewNodeId = ref('')
 
 export const state = reactive({
   operators: [],
@@ -12,9 +14,28 @@ export const state = reactive({
   selectedId: null,
   connected: false,
   cropping: false,
+  cropNodeId: '',     // 非空 = 框选结果写回该节点的搜索 ROI，而不是创建模板
   locked: false,          // 默认演示方案模式：画布只读，禁止改节点
   previewRequest: 0   // 自增即请求展开右侧预览面板
 })
+
+// 每个节点可弹出独立悬浮窗实时查看输出（仅前端会话状态，不写方案）
+export const nodeWindows = ref([])
+
+export function isNodeWindowOpen(id) {
+  return nodeWindows.value.includes(id)
+}
+
+export function toggleNodeWindow(id) {
+  const i = nodeWindows.value.indexOf(id)
+  if (i >= 0) nodeWindows.value.splice(i, 1)
+  else nodeWindows.value.push(id)
+}
+
+export function closeNodeWindow(id) {
+  const i = nodeWindows.value.indexOf(id)
+  if (i >= 0) nodeWindows.value.splice(i, 1)
+}
 
 export const canvasApi = {
   addNode: null,

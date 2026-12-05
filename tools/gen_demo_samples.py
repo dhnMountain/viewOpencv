@@ -1,7 +1,9 @@
-"""生成 8 组内置示例样本图（场景图 + 模板/参考图），每组内容各不相同。
+"""生成 9 组内置示例样本图（场景图 + 模板/参考图），每组内容各不相同。
 
 - 定位类（template/feature/backproject/shape）：场景图 = 噪点背景 + 精确贴入模板，
   保证模板匹配/特征匹配/颜色反投影/形状匹配都能稳定命中。
+- 轮廓匹配（contour1280center）：1280×1024 白底场景里放 20 个 100px 圆角阶梯目标，四周留白更宽，
+  角度覆盖 -180°~180°，演示小目标、全角度搜索和大批量多目标输出。
 - 质量类（compare/psnr/ssim/hash）：场景图 = 参考图 + 轻微噪声，
   保证直方图相关/PSNR/SSIM/感知哈希得分落在合理区间。
 
@@ -10,17 +12,18 @@
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 OUT = Path(__file__).resolve().parents[1] / "frontend" / "public" / "samples"
 OUT.mkdir(parents=True, exist_ok=True)
 W, H = 640, 400
 
 
-def noisy_bg(rgb, sigma, seed):
+def noisy_bg(rgb, sigma, seed, size=(W, H)):
+    w, h = size
     rng = np.random.default_rng(seed)
-    a = np.broadcast_to(np.array(rgb, dtype=np.float32), (H, W, 3)).copy()
-    a += rng.normal(0, sigma, (H, W, 1))
+    a = np.broadcast_to(np.array(rgb, dtype=np.float32), (h, w, 3)).copy()
+    a += rng.normal(0, sigma, (h, w, 1))
     return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8), "RGB")
 
 
@@ -67,6 +70,70 @@ def red_triangle():
     return im
 
 
+# 轮廓匹配：白色背景，100px 不规则阶梯物体（圆角）+ 中心 40px 白色实心圆
+CONTOUR_BG = (255, 255, 255)
+CONTOUR_WHITE = (255, 255, 255)
+CONTOUR_BLACK = (0, 0, 0)
+CONTOUR_SIDE = 100          # 物体外接框边长
+CONTOUR_MARGIN = 2          # 模板白边
+CONTOUR_FOOT = CONTOUR_SIDE + CONTOUR_MARGIN * 2
+CONTOUR_AA = 4
+CONTOUR_ROUND = 6           # 最终画面上的圆角半径
+
+
+def contour_mark_full():
+    # 4 倍超采样：左边 50×100 矩形 + 右边 50×50 矩形（垂直居中），整体圆角。
+    # 用高斯模糊 + 阈值把阶梯多边形的外角/内角都做圆角，再叠加中心白圆。
+    s = CONTOUR_FOOT * CONTOUR_AA
+    mask = Image.new("L", (s, s), 255)
+    d = ImageDraw.Draw(mask)
+    m = CONTOUR_MARGIN * CONTOUR_AA
+    left = m
+    right = m + CONTOUR_SIDE * CONTOUR_AA
+    split = left + (CONTOUR_SIDE // 2) * CONTOUR_AA
+    top = m
+    bottom = m + CONTOUR_SIDE * CONTOUR_AA
+    mid1 = m + 25 * CONTOUR_AA
+    mid2 = m + 75 * CONTOUR_AA
+    poly = [(left, top), (split, top), (split, mid1), (right, mid1),
+            (right, mid2), (split, mid2), (split, bottom), (left, bottom)]
+    d.polygon(poly, fill=0)
+    mask = mask.filter(ImageFilter.GaussianBlur(CONTOUR_ROUND * CONTOUR_AA))
+    mask = mask.point(lambda v: 0 if v < 128 else 255)
+    im = mask.convert("RGB")
+    dd = ImageDraw.Draw(im)
+    c = s // 2
+    r = 20 * CONTOUR_AA       # 40px 直径白色实心圆
+    dd.ellipse([c - r, c - r, c + r, c + r], fill=CONTOUR_WHITE)
+    return im
+
+
+def contour_mark():
+    return contour_mark_full().resize((CONTOUR_FOOT, CONTOUR_FOOT), Image.LANCZOS)
+
+
+def contour_scene():
+    # 1280×1024，白底，5×4=20 个目标；整体向画面中间聚拢，右侧/底部留白更宽
+    cw, ch = 1280, 1024
+    bg = Image.new("RGB", (cw, ch), CONTOUR_WHITE)
+    base = contour_mark_full()
+    rng = np.random.default_rng(2026)
+    cols, rows = 5, 4
+    sx, sy = 224, 216
+    x0 = (cw - (cols - 1) * sx) // 2
+    y0 = (ch - (rows - 1) * sy) // 2
+    for i, (c, r) in enumerate((c, r) for r in range(rows) for c in range(cols)):
+        angle = -180 + (i * 137) % 360
+        m = base.rotate(angle, expand=True, resample=Image.BICUBIC,
+                        fillcolor=CONTOUR_WHITE)
+        m = m.resize((round(m.width / CONTOUR_AA), round(m.height / CONTOUR_AA)),
+                     Image.LANCZOS)
+        x = round(x0 + c * sx + int(rng.integers(-16, 17)))
+        y = round(y0 + r * sy + int(rng.integers(-16, 17)))
+        bg.paste(m, (x, y))
+    return bg
+
+
 def save_pair(key, scene, mark):
     scene.save(OUT / f"ex-{key}-scene.png")
     mark.save(OUT / f"ex-{key}-mark.png")
@@ -96,6 +163,8 @@ save_pair("backproject", paste_targets(noisy_bg((62, 62, 64), 4, 3), m, 3), m)
 
 m = red_triangle()
 save_pair("shape", paste_targets(noisy_bg((72, 74, 78), 4, 4), m, 3), m)
+
+save_pair("contour1280center", contour_scene(), contour_mark())
 
 
 def quality_base(seed, style):

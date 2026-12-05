@@ -42,6 +42,8 @@ int main(int argc, char** argv) {
 
     std::filesystem::path dataRoot = std::filesystem::path(webRoot).parent_path() / "data";
     AssetStore::instance().init((dataRoot / "templates").string());
+    ops::ContourModelStore::instance().init((dataRoot / "models" / "contour").string());
+    CalibrationStore::instance().init((dataRoot / "calib").string());
 
     // 运行设置（线程数 / OpenCL / IPP / SIMD）在启动时下发一次，
     // 保证「重启后仍生效」——否则设置页只是个摆设。

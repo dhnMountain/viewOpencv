@@ -31,6 +31,7 @@ public:
 
     bool encodeFrame(std::string& jpeg, json& stats, std::string& err);
     cv::Mat lastOutput() const;
+    cv::Mat lastNodeOutput(const std::string& nodeId);   // 最近一帧某节点的缓存输出
 
 private:
     mutable std::mutex m_;
@@ -42,4 +43,5 @@ private:
     json lastStats_ = json::object();
     int frameId_ = 0;
     std::string sourceName_;
+    std::string previewNode_;   // 空 = 预览管线终点；否则预览该中间节点输出
 };

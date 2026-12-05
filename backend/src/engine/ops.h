@@ -397,6 +397,9 @@ private:
 #include "ops_morph.h"
 #include "ops_segment.h"
 #include "ops_shape.h"
+#include "ops_match.h"
+#include "ops_pose.h"
+#include "ops_calib.h"
 #include "ops_geo.h"
 #include "ops_detect.h"
 #include "ops_video.h"
@@ -408,6 +411,22 @@ private:
 #include "ops_sequence.h"
 
 namespace ops {
+
+// 灰度匹配别名：复用模板匹配（NCC）内核，对应 VisionMaster 的灰度匹配模块。
+class GrayMatchOp : public TemplateMatchOp {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i = [] {
+            TemplateMatchOp base;
+            OpInfo x = base.info();
+            x.op = "gray_match";
+            x.title = "灰度匹配";
+            x.category = "匹配";
+            return x;
+        }();
+        return i;
+    }
+};
 
 // 注册顺序决定前端算子库的分组顺序
 inline void registerAll() {
@@ -463,6 +482,12 @@ inline void registerAll() {
 
     // 匹配
     r.add("template_match", [] { return std::make_unique<TemplateMatchOp>(); });
+    r.add("gray_match",     [] { return std::make_unique<GrayMatchOp>(); });
+    r.add("contour_match",  [] { return std::make_unique<ContourMatchOp>(); });
+    r.add("fast_match",     [] { return std::make_unique<FastMatchOp>(); });
+    r.add("high_precision_match", [] { return std::make_unique<HighPrecisionMatchOp>(); });
+    registerPoseOps(r);
+    registerCalibOps(r);
 
     // 复合（多算子封装成单节点）
     registerPresetOps(r);

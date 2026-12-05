@@ -23,6 +23,7 @@ const info = computed(() => {
 })
 
 const isVideo = computed(() => !!info.value && info.value.type === 'video')
+const status = computed(() => (props.data.error ? 'error' : (info.value ? 'hit' : 'idle')))
 
 // 源缩略图：后端按当前源编码 JPEG，URL 带版本参数以便缓存失效
 const thumbUrl = computed(() => {
@@ -55,13 +56,17 @@ async function onFile(e) {
 </script>
 
 <template>
-  <div class="op-node src-node" :class="{ selected, error: data.error }">
+  <div class="op-node src-node" :class="{ selected, error: data.error }" style="--cat-color:#21d07a">
     <div class="nd-hd">
+      <span class="nd-led" :class="status"></span>
       <span class="nd-title">
         <el-icon class="nd-ico"><Camera /></el-icon>
         数据源
       </span>
-      <span class="nd-ms" v-if="isVideo">{{ Math.round(info.fps || 0) }}fps</span>
+      <span class="nd-hd-right">
+        <span class="nd-id">#{{ id }}</span>
+        <span class="nd-ms" v-if="isVideo">{{ Math.round(info.fps || 0) }}fps</span>
+      </span>
     </div>
     <div class="nd-body">
       <div class="src-row">
