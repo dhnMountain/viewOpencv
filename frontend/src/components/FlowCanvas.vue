@@ -58,11 +58,17 @@ function makeNode(opName, params, position, id, disabled = false) {
       error: false,
       outStats: null,
       onParam(patch) {
-        Object.assign(p, patch)
+        // 必须写 store 里的响应式节点，而不是 makeNode 闭包捕获的原始 params 对象：
+        // 原始对象的修改不会触发 Vue 更新，计算属性（如模板缩略图/名称）会一直是旧值，
+        // 表现为「选了模板但节点仍显示未选择模板」，刷新后才恢复。
+        const live = getNodes.value.find((n) => n.id === nodeId)
+        Object.assign(live ? live.data.params : p, patch)
         queuePatch(nodeId, patch)
       },
       onDisable(v) {
-        node.data.disabled = v
+        const live = getNodes.value.find((n) => n.id === nodeId)
+        if (live) live.data.disabled = v
+        else node.data.disabled = v
         scheduleSync()
       },
       onRemove() {
