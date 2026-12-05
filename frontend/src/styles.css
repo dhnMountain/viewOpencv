@@ -508,11 +508,14 @@ html.dark {
   display: flex; align-items: center; justify-content: center;
   background: #0f1117; overflow: hidden; padding: 8px;
 }
-/* 缩放包在 canvas 外层：overlay 与图像同步 scale，框选坐标按 zoom 换算回布局坐标 */
+.pv-stage.can-pan { cursor: grab; }
+.pv-stage.panning { cursor: grabbing; }
+/* 缩放平移包在 canvas 外层：overlay 与图像同步变换，框选坐标仍按 zoom 换算回布局坐标 */
 .pv-frame {
   position: relative; display: inline-block; max-width: 100%; max-height: 100%;
   transform-origin: center center; transition: transform .12s ease;
 }
+.pv-frame.no-anim { transition: none; }
 .pv-img { max-width: 100%; max-height: 100%; display: block; border-radius: 3px; }
 .pv-ov { position: absolute; inset: 0; width: 100%; height: 100%; }
 .pv-ov.cropping { cursor: crosshair; }

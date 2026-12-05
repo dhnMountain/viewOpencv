@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, onBeforeUnmount, ref, computed } from 'vue'
+import { onMounted, onBeforeUnmount, ref, computed, nextTick } from 'vue'
 import { Crop, Refresh, ZoomIn, ZoomOut, FullScreen, CircleCheck, CircleClose } from '@element-plus/icons-vue'
 import { state } from '../store'
 import { api } from '../api'
@@ -7,11 +7,14 @@ import { ElMessage } from 'element-plus'
 
 const emit = defineEmits(['crop'])
 
+const stage = ref(null)
 const cv = ref(null)
 const ov = ref(null)
 const hasFrame = ref(false)
 const dragging = ref(false)
 const zoom = ref(1)          // 预览缩放倍率（仅显示，不改变画布原始像素）
+const pan = ref({ x: 0, y: 0 })   // 平移偏移（屏幕像素，缩放后）
+const panning = ref(false)
 const refreshing = ref(false)
 
 const ZOOM_MIN = 0.5
@@ -21,6 +24,7 @@ const ZOOM_STEP = 0.25
 let ws = null
 let retry = null
 let start = null
+let panStart = null
 let disposed = false   // 卸载后 ws.close() 仍会异步触发 onclose，防止僵尸重连
 
 const statsLine = computed(() => {
@@ -47,15 +51,58 @@ const hitItems = computed(() => {
   })
 })
 
-function zoomBy(delta) {
-  zoom.value = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round((zoom.value + delta) * 100) / 100))
+// 平移范围：缩放后图像超出预览框的部分，按 transform-origin:center 双向各占一半
+function clampPan(x, y) {
+  const st = stage.value
+  const frame = cv.value && cv.value.parentElement
+  if (!st || !frame || !hasFrame.value) return { x: 0, y: 0 }
+  const availW = st.clientWidth - 16   // .pv-stage 左右 padding 各 8px
+  const availH = st.clientHeight - 16
+  const maxX = Math.max(0, (frame.clientWidth * zoom.value - availW) / 2)
+  const maxY = Math.max(0, (frame.clientHeight * zoom.value - availH) / 2)
+  return {
+    x: Math.min(maxX, Math.max(-maxX, x)),
+    y: Math.min(maxY, Math.max(-maxY, y))
+  }
 }
-function zoomFit() { zoom.value = 1 }
+
+function setZoom(v) {
+  zoom.value = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(v * 100) / 100))
+  pan.value = clampPan(pan.value.x, pan.value.y)
+}
+function zoomBy(delta) { setZoom(zoom.value + delta) }
+function zoomFit() { zoom.value = 1; pan.value = { x: 0, y: 0 } }
 
 function onWheel(e) {
   if (!hasFrame.value) return
   e.preventDefault()
   zoomBy(e.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP)
+}
+
+/* ---------- 拖拽平移（框选模式下让位给框选） ---------- */
+function onStageDown(e) {
+  if (state.cropping || !hasFrame.value || e.button !== 0) return
+  panning.value = true
+  panStart = { x: e.clientX, y: e.clientY, px: pan.value.x, py: pan.value.y }
+  window.addEventListener('mousemove', onStageMove)
+  window.addEventListener('mouseup', onStageUp)
+  e.preventDefault()
+}
+
+function onStageMove(e) {
+  if (!panning.value || !panStart) return
+  pan.value = clampPan(
+    panStart.px + (e.clientX - panStart.x),
+    panStart.py + (e.clientY - panStart.y)
+  )
+}
+
+function onStageUp() {
+  if (!panning.value) return
+  panning.value = false
+  panStart = null
+  window.removeEventListener('mousemove', onStageMove)
+  window.removeEventListener('mouseup', onStageUp)
 }
 
 async function refresh() {
@@ -113,7 +160,11 @@ async function drawFrame(buf) {
     bmp = await createImageBitmap(blob)
     const c = cv.value
     if (!c) return
-    if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
+    if (c.width !== w || c.height !== h) {
+      c.width = w; c.height = h
+      // 源尺寸变化后重新约束平移，避免图像被拖出可视区
+      if (pan.value.x || pan.value.y) nextTick(() => { pan.value = clampPan(pan.value.x, pan.value.y) })
+    }
     c.getContext('2d').drawImage(bmp, 0, 0)
     hasFrame.value = true
   } catch (e) {
@@ -213,6 +264,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   disposed = true
   window.removeEventListener('keydown', onKey)
+  window.removeEventListener('mousemove', onStageMove)
+  window.removeEventListener('mouseup', onStageUp)
   if (retry) clearTimeout(retry)
   if (ws) { try { ws.close() } catch (e) {} }
 })
@@ -232,18 +285,25 @@ onBeforeUnmount(() => {
         <el-button class="pv-tool" size="small" text :icon="ZoomOut" :disabled="zoom <= ZOOM_MIN" @click="zoomBy(-ZOOM_STEP)" />
       </el-tooltip>
       <span class="pv-zoom-val">{{ Math.round(zoom * 100) }}%</span>
-      <el-tooltip content="放大（也可在画面上滚轮缩放）" placement="bottom" :show-after="300">
+      <el-tooltip content="放大（滚轮缩放；按住左键拖动画面平移）" placement="bottom" :show-after="300">
         <el-button class="pv-tool" size="small" text :icon="ZoomIn" :disabled="zoom >= ZOOM_MAX" @click="zoomBy(ZOOM_STEP)" />
       </el-tooltip>
-      <el-tooltip content="适应窗口" placement="bottom" :show-after="300">
+      <el-tooltip content="适应窗口（重置缩放与位置）" placement="bottom" :show-after="300">
         <el-button class="pv-tool" size="small" text :icon="FullScreen" @click="zoomFit" />
       </el-tooltip>
     </div>
-    <div class="pv-stage" @wheel="onWheel">
+    <div
+      ref="stage"
+      class="pv-stage"
+      :class="{ 'can-pan': hasFrame && !state.cropping, panning }"
+      @wheel="onWheel"
+      @mousedown="onStageDown"
+    >
       <div
         v-show="hasFrame"
         class="pv-frame"
-        :style="{ transform: `scale(${zoom})` }"
+        :class="{ 'no-anim': panning }"
+        :style="{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }"
       >
         <canvas ref="cv" class="pv-img"></canvas>
         <canvas
