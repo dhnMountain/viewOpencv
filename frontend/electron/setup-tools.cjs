@@ -102,28 +102,38 @@ function runVersion(exe, args, timeout = 4000) {
   })
 }
 
+// 取完整 stdout（reg/powershell 类命令需要多行输出时用）
+function execText(exe, args, timeout = 4000) {
+  return new Promise((resolve) => {
+    try {
+      const useShell = process.platform === 'win32' && /\.cmd$/i.test(exe)
+      execFile(exe, args, { timeout, windowsHide: true, shell: useShell, encoding: 'utf8' },
+        (err, stdout) => resolve(String(stdout || '').trim()))
+    } catch (e) {
+      resolve('')
+    }
+  })
+}
+
+const VSWHERE_CANDIDATES = [
+  'C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe',
+  'C:/Program Files/Microsoft Visual Studio/Installer/vswhere.exe'
+]
+
+function vswhereExe() {
+  for (const p of VSWHERE_CANDIDATES) if (exists(p)) return p
+  return ''
+}
+
 function findVS() {
   // 优先 vswhere（VS2017+ 官方定位器），再退回常见安装路径。
   // execFileSync 会阻塞主进程最长 4 秒（期间所有 IPC 冻结），这里改异步
-  const candidates = [
-    'C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe',
-    'C:/Program Files/Microsoft Visual Studio/Installer/vswhere.exe'
-  ]
-  const runOnce = (exe) => new Promise((resolve) => {
-    try {
-      execFile(exe, ['-latest', '-products', '*', '-property', 'installationPath'],
-        { encoding: 'utf8', timeout: 4000, windowsHide: true }, (err, stdout) => {
-          if (err && !stdout) return resolve('')
-          const out = String(stdout || '').trim()
-          resolve(out ? out.split('\n')[0].trim() : '')
-        })
-    } catch (e) { resolve('') }
-  })
+  const vswhere = vswhereExe()
+  const runOnce = (exe) => execText(exe, ['-latest', '-products', '*', '-property', 'installationPath'])
   return (async () => {
-    for (const exe of candidates) {
-      if (!exists(exe)) continue
-      const out = await runOnce(exe)
-      if (out) return out
+    if (vswhere) {
+      const out = await runOnce(vswhere)
+      if (out) return out.split(/\r?\n/)[0].trim()
     }
     for (const p of [
       'C:/Program Files (x86)/Microsoft Visual Studio/2019',
@@ -134,6 +144,103 @@ function findVS() {
     }
     return ''
   })()
+}
+
+// installationVersion 主版本 → CMake 生成器名
+const VS_GENERATORS = {
+  18: 'Visual Studio 18 2026',
+  17: 'Visual Studio 17 2022',
+  16: 'Visual Studio 16 2019',
+  15: 'Visual Studio 15 2017'
+}
+
+async function findVsGenerator() {
+  // 只认装了 C++ 桌面开发组件（VC.Tools）的实例，避免拿到空壳 VS
+  const vswhere = vswhereExe()
+  if (vswhere) {
+    const ver = await execText(vswhere, [
+      '-latest', '-products', '*',
+      '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+      '-property', 'installationVersion'
+    ])
+    const major = parseInt(String(ver).split(/\r?\n/)[0].split('.')[0], 10)
+    if (VS_GENERATORS[major]) return VS_GENERATORS[major]
+  }
+  // vswhere 不可用 / 信息不全时，按常见安装目录兜底
+  for (const [dir, major] of [
+    ['C:/Program Files/Microsoft Visual Studio/2022', 17],
+    ['C:/Program Files (x86)/Microsoft Visual Studio/2019', 16],
+    ['E:/install/VS2019', 16],
+    ['C:/Program Files (x86)/Microsoft Visual Studio/2017', 15]
+  ]) {
+    if (exists(dir)) return VS_GENERATORS[major]
+  }
+  return ''
+}
+
+// 持久化的用户/系统 PATH。setup.bat 从资源管理器启动时可能继承旧的 PATH，
+// 用户刚把 CMake 装好并写入 PATH 时，process.env.PATH 里还看不到，需要读注册表。
+function persistedPath() {
+  if (process.platform !== 'win32') return Promise.resolve('')
+  const script = [
+    '[Console]::OutputEncoding=[Text.Encoding]::UTF8',
+    "$u=[Environment]::GetEnvironmentVariable('Path','User')",
+    "$m=[Environment]::GetEnvironmentVariable('Path','Machine')",
+    "Write-Output ($u + ';' + $m)"
+  ].join('; ')
+  return execText('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script])
+}
+
+// PATH 目录 + 常见独立安装目录 + VS 内置 cmake，逐个检查 cmake.exe
+async function findCmake() {
+  const onPath = await runVersion('cmake', ['--version'])
+  if (onPath) return { cmd: 'cmake', version: onPath, from: 'PATH' }
+
+  const dirs = new Set()
+  const addPath = (value) => {
+    String(value || '').split(';').forEach((raw) => {
+      const dir = raw.trim().replace(/^"|"$/g, '')
+      if (dir && !dir.includes('%')) dirs.add(dir) // %VAR% 形式无法直接拼 exe 路径
+    })
+  }
+  addPath(process.env.PATH)
+  addPath(process.env.Path)
+  addPath(await persistedPath())
+  for (const d of [
+    'C:/Program Files/CMake/bin',
+    'C:/Program Files (x86)/CMake/bin',
+    'C:/Qt/Tools/CMake_64/bin',
+    'C:/Qt/Tools/CMake/bin'
+  ]) dirs.add(d)
+
+  const vswhere = vswhereExe()
+  if (vswhere) {
+    const vsCmake = await execText(vswhere, ['-latest', '-products', '*', '-find', '**\\CMake\\bin\\cmake.exe'])
+    const hit = vsCmake.split(/\r?\n/).map((s) => s.trim()).find(Boolean)
+    if (hit) dirs.add(path.dirname(hit))
+  }
+
+  for (const dir of dirs) {
+    const exe = path.join(dir, 'cmake.exe')
+    if (!exists(exe)) continue
+    const ver = await runVersion(exe, ['--version'])
+    if (ver) return { cmd: exe, version: ver, from: 'detected' }
+  }
+  return { cmd: '', version: '', from: '' }
+}
+
+// build/ 已用的生成器。切换 VS 版本后缓存会与检测结果不一致，需要先清掉
+function cachedGenerator() {
+  try {
+    const txt = fs.readFileSync(path.join(PROJECT_ROOT, 'build', 'CMakeCache.txt'), 'utf8')
+    const m = txt.match(/^CMAKE_GENERATOR:INTERNAL=(.+)$/m)
+    return m ? m[1].trim() : ''
+  } catch (e) { return '' }
+}
+
+function clearConfigureCache() {
+  try { fs.rmSync(path.join(PROJECT_ROOT, 'build', 'CMakeCache.txt'), { force: true }) } catch (e) { /* ignore */ }
+  try { fs.rmSync(path.join(PROJECT_ROOT, 'build', 'CMakeFiles'), { recursive: true, force: true }) } catch (e) { /* ignore */ }
 }
 
 function opencvInfo(dir) {
@@ -176,11 +283,12 @@ function boostInfo(dir) {
 
 async function detect() {
   const cfg = loadConfig()
-  const cmake = await runVersion('cmake', ['--version'])
+  const cmake = await findCmake()
   const nodeVer = await runVersion('node', ['--version'])
   // Windows 上 npm 是 npm.cmd，execFile 不认；用 shell 让 PATH 解析
   const npmVer = await runVersion(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['--version'])
   const vs = await findVS()
+  const generator = await findVsGenerator()
   const cv = opencvInfo(cfg.opencvDir)
   const bs = boostInfo(cfg.boostRoot)
 
@@ -193,13 +301,17 @@ async function detect() {
     checkedAt: new Date().toISOString(),
     items: [
       {
-        key: 'cmake', name: 'CMake', ok: !!cmake,
-        detail: cmake || '未在 PATH 中找到',
-        hint: '安装 CMake 并加入 PATH（项目要求 3.16+）'
+        key: 'cmake', name: 'CMake', ok: !!cmake.version,
+        detail: cmake.version
+          ? (cmake.from === 'PATH' ? cmake.version : `${cmake.version} · ${cmake.cmd}`)
+          : '未找到（已检查 PATH、常见安装目录和 VS 内置版本）',
+        hint: '安装 CMake 3.16+（推荐独立安装版）并加入 PATH'
       },
       {
-        key: 'msvc', name: 'MSVC 编译器（Visual Studio）', ok: !!vs,
-        detail: vs || '未找到 Visual Studio',
+        key: 'msvc', name: 'MSVC 编译器（Visual Studio）', ok: !!generator,
+        detail: generator
+          ? `${generator}${vs ? ' · ' + vs : ''}`
+          : (vs ? `${vs} · 缺少 C++ 桌面开发组件` : '未找到 Visual Studio'),
         hint: '安装 VS2019/2022 的「使用 C++ 的桌面开发」组件'
       },
       {
@@ -269,10 +381,12 @@ function cleanEnv(extra) {
 
 // 执行一条命令，逐行推送日志。onLog(line, stream) / onDone(code)
 function runCommand(cmd, args, cwd, onLog, onDone) {
-  // shell:true 下含空格的参数（如 "Visual Studio 16 2019"）必须加引号，
-  // 否则 cmd.exe 会把它拆成多个 token，cmake 报 "Could not create named generator"
+  // shell:true 下含空格的参数（如 "Visual Studio 17 2022"）必须加引号，
+  // 否则 cmd.exe 会把它拆成多个 token，cmake 报 "Could not create named generator"；
+  // 命令本身也可能是带空格的完整路径（如 VS 内置 cmake.exe），同样要加引号
   const shellArgs = args.map((a) => /\s/.test(a) ? `"${a}"` : a)
-  const child = spawn(cmd, shellArgs, {
+  const cmdLine = /\s/.test(cmd) ? `"${cmd}"` : cmd
+  const child = spawn(cmdLine, shellArgs, {
     cwd,
     env: cleanEnv(),
     shell: true,
@@ -302,20 +416,40 @@ function cancelCooldown() {
   return Date.now() - lastCancelAt_ < 800
 }
 
-function buildBackend(onLog, onDone) {
+async function buildBackend(onLog, onDone) {
   if (activeChild) return { ok: false, error: '已有构建任务在运行' }
   if (cancelCooldown()) return { ok: false, error: '刚刚取消了构建，请稍候再试' }
+
+  const cmake = await findCmake()
+  if (!cmake.cmd) {
+    return { ok: false, error: '未找到 CMake，请安装 CMake 3.16+ 并加入 PATH 后重试' }
+  }
+  const generator = await findVsGenerator()
+  if (!generator) {
+    return { ok: false, error: '未找到带 C++ 桌面开发组件的 Visual Studio，无法确定 CMake 生成器' }
+  }
+
+  // 换了 VS 版本后 build/ 缓存里的生成器会与当前检测结果冲突，先清缓存再配置
+  const cached = cachedGenerator()
+  if (cached && cached !== generator) {
+    onLog(`[信息] build/ 原生成器为「${cached}」，当前为「${generator}」，清理 CMake 缓存后重新配置`, 'stdout')
+    clearConfigureCache()
+  }
+
   const cfg = loadConfig()
   const args = [
-    '-S', '.', '-B', 'build', '-G', 'Visual Studio 16 2019', '-A', 'x64',
+    '-S', '.', '-B', 'build', '-G', generator, '-A', 'x64',
     `-DOpenCV_DIR=${cfg.opencvDir}`,
     `-DBOOST_ROOT=${cfg.boostRoot}`
   ]
-  onLog(`> cmake ${args.map((a) => /\s/.test(a) ? `"${a}"` : a).join(' ')}`, 'cmd')
-  activeChild = runCommand('cmake', args, PROJECT_ROOT, onLog, (code) => {
+  const shownCmd = /\s/.test(cmake.cmd) ? `"${cmake.cmd}"` : cmake.cmd
+  onLog(`[信息] CMake：${cmake.version}（${cmake.cmd}）`, 'stdout')
+  onLog(`[信息] 生成器：${generator}`, 'stdout')
+  onLog(`> ${shownCmd} ${args.map((a) => /\s/.test(a) ? `"${a}"` : a).join(' ')}`, 'cmd')
+  activeChild = runCommand(cmake.cmd, args, PROJECT_ROOT, onLog, (code) => {
     if (code !== 0) { activeChild = null; return onDone(code, 'configure') }
-    onLog('> cmake --build build --config Release', 'cmd')
-    activeChild = runCommand('cmake', ['--build', 'build', '--config', 'Release'],
+    onLog(`> ${shownCmd} --build build --config Release`, 'cmd')
+    activeChild = runCommand(cmake.cmd, ['--build', 'build', '--config', 'Release'],
       PROJECT_ROOT, onLog, (c) => { activeChild = null; onDone(c, 'build') })
   })
   return { ok: true }
