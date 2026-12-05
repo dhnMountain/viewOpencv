@@ -57,7 +57,9 @@ async function pickDir(field) {
 async function save() {
   saving.value = true
   try {
-    const res = await setup.saveConfig(config.value)
+    // config.value 是 Vue 响应式 Proxy，Electron IPC 用结构化克隆传参，
+    // Proxy 无法被克隆（报 "An object could not be cloned"），必须先展开成普通对象
+    const res = await setup.saveConfig({ ...config.value })
     if (!res.ok) throw new Error(res.error)
     ElMessage.success('配置已保存到 data/build-env.json，构建时会自动读取')
     await detect()
