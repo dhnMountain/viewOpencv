@@ -27,7 +27,7 @@ const srcMeta = computed(() => {
 // 模板掩膜/搜索区掩膜属于兼容旧方案的资产，只在节点已引用时出现在折叠组里。
 const CONTOUR_LEGACY_KEYS = new Set(['mask', 'roiMask'])
 // 共用轮廓匹配内核的节点：统一显示特征模型、搜索区和训练入口。
-const MATCH_MODEL_OPS = new Set(['contour_match', 'feature_match', 'fast_match', 'high_precision_match'])
+const MATCH_MODEL_OPS = new Set(['contour_match', 'feature_match', 'target_locate', 'fast_match', 'high_precision_match'])
 const ROI_TOOL_OPS = new Set(['gray_area', 'color_area', 'gray_compare', 'color_presence', 'blob_count', 'color_sequence', 'parallel_line_measure'])
 const LINE_SOURCE_OPS = new Set(['fit_line', 'hough_lines'])
 const CIRCLE_SOURCE_OPS = new Set(['hough_circles', 'min_circle'])

@@ -2,6 +2,7 @@
 #include "assets.h"
 #include "ops_vision.h"
 #include "param.h"
+#include "pose_common.h"
 
 #include <opencv2/geometry/2d.hpp>   // OpenCV 5: convexHull / minEnclosingCircle / fitEllipse
 #include <opencv2/imgproc.hpp>
@@ -489,6 +490,9 @@ public:
                 {"score", c.score}, {"distance", c.distance},
                 {"x", c.center.x}, {"y", c.center.y},
                 {"angle", c.angle}, {"scale", c.scale}, {"area", c.area},
+                {"scaleX", c.scale}, {"scaleY", c.scale},
+                {"tplW", tpl.cols}, {"tplH", tpl.rows},
+                {"modelX", tpl.cols * 0.5f}, {"modelY", tpl.rows * 0.5f},
                 {"bbox", {{"x", c.bbox.x}, {"y", c.bbox.y},
                           {"w", c.bbox.width}, {"h", c.bbox.height}}},
                 {"corners", std::move(corners)}
@@ -556,6 +560,11 @@ public:
                                       static_cast<int>(c.bbox.y) - 6), txt.str());
         }
         out = canvas;
+    }
+
+    void applyCtx(const cv::Mat& in, cv::Mat& out, json& stats, json& ctx) override {
+        apply(in, out, stats);
+        if (stats.contains("items")) publishPose(ctx, nodeId, stats["items"]);
     }
 
 private:

@@ -163,6 +163,11 @@ def save_pair(key, scene, mark):
     print("saved", key)
 
 
+def save_scene(key, scene):
+    scene.save(OUT / f"ex-{key}-scene.png")
+    print("saved", key)
+
+
 # 三个互不重叠的目标位置（640×400 场景图内），让示例能看到「N 处」匹配个数
 TARGET_POSITIONS = [(56, 44), (392, 58), (236, 262)]
 
@@ -200,6 +205,27 @@ save_pair("featurebadge",
                                 (180, 165, 32, 1.3)],
                                FEATURE_BG),
           m)
+
+# 角度定位：暗底亮区，边界是一条约 -18.0° 的单一直边。
+# 基线取 (120,260)→(520,130)，卡尺垂直扫描，适合验证单线角度。
+al = noisy_bg((42, 44, 48), 2, 21)
+ad = ImageDraw.Draw(al)
+ad.polygon([(120, 260), (520, 130), (640, 91), (640, 0), (0, 0), (0, 260)],
+           fill=(205, 210, 216))
+for cx, cy, rr in ((220, 90, 20), (420, 70, 16), (300, 160, 12)):
+    ad.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], fill=(70, 72, 78))
+save_scene("anglelocate", al)
+
+# 角度定位：亮板上开一个暗 V 形槽，两条斜边约 -129.8° / -50.2°，
+# 角平分线约 -90°；用于双线夹角/角平分线示例。
+ab = noisy_bg((42, 44, 48), 2, 22)
+bd = ImageDraw.Draw(ab)
+bd.rectangle([20, 20, 620, 380], fill=(205, 210, 216))
+bd.polygon([(120, 60), (320, 300), (520, 60)], fill=(40, 42, 46))
+for cx, cy, rr in ((120, 330, 18), (520, 330, 18), (320, 360, 14),
+                   (80, 80, 12), (560, 80, 12)):
+    bd.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], fill=(70, 72, 78))
+save_scene("anglebisector", ab)
 
 m = blue_target()
 save_pair("backproject", paste_targets(noisy_bg((62, 62, 64), 4, 3), m, 3), m)

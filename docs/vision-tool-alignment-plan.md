@@ -745,7 +745,38 @@ VisionMaster 的「特征匹配」是边缘特征模板匹配（建模 ROI 学�
 - 示例样本更新：原 4×5 周期方格模板存在 180° 对称歧义，且 0.85/1.15 两个目标落在默认尺度网格（0.5–1.5，6 档：…0.9/1.1/1.3…）之外，实测三项分数仅 0.950/0.887/0.789，`minScore` 提到 0.9 时只剩 1 个目标。现改为 `featurebadge` 非对称徽标（圆环 + L 形块 + 斜条 + 单角缺口 + 细纹理区），目标尺度改用 0.9/1.1/1.3 对齐搜索网格；`minScore=0.9` 下 3/3 命中（0.968–0.974），SIFT 示例同样 3/3。
 - 算子总数 176；`/api/operators` 校验 `feature_match` 46 参数、`sift_match` 25 参数，UI 冒烟确认两个示例均 3/3 OK 且模型/搜索区正常渲染。
 
-### 12.15 后续（P3 剩余）
+### 12.15 目标定位与角度定位（2026-12-06）
+
+按 VM 的定位语义新增两个节点（VM 本身没有同名独立算子，这里落成两个能力入口）：
+
+`target_locate` 目标定位：
+
+- `FeatureMatchOp` 的参数裁剪层，底层仍是边缘特征模板 + 金字塔 + 角度/尺度搜索，不另写匹配算法。
+- 参数收口为模板/模型、搜索 ROI、`minScore`、`maxCount`、`expectedCount`、角度/尺度、极性/对比度/特征尺度、排序、判定和绘制，共 34 个参数。
+- 默认 `expectedCount=1`、`judgeEnable=true`、`judgeField=count`、`judgeOp=ge`、`judgeLow=1`，适合“找目标并输出位姿”。
+- 位姿沿用 `feature_match` 的 `items[]` 结构并写入 `ctx.poses` / `lastPose`。
+- 示例「目标定位」复用 `featurebadge` 样本：3 个目标、`minScore=0.5` 时 3/3，`ok=true`。
+
+`angle_locate` 角度定位：
+
+- 对齐 VM 直线查找/角平分线：不依赖上游 `fit_line`/`hough_lines`，自带基线 + 卡尺。
+- 流程：基线 A/B → 每根卡尺垂直扫描 → 亚像素边缘 → 极性/强度/位置选边 → 鲁棒直线拟合 → 单线角度 / 双线夹角 / 角平分线 → 原点位姿。
+- 参数：基线百分比、卡尺数量/长度/宽度/滤波、扫描角、极性、边缘选择、边缘阈值、最小强度、L2/Huber/鲁棒拟合、最大残差、最少内点、离群点剔除、输出角度模式、有向/无向、角度补偿、原点模式、参考框和内置判定，共 38 个参数。
+- 输出：`angle/angleDisplay`、`angleA/angleB`、`includedAngle`、`bisectorAngle`、`x/y` 原点、`rms`、`inliers`、`points`、`lineA/lineB`、`intersectionX/Y`；位姿写入总线，可直接接 `pose_align`。
+- 单线 0°/180° 歧义：有向模式用基线方向定向；对称/可翻转零件用双线或先用 `target_locate` 粗定位再精测角度。
+- 新增示例：
+  - 「角度定位·直边」暗底亮区、单一边界；实测 `-18.00°`、RMS `0.09px`、20/20 内点、OK。
+  - 「角度定位·角平分线」亮板 V 形槽；实测两条边 `-129.81°/-50.19°`、夹角 `79.61°`、角平分线 `-90.00°`、32/32 内点、OK。
+
+位姿层：
+
+- 新增 `pose_common.h`：`publishPose()`、角度归一化。
+- `feature_match` / `multi_contour_match` 改用统一发布助手；`shape_match` 补齐 `tplW/tplH/modelX/modelY/scaleX/scaleY` 并写入位姿总线。
+- 目标定位、角度定位、形状匹配均可接 `pose_align`；后续再补测量/面积工具的 ROI 跟随。
+
+算子总数 178，新增「定位」分类（2 个）。下一步是 2/3/4/N 点平面标定 + `calib_transform`，把像素位姿映射到 mm/机器人坐标。
+
+### 12.16 后续（P3 剩余）
 
 - 卡尺/ROI 位置跟随（读取 `ctx.poses` 做坐标变换）。
 - 相机标定接入 mm 当量（当前仍手动 `mmPerPixel`）。

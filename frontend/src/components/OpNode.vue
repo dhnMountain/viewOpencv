@@ -35,7 +35,7 @@ const CAT_COLORS = {
   色彩: '#38bdf8', 增强: '#f59e0b', 滤波: '#22d3ee', 边缘: '#a78bfa',
   形态学: '#34d399', 阈值: '#fbbf24', 分割: '#f472b6', 形状: '#fb923c',
   几何: '#60a5fa', 检测: '#c084fc', 视频: '#2dd4bf', 分析: '#818cf8',
-  绘制: '#f87171', 修复: '#facc15', 匹配: '#2f8cff', 复合: '#10b981',
+  绘制: '#f87171', 修复: '#facc15', 匹配: '#2f8cff', 定位: '#f43f5e', 复合: '#10b981',
   双图: '#e879f9', 序列: '#94a3b8', 测量: '#f97316', 识别: '#eab308',
   逻辑: '#c084fc', 通信: '#38bdf8', 数据源: '#21d07a'
 }
@@ -77,10 +77,14 @@ const hitDetail = computed(() => {
       const cov = s.items && s.items[0] && s.items[0].coverage
       return `${s.count} 处 · 最高 ${f(s.best)}${cov ? ' · 覆盖 ' + Math.round(cov * 100) + '%' : ''}`
     }
-    case 'feature_match': {
+    case 'feature_match':
+    case 'target_locate': {
       const cov = s.items && s.items[0] && s.items[0].coverage
       return `${s.count} 处 · 最高 ${f(s.best)}${cov ? ' · 覆盖 ' + Math.round(cov * 100) + '%' : ''}`
     }
+    case 'angle_locate':
+      if (s.angleDisplay === undefined) return s.judgeReason || ''
+      return `${f(s.angleDisplay, 2)}° · 残差 ${f(s.rms, 2)}px${s.inliers !== undefined ? ' · 内点 ' + s.inliers : ''}`
     case 'sift_match': return `内点 ${s.inliers ?? 0}/${s.matched ?? 0} · SIFT 几何一致点`
     case 'shape_match': return `${s.count} 处 · 最高 ${f(s.best, 3)} · 轮廓相似度`
     case 'backproject': return `占比 ${f((s.hitRatio || 0) * 100, 1)}% · 目标颜色覆盖率`
@@ -166,7 +170,7 @@ const hitDetail = computed(() => {
       </span>
     </div>
     <div class="nd-body">
-      <div v-if="['template_match', 'contour_match', 'feature_match', 'fast_match', 'high_precision_match'].includes(data.op)" class="nd-tpl nodrag nowheel">
+      <div v-if="['template_match', 'contour_match', 'feature_match', 'target_locate', 'fast_match', 'high_precision_match'].includes(data.op)" class="nd-tpl nodrag nowheel">
         <img v-if="assetMeta" :src="`/api/templates/${data.params.asset}/thumb`" alt="" />
         <div v-else class="ph">无</div>
         <span class="nm">{{ assetMeta ? assetMeta.name : '未选择模板' }}</span>

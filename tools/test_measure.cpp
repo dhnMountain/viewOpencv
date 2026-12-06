@@ -4,6 +4,7 @@
 //          parallel_line_measure / caliper_array 等单图算子。
 // 需要 ctx 结果总线的算子（line_line_measure / line_circle_measure 等）
 // 请用 test_pipeline 或后端 API 构造完整 DAG。
+#include "engine/ops_locate.h"
 #include "engine/ops_measure.h"
 #include "engine/ops_recognition.h"
 #include "engine/ops_vision.h"
@@ -23,6 +24,7 @@ int main(int argc, char** argv) {
     ops::registerVisionOps(Registry::instance());
     ops::registerMeasureOps(Registry::instance());
     ops::registerRecognitionOps(Registry::instance());
+    ops::registerLocateOps(Registry::instance());
 
     cv::Mat in = cv::imread(argv[1], cv::IMREAD_COLOR);
     if (in.empty()) {

@@ -1665,7 +1665,7 @@ K-means 把图像量化为 K 种主色，用于色板提取与区域粗分割。
 
 ---
 
-### 3.15 匹配（6 个常用：模板匹配 / 灰度匹配 / 轮廓匹配 / 快速匹配 / 高精度匹配 / 位置修正）
+### 3.15 匹配 / 定位（模板匹配 / 灰度匹配 / 轮廓匹配 / 快速匹配 / 高精度匹配 / 目标定位 / 角度定位 / 位置修正）
 
 #### 模板匹配 `template_match`
 
@@ -2225,6 +2225,67 @@ QR 多码 + 一维条码读取，输出文本、码型、外接框；支持内�
 
 共用轮廓匹配参数，仅默认 `matchMode` / `speed` / `subpixel` 不同；可在参数面板继续调整。
 
+#### 目标定位 `target_locate`
+
+VisionMaster 高精度/特征匹配的简化入口：底层复用 `feature_match` 的边缘特征模板内核，不另写匹配算法。参数收口为“模板 + 搜索区 + 分数/角度/尺度 + 判定”，默认期望 1 个目标，适合产线上直接“找目标并输出位姿”。
+
+| 项 | 值 |
+|---|---|
+| 实现 | `FeatureMatchOp` 参数裁剪层；边缘梯度模板 + 金字塔 + 角度/尺度搜索 |
+| 输出 | 三通道 8U（旋转框 + 分数/角度/序号）；位姿写入 `ctx.poses` / `lastPose` |
+| 结果字段 | `count`、`best`、`hit`、`ok`、`judgeValue`、`judgeReason`、`items[]`（x/y/angle/scale/score/coverage/tplW/tplH/modelX/modelY） |
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `asset` / `model` / `modelRev` | 参考模板 / 训练模型 / 模型版本 | 空 |
+| `roiX/roiY/roiW/roiH`、`roiShapes`、`searchMode` | 矩形/图形搜索区；`full` 为整图 | 全图 / `roi` |
+| `minScore` | 最小匹配分数 | 0.5 |
+| `maxCount` / `expectedCount` | 最大/期望匹配个数 | 5 / 1 |
+| `angleMin/angleMax/angleStep` | 角度搜索范围与步长（顺时针为正） | -180 / 180 / 2 |
+| `scaleMin/scaleMax/scaleSteps` | 尺度范围与档数 | 0.5 / 1.5 / 6 |
+| `polarity` / `contrast` / `feature` / `thresholdMode` / `speed` | 极性、边缘对比度、特征尺度、阈值类型、速度尺度 | `ignore` / 30 / 1 / `manual` / 4 |
+| `subpixel` / `sort` | 亚像素精修 / 结果排序 | true / `score` |
+| `judgeEnable/judgeField/judgeOp/judgeLow/judgeHigh` | 内置判定，默认按 count ≥ 1 | 开启 / `count` / `ge` / 1 |
+| `draw*` | 绘制框、匹配点、角度、序号 | 开启 |
+
+示例：`ex-featurebadge-scene.png` 3 个旋转/缩放目标，`minScore=0.5` 时 3/3；把 `minScore` 提到 0.9 仍 3/3（0.968~0.974）。
+
+#### 角度定位 `angle_locate`
+
+对齐 VisionMaster 的直线查找/角平分线思路，自带基线 + 卡尺，不依赖上游 `fit_line`/`hough_lines`：
+
+```text
+基线 A/B → 多卡尺垂直扫描 → 亚像素边缘 → 选边缘 → 鲁棒直线拟合
+        → 单线角度 / 双线夹角 / 角平分线 → 原点位姿
+```
+
+| 模式 | 说明 |
+|---|---|
+| `single` | 单条基线拟合一条直线，输出直线角度 |
+| `two_line` | 两条基线各拟合一条直线，可输出 A/B 角度、夹角、角平分线 |
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `x1Pct/y1Pct/x2Pct/y2Pct` | 基线 A 的起终点（图像百分比） | 10/50 → 90/50 |
+| `x1PctB/y1PctB/x2PctB/y2PctB` | 基线 B | 10/60 → 90/60 |
+| `caliperCount` / `caliperLengthPx` / `caliperWidth` / `filterSize` | 卡尺数量、长度、宽度、滤波核 | 16 / 40 / 3 / 3 |
+| `scanAngle` | 扫描方向相对基线法线的偏角，0 = 垂直基线 | 0 |
+| `polarity` / `edgeSelect` / `edgeThreshold` / `minEdgeScore` | 边缘极性、选择方式（strongest/first/last/nearest）、阈值、最小强度 | `any` / `strongest` / 20 / 0 |
+| `subpixel` | 亚像素边缘 | true |
+| `fitMethod` / `maxResidualPx` / `minInliers` / `outlierReject` | L2/Huber/鲁棒拟合、最大残差、最少内点、剔除离群点 | `robust` / 1.5 / 6 / true |
+| `outputMode` | 输出角度：`lineA` / `lineB` / `included` / `bisector` | `lineA` |
+| `angleRange` / `angleOffset` / `direction` | 有向/无向角度、补偿角、反向 | `signed` / 0 / false |
+| `originMode` / `originX` / `originY` | 原点：拟合线中点 / 两线交点 / 自定义百分比 | `lineMidpoint` / 50 / 50 |
+| `frameW` / `frameH` | 位姿参考框，0 = 图像尺寸；供位置修正使用 | 0 |
+| `judgeEnable/judgeField/judgeOp/judgeLow/judgeHigh` | 判定 angle / includedAngle / residual / inliers | 关闭 / `angle` / `between` / -180~180 |
+| `draw` | 绘制基线、拟合线、边缘点、原点方向、角度/残差 | true |
+
+输出补充：`angleDisplay`、`angleSigned`、`angleUnsigned`、`angleA`、`angleB`、`includedAngle`、`bisectorAngle`、`rms/rmsA/rmsB`、`inliers/points`、`lineA/lineB`、`intersectionX/Y`。位姿写入 `ctx.poses`，可直接接 `pose_align`。
+
+> 单直线只有轴线方向，存在 0°/180° 歧义：`angleRange=signed` 时用基线绘制方向定向；零件可能翻转时应使用双线/角平分线，或先用 `target_locate` 定粗朝向再用 `angle_locate` 精修。
+
+示例：直边 `-18.00°`、RMS `0.09px`、20/20 内点；V 形槽夹角 `79.61°`、角平分线 `-90.00°`、32/32 内点。
+
 #### 目标切片 `tile_crop`
 
 读取上游 `位置修正` 的 `layout=tile` 布局上下文，按 `index` 切出单个目标图，便于多目标分别接测量/检测算子。
@@ -2459,7 +2520,7 @@ cmake --build build --config Release
 | `spatial_gradient` 空间梯度 | `spatialGradient` + `magnitude` | mode(magnitude/x/y)、gain | 梯度图；`max` | 8 ms |
 | `threshold_masked` 区域阈值 | `thresholdWithMask` | x/y/w/h %、value、type、outside(zero/keep) | 框内二值化；`roi`、`whitePixels` | 2 ms |
 
-### 检测 / 匹配（5 个）
+### 检测 / 匹配 / 定位（7 个）
 
 | 算子 | OpenCV API | 关键参数 | 输出 / stats | 耗时 |
 |---|---|---|---|---|
@@ -2469,6 +2530,8 @@ cmake --build build --config Release
 | `aruco_gen` 生成 ArUco 标记 | `generateImageMarker` | id、side、dict、border、margin | 可直接打印的标记图（含白边）；`maxId` | 2 ms |
 | `feature_match` 特征匹配 | 边缘特征模板 + 金字塔 + 角度/尺度搜索（复用 contour_match 内核） | asset、model、mask、ROI、matchMode、minScore、maxCount、angle/scale、polarity、contrast、feature、thresholdMode、expectedCount、judge | 输出位置/角度/尺度/分数/覆盖率/匹配点；VM 风格多目标与训练模型 | 轮廓匹配量级 |
 | `sift_match` SIFT 特征匹配 | SIFT + knnMatch ratio + 场景聚类 + 每簇 RANSAC 单应 | asset、features、ratio、minInliers、minScore、maxCount、overlap、angle/scale、ROI、sort、expectedCount、judge | `items[]` 含 x/y/angle/scale/score/inliers/corners；支持多实例、内点绘制 | 336 ms |
+| `target_locate` 目标定位 | 复用 `feature_match` 边缘特征模板 + 金字塔 + 角度/尺度搜索 | 模板/模型、搜索区、minScore、expectedCount、angle/scale、judge | X/Y/角度/尺度/分数；位姿写入总线，VM 风格简化入口 | 轮廓匹配量级 |
+| `angle_locate` 角度定位 | 卡尺扫描 + 亚像素边缘 + L2/Huber/鲁棒直线拟合 + 角平分线 | 基线 A/B、卡尺、边缘选择、拟合、outputMode、angleRange、originMode、judge | 角度/夹角/角平分线/原点/RMS/内点/拟合线；位姿写入总线 | 单图几毫秒 |
 
 ### 视频 / 几何 / 绘制 / 修复 / 增强（7 个）
 

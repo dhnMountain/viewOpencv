@@ -2,6 +2,7 @@
 #include "assets.h"
 #include "calibration_store.h"
 #include "param.h"
+#include "pose_common.h"
 
 #include <opencv2/calib3d.hpp>       // undistortPoints（相机标定坐标校正）
 #include <opencv2/core/ocl.hpp>      // 可选 OpenCL 顶层粗搜
@@ -820,11 +821,7 @@ public:
     // 位姿总线：匹配结果写入管线上下文，供位置修正等下游节点使用
     void applyCtx(const cv::Mat& in, cv::Mat& out, json& stats, json& ctx) override {
         apply(in, out, stats);
-        if (stats.contains("items") && stats["items"].is_array() && !stats["items"].empty()) {
-            ctx["poses"][nodeId] = stats["items"];
-            ctx["lastPose"] = stats["items"][0];
-            ctx["lastPoseNode"] = nodeId;
-        }
+        if (stats.contains("items")) publishPose(ctx, nodeId, stats["items"]);
     }
 
 private:
@@ -2435,11 +2432,7 @@ public:
     }
     void applyCtx(const cv::Mat& in, cv::Mat& out, json& stats, json& ctx) override {
         apply(in, out, stats);
-        if (stats.contains("items") && stats["items"].is_array() && !stats["items"].empty()) {
-            ctx["poses"][nodeId] = stats["items"];
-            ctx["lastPose"] = stats["items"][0];
-            ctx["lastPoseNode"] = nodeId;
-        }
+        if (stats.contains("items")) publishPose(ctx, nodeId, stats["items"]);
     }
 private:
     static ParamDef assetListParam(const char* key, const char* label, bool primary) {

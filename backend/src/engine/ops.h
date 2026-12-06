@@ -402,6 +402,7 @@ private:
 #include "ops_segment.h"
 #include "ops_shape.h"
 #include "ops_match.h"
+#include "ops_locate.h"
 #include "ops_pose.h"
 #include "ops_calib.h"
 #include "ops_geo.h"
@@ -492,6 +493,7 @@ inline void registerAll() {
     r.add("multi_contour_match", [] { return std::make_unique<MultiContourMatchOp>(); });
     r.add("fast_match",     [] { return std::make_unique<FastMatchOp>(); });
     r.add("high_precision_match", [] { return std::make_unique<HighPrecisionMatchOp>(); });
+    registerLocateOps(r);
     registerPoseOps(r);
     registerCalibOps(r);
 
