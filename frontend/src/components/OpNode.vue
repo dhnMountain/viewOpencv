@@ -112,6 +112,12 @@ const hitDetail = computed(() => {
     case 'caliper_array':
       if (s.count === undefined) return s.judgeReason || ''
       return `${s.count}/${s.arrayCount ?? s.count} 个${s.widthMeanMM !== undefined ? ' · 均宽 ' + f(s.widthMeanMM, 2) + ' mm' : ''}${s.pitchMeanMM !== undefined ? ' · 节距 ' + f(s.pitchMeanMM, 2) + ' mm' : ''}`
+    case 'blob_count': {
+      if (s.count === undefined) return s.judgeReason || ''
+      const cc = s.colorCounts && Object.entries(s.colorCounts)
+        .map(([k, n]) => `${k}:${n}`).join(' ')
+      return `${s.count} 个${cc ? ' · ' + cc : ''}`
+    }
     case 'condition': {
       if (s.value === undefined || s.value === null) return ''
       const v = typeof s.value === 'number' ? fmt(s.value, 3) : String(s.value)

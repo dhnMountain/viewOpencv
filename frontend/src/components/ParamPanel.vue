@@ -377,13 +377,17 @@ const LABELS = {
   dx: 'ΔX px', dy: 'ΔY px', dxMM: 'ΔX mm', dyMM: 'ΔY mm',
   side: '直线侧别', intersect: '相交',
   arrayCount: '卡尺数量', caliperAngle: '卡尺角度 °',
-  spanPx: '跨度 px', spanMM: '跨度 mm'
+  spanPx: '跨度 px', spanMM: '跨度 mm',
+  colorCounts: '分色计数', unknownCount: '未知颜色数',
+  colorMode: '颜色模式', colorPreset: '颜色预设',
+  colorFilter: '颜色过滤', judgeColor: '判定颜色'
 }
 const ORDER = ['count', 'best', 'judgeValue', 'judgeReason', 'topScore', 'matched', 'total', 'coverage',
   'widthMM', 'pitchMeanMM', 'pitchRangeMM', 'sequence', 'expected', 'match',
   'firstMismatch', 'mismatchCount', 'missingCount', 'extraCount', 'countOk',
   'distanceMM', 'angleDiff', 'parallelismMM', 'minDistanceMM',
   'centerDistanceMM', 'edgeGapMM', 'radiusDiffMM', 'radiusMM', 'diameterMM',
+  'colorCounts', 'unknownCount',
   'searchMs', 'refineMs', 'nmsMs', 'oclUsed',
   'inliers', 'hitRatio', 'inlierRatio', 'score', 'psnr', 'ssim', 'hamming',
   'edgePixels', 'whitePixels', 'maxArea', 'levels', 'modelPoints', 'modelLoaded',
@@ -392,7 +396,8 @@ const resultRows = computed(() => {
   const s = stats.value
   if (!s || typeof s !== 'object') return []
   const keys = Object.keys(s).filter(k =>
-    typeof s[k] !== 'object' && k !== 'hit' && k !== 'template' && k !== 'error'
+    (typeof s[k] !== 'object' || k === 'colorCounts') &&
+    k !== 'hit' && k !== 'template' && k !== 'error'
   )
   keys.sort((a, b) => {
     const ia = ORDER.indexOf(a), ib = ORDER.indexOf(b)
@@ -403,6 +408,9 @@ const resultRows = computed(() => {
 const itemCount = computed(() => (stats.value && Array.isArray(stats.value.items) ? stats.value.items.length : 0))
 
 function fmtStat(v) {
+  if (v && typeof v === 'object') {
+    return Object.entries(v).map(([k, n]) => `${k}:${n}`).join('  ')
+  }
   if (typeof v === 'boolean') return v ? '是' : '否'
   if (typeof v === 'number') {
     if (Number.isInteger(v)) return String(v)

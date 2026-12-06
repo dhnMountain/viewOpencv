@@ -1913,28 +1913,42 @@ HSV 颜色范围 → 面积占比 → present/absent。
 
 #### 斑点计数 `blob_count`
 
-ROI → 单/双阈值/Otsu/自适应 → 形态学 → 轮廓 → 面积/周长/圆形度筛选 → 计数与逐目标结果。
+支持灰度、单色、多色三种模式：
+
+- `gray`：原有灰度阈值/Otsu/自适应/双阈值流程，保持兼容。
+- `single`：按 HSV 预设或自定义范围提取一种颜色斑点。
+- `multi`：ROI 边框估计背景 → Lab 距离分割 → 轮廓 → 按平均 HSV 分类，可同时统计红/绿/蓝/黄/黑/白等多色斑点。
 
 | 参数 | 说明 | 默认 |
 |---|---|---|
 | `rois` | 画布图形 ROI 数组（归一化矩形；`exclude:true` 为屏蔽区；空=用 roiX/Y/W/H） | 空 |
 | `roiX/roiY/roiW/roiH` | 矩形 ROI 百分比（无图形 ROI 时生效） | 全图 |
-| `method` | `otsu` / `adaptive` / `fixed` / `dual` | `otsu` |
-| `low/high` | 固定阈值 / 双阈值上下限 | 128 / 255 |
-| `invert` | 反相（暗目标计数时通常开） | false |
+| `colorMode` | `gray` / `single` / `multi` | gray |
+| `colorPreset` | `custom/red/orange/yellow/green/cyan/blue/purple/black/white`；非 custom 时覆盖 HSV 范围 | custom |
+| `hMin/hMax/sMin/sMax/vMin/vMax` | 单色自定义 HSV 范围；H 下限>上限表示跨 0° | 红 |
+| `colorFilter` | 多色模式过滤，`all` 或 `red,black,white` | all |
+| `bgTolerance` | 多色模式背景 Lab 距离阈值 | 25 |
+| `minConfidence` | 多色分类置信度下限，低于则视为未知并跳过 | 0.4 |
+| `method` | 灰度模式：`otsu/adaptive/fixed/dual` | otsu |
+| `low/high` | 灰度模式固定阈值/双阈值范围 | 128 / 255 |
+| `invert` | 灰度/单色模式反相 | false |
 | `minArea/maxArea` | 面积筛选；maxArea=0 不限 | 50 / 500000 |
 | `minPerimeter/maxPerimeter` | 周长筛选，0=不限 | 0 / 0 |
 | `minCircularity/maxCircularity` | 圆形度筛选 0–1 | 0 / 1 |
 | `openSize` | 开运算去噪核 | 3 |
 | `maxCount` | 最多标注个数 | 50 |
-| `judgeEnable` | 启用内置 OK/NG 判定 | false |
-| `judgeField` | `count` / `totalArea` / `meanArea` | `count` |
-| `judgeOp` | `ge/le/gt/lt/between/outside/eq` | `eq` |
-| `judgeLow/judgeHigh` | 判定下限/上限 | 0 / 0 |
+| `judgeField` | `count` / `totalArea` / `meanArea` / `colorCount` | count |
+| `judgeColor` | `colorCount` 判定使用的颜色 | red |
+| `judgeOp/judgeLow/judgeHigh` | 判定方式与上下限 | eq / 0 / 0 |
 
-输出：`count`、`components`、`totalArea`、`meanArea`、`items[]`（area/perimeter/circularity/cx/cy/bbox/roi）、`ok`、`judgeValue`、`judgeReason`、`roiCount`、`maskCount`、`rois[]`、`roiPx`。多 ROI 时汇总计数，逐 ROI 结果在 `rois[]`，`items[].roi` 标识所属 ROI。
+输出：`count`、`components`、`totalArea`、`meanArea`、`colorMode`、`colorCounts`（多色/单色）、`unknownCount`、`items[]`（area/perimeter/circularity/cx/cy/bbox/roi/colorCode/color）、`ok`、`judgeValue`、`judgeReason`、`roiCount`、`maskCount`、`rois[]`、`roiPx`。
 
-示例：白底 12 个黑点 + 1 个 3px 噪点；Otsu + 反相 + 面积 100–2000 + 圆形度 >0.7 → count=12；内置判定 `count eq 12` → OK。
+示例：
+
+- 灰度：白底 12 个黑点 + 1 个 3px 噪点；Otsu + 反相 + 面积 100–2000 + 圆形度 >0.7 → count=12。
+- 多色：灰底 12 个红/绿/蓝/黄/黑/白圆斑 + 1 个噪点；`colorMode=multi`、`colorFilter=all` → count=12，`colorCounts` 每种颜色 2 个。
+- 黑白：同一场景 `colorFilter=black,white` → count=4。
+- 单色黑/白：`colorMode=single`、`colorPreset=black` 或 `white` → count=2。
 
 #### 特征有无 `feature_presence`
 
@@ -2535,7 +2549,7 @@ cur = tmp;                       // 串到下一级
 |---|---|---|---|
 | `edge_pipeline` 边缘提取 | 灰度 → 高斯(可选) → Canny → 闭运算(可选) | blur、low、high、close、iterations | 6.7 ms / 12.5 ms(带连接) |
 | `binarize_clean` 二值化清理 | 阈值(Otsu/自适应/固定) → 开运算 → 闭运算 | method、openSize、closeSize、value、blockSize、invert | 10 ms |
-| `blob_count` 斑点计数 | ROI（可多个）→ 单/双阈值 → 开运算 → 轮廓 → 面积/周长/圆形度筛选 → 编号 | rois、roiX/Y/W/H、method、low/high、invert、minArea、maxArea、minPerimeter、maxPerimeter、minCircularity、maxCircularity、openSize、maxCount | 61 ms（1566 连通域，旧参数） |
+| `blob_count` 斑点计数 | ROI（可多个）→ 灰度阈值 / 单色 HSV / 多色背景分割 → 开运算 → 轮廓 → 面积/周长/圆形度筛选 → 颜色分类/编号 | rois、roiX/Y/W/H、colorMode、colorPreset、hMin~vMax、colorFilter、bgTolerance、minConfidence、method、low/high、invert、minArea、maxArea、minPerimeter、maxPerimeter、minCircularity、maxCircularity、openSize、maxCount、judgeField/judgeColor | 61 ms（1566 连通域，旧参数）；多色示例 12 斑点 |
 | `enhance_auto` 自动增强 | CLAHE → 自动伽马 → USM 锐化 | clip、amount、gamma(0=自动)、tile | 58 ms（γ=0.536） |
 | `shape_locate` 形状定位 | 阈值 → 轮廓 → 最小外接矩形/圆 → 面积筛选 | kind(rect/circle)、minArea、maxArea、prep、maxCount | 21 ms |
 | `code_scan` 码识别 | 二维码 + ArUco 双检测 | qr、aruco、dict | 409 ms |

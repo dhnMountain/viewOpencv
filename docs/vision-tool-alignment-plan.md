@@ -664,7 +664,18 @@ ROI 边框估计背景 Lab
 - 示例：「线圆测量」「多卡尺阵列」；`line_circle_measure` 用 `hough_lines → min_circle → line_circle_measure` 验证结果总线。
 - 新增 `tools/test_measure.cpp` 和 `test_measure` CMake 目标，用于单图测量算子回归。
 
-### 12.9 后续（P3 剩余）
+### 12.9 彩色斑点计数（2026-12-06）
+
+`blob_count` 增加 `colorMode`：
+
+- `gray`：保持原有灰度/Otsu/自适应/双阈值流程。
+- `single`：HSV 单色提取；`colorPreset` 支持红/橙/黄/绿/青/蓝/紫/黑/白，也可用 `hMin/hMax/sMin/sMax/vMin/vMax` 自定义。
+- `multi`：ROI 边框估计背景 → Lab 距离前景 → 轮廓 → 平均 HSV 分类；`colorFilter=all` 或 `black,white` 等过滤，输出 `colorCounts`、`unknownCount`。
+- 黑白用 S/V 约束：黑 `V≤50`，白 `S≤40 && V≥220`。
+- 新增示例：「斑点计数·彩色」12 个六色圆斑、「斑点计数·黑白」4 个、「斑点计数·黑/白」各 2 个；原灰度示例 12 个黑点保持兼容。
+- 实测：multi 12/12（每色 2 个），black+white 4/4，single black 2/2，single white 2/2；灰度回归 12/12。
+
+### 12.10 后续（P3 剩余）
 
 - 卡尺/ROI 位置跟随（读取 `ctx.poses` 做坐标变换）。
 - 相机标定接入 mm 当量（当前仍手动 `mmPerPixel`）。

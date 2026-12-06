@@ -258,6 +258,19 @@ for i, (x, y) in enumerate(blob_pos):
 bd.ellipse([580, 20, 583, 23], fill=(0, 0, 0))
 save_scene("blobcount", blob_scene)
 
+# 彩色斑点计数：灰底 12 个彩色/黑/白圆斑 + 1 个噪点
+blob_color_scene = Image.new("RGB", (W, H), (180, 180, 180))
+bcd = ImageDraw.Draw(blob_color_scene)
+blob_colors = [(255, 0, 0), (0, 200, 0), (0, 0, 255), (255, 220, 0),
+               (0, 0, 0), (255, 255, 255), (255, 0, 0), (0, 200, 0),
+               (0, 0, 255), (255, 220, 0), (0, 0, 0), (255, 255, 255)]
+for i, color in enumerate(blob_colors):
+    x = (120, 260, 400, 540)[i % 4]
+    y = (100, 200, 300)[i // 4]
+    bcd.ellipse([x - 24, y - 24, x + 24, y + 24], fill=color)
+bcd.ellipse([596, 24, 600, 28], fill=(0, 0, 0))
+save_scene("colorblob", blob_color_scene)
+
 # 特征有无：3 个白色零件，2 个有 logo，1 个缺失
 fp_mark = Image.new("RGB", (60, 60), (255, 255, 255))
 fmd = ImageDraw.Draw(fp_mark)
