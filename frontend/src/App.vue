@@ -563,6 +563,29 @@ const DEMO_SCHEMES = [
               poseSource: 'n3', poseIndex: 0, format: 'json', angleMode: '360',
               angleOffset: 0, requireOk: false, draw: true } }
     ] },
+  { key: 'manual_calib_feature', sampleKey: 'manualcalib', name: '手动标定·特征匹配输出',
+    op: 'feature_match',
+    params: { matchMode: 'precise', minScore: 0.5, maxCount: 5, overlap: 50,
+              angleMin: -10, angleMax: 10, angleStep: 2,
+              scaleMin: 0.95, scaleMax: 1.05, scaleSteps: 3,
+              roiX: 0, roiY: 0, roiW: 100, roiH: 100, searchMode: 'roi',
+              expectedCount: 3, polarity: 'ignore', contrast: 30, feature: 1,
+              thresholdMode: 'manual', speed: 4, sort: 'x', subpixel: true,
+              judgeEnable: true, judgeField: 'count', judgeOp: 'eq',
+              judgeLow: 3, judgeHigh: 3,
+              draw: true, drawPoints: true, drawCenter: false,
+              drawAngle: true, drawIndex: true },
+    chain: [
+      { op: 'condition', params: { source: 'n2', field: 'count',
+              op: 'expectedCount', low: 3, draw: true } },
+      { op: 'calib_transform', params: {
+              calibId: 'manual_demo', poseSource: 'n2', poseIndex: 0,
+              flipX: false, flipY: false, angleOffset: 0, draw: true } },
+      { op: 'robot_output', params: {
+              poseSource: 'n4', gateSource: 'n3', poseIndex: 0,
+              format: 'json', angleMode: '360', angleOffset: 0,
+              requireOk: true, draw: true } }
+    ] },
   { key: 'contour',    sampleKey: 'contour1280center', name: '轮廓匹配',   op: 'contour_match',
     params: { angleMin: -180, angleMax: 180, angleStep: 2,
               scaleMin: 0.9, scaleMax: 1.1, scaleSteps: 6,

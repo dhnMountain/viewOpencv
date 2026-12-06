@@ -425,6 +425,63 @@ http::response<http::string_body> Server::route(const http::request<http::string
             return makeJson(r, r.value("ok", false) ? 200 : 400);
         }
 
+        // 手工标定取点：在给定 ROI 内找圆/亮斑中心，返回全图像素坐标。
+        if (path == "/api/calib/point" && method == http::verb::post) {
+            const json body = json::parse(req.body());
+            cv::Mat src = session_.sourceImage();
+            if (src.empty()) return makeJson({{"ok", false}, {"error", "当前没有图像"}}, 400);
+            const int x = cvRound(body.value("x", 0.0));
+            const int y = cvRound(body.value("y", 0.0));
+            const int w = cvRound(body.value("w", 0.0));
+            const int h = cvRound(body.value("h", 0.0));
+            cv::Rect roi(x, y, w, h);
+            roi &= cv::Rect(0, 0, src.cols, src.rows);
+            if (roi.width < 6 || roi.height < 6)
+                return makeJson({{"ok", false}, {"error", "ROI 太小"}}, 400);
+            cv::Mat gray;
+            if (src.channels() == 3) cv::cvtColor(src, gray, cv::COLOR_BGR2GRAY);
+            else gray = src;
+            const cv::Mat patch = gray(roi);
+            std::vector<cv::Vec3f> circles;
+            cv::HoughCircles(patch, circles, cv::HOUGH_GRADIENT, 1.2,
+                             std::max(6, std::min(roi.width, roi.height) / 3),
+                             100, 15, 3, std::max(roi.width, roi.height) / 2);
+            if (!circles.empty()) {
+                int best = 0;
+                double bestD = 1e30;
+                const double cx = roi.width * 0.5, cy = roi.height * 0.5;
+                for (int i = 0; i < static_cast<int>(circles.size()); ++i) {
+                    const double d = std::hypot(circles[i][0] - cx, circles[i][1] - cy);
+                    if (d < bestD) { bestD = d; best = i; }
+                }
+                return makeJson({{"ok", true},
+                                 {"x", roi.x + circles[best][0]},
+                                 {"y", roi.y + circles[best][1]},
+                                 {"r", circles[best][2]},
+                                 {"mode", "hough"}});
+            }
+            cv::Mat bin;
+            cv::threshold(patch, bin, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
+            std::vector<std::vector<cv::Point>> contours;
+            cv::findContours(bin, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+            int best = -1;
+            double bestArea = 0.0;
+            for (int i = 0; i < static_cast<int>(contours.size()); ++i) {
+                const double area = cv::contourArea(contours[i]);
+                if (area > bestArea) { bestArea = area; best = i; }
+            }
+            if (best < 0 || bestArea < 8.0)
+                return makeJson({{"ok", false}, {"error", "ROI 内未找到圆/亮斑"}}, 400);
+            const cv::Moments m = cv::moments(contours[best]);
+            if (m.m00 < 1e-6)
+                return makeJson({{"ok", false}, {"error", "ROI 内亮斑无效"}}, 400);
+            return makeJson({{"ok", true},
+                             {"x", roi.x + m.m10 / m.m00},
+                             {"y", roi.y + m.m01 / m.m00},
+                             {"r", std::sqrt(bestArea / CV_PI)},
+                             {"mode", "centroid"}});
+        }
+
         if (path == "/api/calib/plane" && method == http::verb::post) {
             json body = json::parse(req.body());
             std::string id = body.value("id", body.value("name", "default"));

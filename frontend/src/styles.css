@@ -877,3 +877,20 @@ html.dark {
 .gen-progress .el-progress__text { color: #dfe4ee; font-size: 13px !important; }
 .gen-stage { margin: 14px 0 6px; min-height: 18px; font-size: 13px; color: #dfe4ee; }
 .gen-hint { margin: 0; font-size: 11.5px; color: #7d8798; line-height: 1.65; }
+
+/* 平面标定点取点对话框：点击 / ROI 拖框 */
+.pick-wrap { position: relative; display: inline-block; max-width: 100%; margin: 0 auto; }
+.pick-wrap img {
+  display: block; max-width: 100%; max-height: 60vh; cursor: crosshair;
+  border: 1px solid #333; user-select: none;
+}
+.pick-roi {
+  position: absolute; border: 1px dashed #3ddc97;
+  background: rgba(61, 220, 151, .14); pointer-events: none;
+  box-sizing: border-box;
+}
+.pick-busy {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  padding: 6px 12px; border-radius: 6px; background: rgba(12, 15, 20, .85);
+  color: #3ddc97; font-size: 12px;
+}

@@ -23,6 +23,7 @@ public:
         static OpInfo i{"robot_output", "机器人输出（模拟）", "通信",
                         {mkStr("poseSource", "位姿来源节点", "", true),
                          mkInt("poseIndex", "位姿序号", 0, 99, 0),
+                         mkStr("gateSource", "判定来源节点（可选）", ""),
                          mkEnum("format", "报文格式", {"json", "ascii"}, "json", true),
                          mkEnum("angleMode", "角度输出", {"360", "signed"}, "360", true),
                          mkFloat("angleOffset", "角度补偿 °", -180.0, 180.0, 0.0, 1.0),
@@ -34,6 +35,7 @@ public:
     void setParams(const json& p) override {
         poseSource_ = pStr(p, "poseSource", "");
         poseIndex_ = pInt(p, "poseIndex", 0, 0, 99);
+        gateSource_ = pStr(p, "gateSource", "");
         format_ = pStr(p, "format", "json");
         angleMode_ = pStr(p, "angleMode", "360");
         angleOffset_ = pNum(p, "angleOffset", 0.0, -180.0, 180.0);
@@ -108,9 +110,14 @@ public:
             ctx["results"].contains(source)) {
             sourceOk = ctx["results"][source].value("ok", true);
         }
+        bool gateOk = true;
+        if (!gateSource_.empty() && ctx.contains("results") &&
+            ctx["results"].is_object() && ctx["results"].contains(gateSource_)) {
+            gateOk = ctx["results"][gateSource_].value("ok", true);
+        }
         const bool valid = std::isfinite(x) && std::isfinite(y) &&
                            std::isfinite(angle) && std::isfinite(angle360);
-        const bool ok = valid && (!requireOk_ || sourceOk);
+        const bool ok = valid && gateOk && (!requireOk_ || sourceOk);
         const double score = p.value("score", 1.0);
         ++seq_;
 
@@ -149,6 +156,8 @@ public:
         stats["unit"] = unit;
         stats["frame"] = frame;
         stats["source"] = shownSource;
+        stats["gateSource"] = gateSource_;
+        stats["gateOk"] = gateOk;
         stats["format"] = format_;
         stats["payload"] = payload;
         stats["bytes"] = static_cast<int>(payload.size());
@@ -195,6 +204,7 @@ private:
 
     std::string poseSource_;
     int poseIndex_ = 0;
+    std::string gateSource_;
     std::string format_ = "json";
     std::string angleMode_ = "360";
     double angleOffset_ = 0.0;

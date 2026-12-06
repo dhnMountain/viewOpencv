@@ -39,6 +39,22 @@ const planeResult = ref(null)
 const planePickOpen = ref(false)
 const planePickSrc = ref('')
 const planePickStamp = ref(0)
+const planePickMode = ref('click')       // click | roi
+const planePickRoi = ref(null)
+const planePickDrag = ref(null)
+const planePickNatural = ref({ w: 0, h: 0 })
+const planePickBusy = ref(false)
+const planePickRoiStyle = computed(() => {
+  const r = planePickRoi.value
+  const n = planePickNatural.value
+  if (!r || !n.w || !n.h) return {}
+  return {
+    left: (r.x / n.w * 100) + '%',
+    top: (r.y / n.h * 100) + '%',
+    width: (r.w / n.w * 100) + '%',
+    height: (r.h / n.h * 100) + '%'
+  }
+})
 
 function newPlanePoint() {
   return { u: 0, v: 0, x: 0, y: 0 }
@@ -311,11 +327,79 @@ async function removePlaneCalib(c) {
 function openPlanePicker() {
   planePickStamp.value = Date.now()
   planePickSrc.value = '/api/source/image?v=' + planePickStamp.value
+  planePickMode.value = 'click'
+  planePickRoi.value = null
+  planePickDrag.value = null
   planePickOpen.value = true
 }
 
-function onPlanePick(e) {
+function naturalPoint(e) {
+  const img = e.currentTarget
+  const rect = img.getBoundingClientRect()
+  if (!img.naturalWidth || !rect.width) return null
+  return {
+    x: (e.clientX - rect.left) * img.naturalWidth / rect.width,
+    y: (e.clientY - rect.top) * img.naturalHeight / rect.height
+  }
+}
+
+function onPickImgLoad(e) {
   const img = e.target
+  planePickNatural.value = { w: img.naturalWidth || 0, h: img.naturalHeight || 0 }
+}
+
+function onPickDown(e) {
+  if (planePickMode.value !== 'roi' || e.button !== 0) return
+  const p = naturalPoint(e)
+  if (!p) return
+  planePickDrag.value = p
+  planePickRoi.value = { x: p.x, y: p.y, w: 0, h: 0 }
+  e.preventDefault()
+}
+
+function onPickMove(e) {
+  if (!planePickDrag.value) return
+  const p = naturalPoint(e)
+  if (!p) return
+  const s = planePickDrag.value
+  planePickRoi.value = {
+    x: Math.min(s.x, p.x), y: Math.min(s.y, p.y),
+    w: Math.abs(p.x - s.x), h: Math.abs(p.y - s.y)
+  }
+}
+
+async function onPickUp(e) {
+  if (!planePickDrag.value) return
+  const r = planePickRoi.value
+  planePickDrag.value = null
+  if (!r || r.w < 4 || r.h < 4) return
+  planePickBusy.value = true
+  try {
+    const res = await api.post('/api/calib/point', {
+      x: r.x, y: r.y, w: r.w, h: r.h
+    })
+    planePoints.value.push({
+      u: Math.round(res.x * 100) / 100,
+      v: Math.round(res.y * 100) / 100,
+      x: 0, y: 0
+    })
+    ElMessage.success(`ROI 圆心 (${Number(res.x).toFixed(1)}, ${Number(res.y).toFixed(1)})`)
+  } catch (err) {
+    ElMessage.error(err.message)
+  } finally {
+    planePickBusy.value = false
+    planePickRoi.value = null
+  }
+}
+
+function onPickLeave() {
+  planePickDrag.value = null
+  planePickRoi.value = null
+}
+
+function onPlanePick(e) {
+  if (planePickMode.value !== 'click') return
+  const img = e.currentTarget
   const rect = img.getBoundingClientRect()
   if (!img.naturalWidth || !rect.width) return
   const u = (e.clientX - rect.left) * img.naturalWidth / rect.width
@@ -675,14 +759,27 @@ watch(tab, (v) => {
 
     <el-dialog v-model="planePickOpen" title="从当前图像取点" width="760px" append-to-body>
       <div class="sys-hint">
-        点击图像取点，图像坐标会自动追加到表格；然后填写该点对应的世界坐标（mm / 机器人坐标）。
+        点击取点：直接点图像；ROI 找圆心：在标定圆上拖一个框，自动识别圆心。
+        图像坐标会自动追加到表格，然后填写对应的世界坐标（mm / 机器人坐标）。
       </div>
-      <img
-        :src="planePickSrc"
-        alt="当前图像"
-        style="max-width:100%;max-height:60vh;display:block;margin:10px auto;cursor:crosshair;border:1px solid #333"
-        @click="onPlanePick"
-      />
+      <el-radio-group v-model="planePickMode" size="small" style="margin:10px 0">
+        <el-radio-button label="click">点击取点</el-radio-button>
+        <el-radio-button label="roi">ROI 找圆心</el-radio-button>
+      </el-radio-group>
+      <div class="pick-wrap">
+        <img
+          :src="planePickSrc"
+          alt="当前图像"
+          @load="onPickImgLoad"
+          @click="onPlanePick"
+          @mousedown="onPickDown"
+          @mousemove="onPickMove"
+          @mouseup="onPickUp"
+          @mouseleave="onPickLeave"
+        />
+        <div v-if="planePickRoi" class="pick-roi" :style="planePickRoiStyle"></div>
+        <div v-if="planePickBusy" class="pick-busy">识别中…</div>
+      </div>
     </el-dialog>
   </el-drawer>
 </template>

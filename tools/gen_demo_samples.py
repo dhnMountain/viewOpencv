@@ -236,6 +236,18 @@ cd.ellipse([450 - 64, 300 - 64, 450 + 64, 300 + 64], fill=(45, 47, 52))
 cd.ellipse([610 - 24, 300 - 24, 610 + 24, 300 + 24], fill=(45, 47, 52))
 save_scene("circleangle", ca)
 
+# 手动标定 + 特征匹配示例：四角白色圆标定标记 + 3 个特征目标。
+# 图像四角 (100,100)/(800,100)/(800,500)/(100,500) 对应世界 80x50 mm。
+mc = noisy_bg((42, 44, 48), 2, 42, size=(900, 600))
+md = ImageDraw.Draw(mc)
+for cx, cy in ((100, 100), (800, 100), (800, 500), (100, 500)):
+    md.ellipse([cx - 15, cy - 15, cx + 15, cy + 15],
+               fill=(245, 246, 248), outline=(20, 20, 22), width=2)
+mcm = feature_badge()
+for x, y in ((230, 250), (390, 250), (550, 250)):
+    mc.paste(mcm, (x, y))
+save_pair("manualcalib", mc, mcm)
+
 m = blue_target()
 save_pair("backproject", paste_targets(noisy_bg((62, 62, 64), 4, 3), m, 3), m)
 

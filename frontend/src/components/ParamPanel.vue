@@ -191,6 +191,13 @@ const poseSources = computed(() => {
                  allowed.has(n.data.op))
     .map(n => ({ id: n.id, title: n.data.title || n.data.op }))
 })
+const gateSources = computed(() => {
+  if (!node.value || node.value.data.op !== 'robot_output') return []
+  return nodes.value
+    .filter(n => n.id !== node.value.id && n.type !== 'source' &&
+                 n.data.op === 'condition')
+    .map(n => ({ id: n.id, title: n.data.title || n.data.op }))
+})
 
 // 几何测量的来源下拉：按字段前缀区分直线/圆/点，并按算子能力过滤。
 function geometrySourceKind(p) {
@@ -731,6 +738,22 @@ function remove() {
                 <el-option label="最近写入位姿的节点" value="" />
                 <el-option
                   v-for="s in poseSources"
+                  :key="s.id"
+                  :label="`${s.id} · ${s.title}`"
+                  :value="s.id"
+                />
+              </el-select>
+
+              <el-select
+                v-else-if="p.key === 'gateSource'"
+                size="small"
+                :model-value="node.data.params[p.key] || ''"
+                placeholder="不启用判定门控"
+                @update:model-value="v => set(p.key, v)"
+              >
+                <el-option label="不启用判定门控" value="" />
+                <el-option
+                  v-for="s in gateSources"
                   :key="s.id"
                   :label="`${s.id} · ${s.title}`"
                   :value="s.id"

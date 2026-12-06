@@ -1836,13 +1836,14 @@ K-means 把图像量化为 K 种主色，用于色板提取与区域粗分割。
 | 参数 | 说明 | 默认 |
 |---|---|---|
 | `poseSource` / `poseIndex` | 位姿来源节点/序号；可选 `calib_transform`（世界坐标）或定位节点（像素坐标） | 空 / 0 |
+| `gateSource` | 可选条件判定节点；其 `ok=false` 时输出 `ok=0`（`gateOk` 进入 stats） | 空 |
 | `format` | `json` / `ascii` | `json` |
 | `angleMode` | `360`（0~360） / `signed`（-180~180） | `360` |
 | `angleOffset` | 角度补偿 | 0 |
 | `requireOk` | 上游 `ok=false` 时把 `ok` 置 0 | false |
 | `draw` | 在结果图左上角绘制 `MOCK TX` 状态 | true |
 
-输出：`sent`、`simulated`、`seq`、`valid`、`ok`、`x/y/angle/angle360`、`unit`、`frame`（`world`/`image`）、`source`、`payload`、`bytes`。`poseSource` 优先读 `ctx.worldPoses`，没有则读 `ctx.poses`；世界坐标附带 mm 单位，像素位姿标记 `unit=px`。
+输出：`sent`、`simulated`、`seq`、`valid`、`ok`、`gateOk`、`x/y/angle/angle360`、`unit`、`frame`（`world`/`image`）、`source`、`gateSource`、`payload`、`bytes`。`poseSource` 优先读 `ctx.worldPoses`，没有则读 `ctx.poses`；世界坐标附带 mm 单位，像素位姿标记 `unit=px`。`gateSource` 用于把条件判定串进输出门控。
 
 JSON payload：
 
@@ -2360,8 +2361,11 @@ POST   /api/calib/plane/solve           2/3/4/N 点求解
 POST   /api/calib/plane                 保存标定
 POST   /api/calib/plane/{id}/validate   校验点残差
 DELETE /api/calib/plane/{id}            删除
+POST   /api/calib/point                 ROI 内找圆心/亮斑质心（手动标定取点）
 GET    /api/source/image                当前数据源原图（取点用）
 ```
+
+「平面标定」页的取点对话框支持两种方式：**点击取点**直接点图像；**ROI 找圆心**在标定圆上拖框，后端在 ROI 内用 HoughCircles/亮斑质心返回全图圆心坐标。内置示例「手动标定·特征匹配输出」用四个白圆和世界 80×50 mm 演示该流程。
 
 求解模式：`auto`（2点相似/3点仿射/4点以上单应）、`similarity`、`affine`、`homography`。输出矩阵/RMS/最大残差/逐点残差/尺度/旋转。2点只适用相机垂直、无透视场景；4点以上单应可处理透视，但要求点共面。
 
