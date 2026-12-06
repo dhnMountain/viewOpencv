@@ -3,6 +3,8 @@
 > 面向 **Vision Node**（节点式 OpenCV 视觉应用）
 > OpenCV 5.0.0 · 后端 C++17 · 前端 Vue 3 + Vue Flow
 > 文档版本：2026-12-02（v0.6）
+>
+> 轮廓匹配、灰度面积、颜色面积、宽度测量、特征有无、斑点计数、灰度比对、颜色有无的流程、示例和逐参数调参说明，见 [vision-operator-workflows.md](vision-operator-workflows.md)。
 
 ---
 
