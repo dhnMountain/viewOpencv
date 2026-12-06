@@ -144,14 +144,14 @@ public:
         const double v = top.value("yPx", 0.0);
         cv::drawMarker(canvas, cv::Point(static_cast<int>(std::lround(u)),
                                          static_cast<int>(std::lround(v))),
-                       cv::Scalar(0, 255, 255), cv::MARKER_CROSS, 14, 1, cv::LINE_AA);
+                       accentColor(), cv::MARKER_CROSS, 14, 1, cv::LINE_AA);
         const double shown = top.value("angleWorld", 0.0);
         const double rr = shown * CV_PI / 180.0;
         const cv::Point2f p0(static_cast<float>(u), static_cast<float>(v));
         const cv::Point2f p1 = p0 + cv::Point2f(
             static_cast<float>(std::cos(rr) * 44.0),
             static_cast<float>(std::sin(rr) * 44.0));
-        cv::arrowedLine(canvas, p0, p1, cv::Scalar(0, 255, 255), 2,
+        cv::arrowedLine(canvas, p0, p1, accentColor(), 2,
                         cv::LINE_AA, 0, 0.25);
         std::ostringstream oss;
         oss.setf(std::ios::fixed);
@@ -164,7 +164,7 @@ public:
         const int ty = std::clamp(static_cast<int>(p0.y) + 28, 18,
                                   std::max(18, canvas.rows - 6));
         drawTag(canvas, cv::Point(tx, ty), oss.str(),
-                cv::Scalar(0, 230, 255), 0.55);
+                accentColor(), 0.55);
         out = canvas;
     }
 

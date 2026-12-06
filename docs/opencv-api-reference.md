@@ -2332,6 +2332,7 @@ VisionMaster 高精度/特征匹配的简化入口：底层复用 `feature_match
 - `POST /api/examples/angle-motion`：每次生成 360 帧 1280×800 旋转直角件 PNG（`data/sequences/angle_motion_360`）和 10fps MP4（`data/videos`），逐帧 `ground_truth.json`。内置「角度定位·旋转直角件」使用 `searchMode=auto`、`mode=single`，实测 360/360 帧命中，最大误差 `0.0202°`、平均 `0.0058°`、RMS ≤`0.0961px`。
 - `POST /api/examples/bisector-motion`：每次生成 360 帧 1280×800 的 90° 亮楔形整周旋转 PNG（`data/sequences/bisector_motion_360`）和 10fps MP4。场景整体偏 -45°，第 0 帧两条边为 -45°/+45°，角平分线初始值为 0°。内置「角度定位·旋转角平分线」使用 `searchMode=auto`、`mode=two_line`、`outputMode=bisector`、`bisectorSide=bright`，实测 360/360 帧命中，最大误差 `0.0173°`、平均 `0.0060°`、RMS ≤`0.1132px`、48/48 内点。
 - `POST /api/examples/circle-angle-motion`：每次生成 360 帧 1280×800 的双圆孔矩形件整周旋转 PNG（`data/sequences/circle_angle_motion_360`）和 10fps MP4。大圆 r64、小圆 r24，大圆→小圆圆心向量定义角度；第 0 帧小圆在右侧、角度 0°。内置「圆角度标定·旋转」使用 `searchMode=circle`，HoughCircles + 72 条径向卡尺精修；实测 360/360 帧命中，最大误差 `0.0230°`、平均 `0.0045°`。另有静态图片示例「圆角度标定·图片」。
+- `POST /api/examples/feature-motion`：每次生成 360 帧 1280×800、10fps MP4，每帧 4 个不规则四边形（角度按 5° 步进、位置各不相同），帧存 `data/sequences/feature_motion_360`，同目录输出 `mark.png` 和逐帧 `ground_truth.json`。返回模板资产 `asset`。内置「多目标特征匹配·旋转」用 `feature_match`（angle ±180°/step 5、scale 1.0、expectedCount=4）→ 条件判定（count==4）→ 机器人输出；实测 360/360 帧 4/4 命中，平均 60.9 ms/帧、最大 67.9 ms。
 - `tools/verify_angle_motion.py --example angle|bisector|circle` 可逐帧运行 `test_measure` 并与真值对比。
 
 #### 标定转换 `calib_transform`

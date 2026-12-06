@@ -575,6 +575,29 @@ const DEMO_SCHEMES = [
               format: 'json', angleMode: '360', angleOffset: 0,
               requireOk: true, draw: true } }
     ] },
+  { key: 'feature_motion', name: '多目标特征匹配·旋转', op: 'feature_match',
+    backendVideo: true, videoApi: '/api/examples/feature-motion',
+    videoProgressApi: '/api/examples/feature-motion/progress',
+    templateName: '示例·多目标特征模板',
+    params: { matchMode: 'precise', minScore: 0.5, maxCount: 8, overlap: 60,
+              angleMin: -180, angleMax: 180, angleStep: 5,
+              scaleMin: 1.0, scaleMax: 1.0, scaleSteps: 1,
+              roiX: 0, roiY: 0, roiW: 100, roiH: 100, searchMode: 'roi',
+              expectedCount: 4, polarity: 'ignore', contrast: 30, feature: 1,
+              thresholdMode: 'manual', speed: 4, sort: 'xy', subpixel: true,
+              judgeEnable: true, judgeField: 'count', judgeOp: 'eq',
+              judgeLow: 4, judgeHigh: 4,
+              draw: true, drawPoints: true, drawCenter: false,
+              drawAngle: true, drawIndex: true },
+    hint: '每次生成 360 帧、10fps：每帧 4 个不规则四边形，角度和位置各不相同，期望匹配 4 个',
+    chain: [
+      { op: 'condition', params: { source: 'n2', field: 'count',
+              op: 'expectedCount', low: 4, draw: true } },
+      { op: 'robot_output', params: {
+              poseSource: 'n2', gateSource: 'n3', poseIndex: 0,
+              format: 'json', angleMode: '360', angleOffset: 0,
+              requireOk: true, draw: true } }
+    ] },
   { key: 'contour',    sampleKey: 'contour1280center', name: '轮廓匹配',   op: 'contour_match',
     params: { angleMin: -180, angleMax: 180, angleStep: 2,
               scaleMin: 0.9, scaleMax: 1.1, scaleSteps: 6,
@@ -1069,7 +1092,7 @@ async function generateDemo(key) {
     const tpl = d.noTemplate
       ? null
       : (videoAsset
-          ? { id: videoAsset, name: '示例·运动视频轮廓' }
+          ? { id: videoAsset, name: d.templateName || '示例·运动视频轮廓' }
           : await registerSampleTemplate(sampleKey))
     await loadSource()
 

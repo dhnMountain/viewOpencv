@@ -771,7 +771,9 @@ VisionMaster 的「特征匹配」是边缘特征模板匹配（建模 ROI 学�
 - 角度定位新增 `searchMode=caliper/auto`、`angleRange=360`、`angle360` 输出；自动模式用亮侧定向解决单线 180° 歧义。结果绘制改为绿色拟合线/方向箭头、左上角黑底绿字标签，视频分辨率提升到 1280×800。
 - 自动双线与角平分线：`searchMode=auto + mode=two_line` 自动找两条不同方向的最长直线，分别卡尺精修；`outputMode=bisector` + `bisectorSide=bright/dark` 在四条平分线方向中采样选亮侧/暗侧，输出连续 0~360° 角。新增 `/api/examples/bisector-motion`：每次生成 360 帧 1280×800、10fps 的 90° 亮楔形整周旋转视频（`data/sequences/bisector_motion_360`）。场景整体偏 -45°，第 0 帧两条边为 -45°/+45°，角平分线初始值为 0°，随后连续转到 359°。实测 360/360 帧命中，最大误差 `0.0173°`、平均 `0.0060°`、RMS ≤`0.1132px`、48/48 内点；内置「角度定位·旋转角平分线」。
 - 圆角度标定：`searchMode=circle` 用 HoughCircles 找圆，再用 72 条径向卡尺精修圆心/半径；选最大圆 A 和明显更小的圆 B，用 A→B 圆心向量定义 0~360° 有向角。新增静态图片示例「圆角度标定·图片」（`ex-circleangle-scene.png`，大圆 r64 + 右侧小圆 r24，角度 0°）和视频示例「圆角度标定·旋转」；`/api/examples/circle-angle-motion` 每次生成 360 帧 1280×800、10fps（`data/sequences/circle_angle_motion_360`）。实测 360/360 帧命中，最大误差 `0.0230°`、平均 `0.0045°`；`tools/verify_angle_motion.py --example circle` 可复验。
-- 运动视频生成接口：`POST /api/examples/angle-motion` / `POST /api/examples/bisector-motion`，各自进度接口；每次点击示例都会重新生成帧和 MP4，旧视频尽量清理。前端「生成示例」已支持按 `videoApi/videoProgressApi` 切换不同视频示例。`tools/verify_angle_motion.py --example angle|bisector` 可一键重新生成并逐帧复验。
+- 运动视频生成接口：`POST /api/examples/angle-motion` / `POST /api/examples/bisector-motion` / `POST /api/examples/circle-angle-motion` / `POST /api/examples/feature-motion`，各自进度接口；每次点击示例都会重新生成帧和 MP4，旧视频尽量清理。前端「生成示例」已支持按 `videoApi/videoProgressApi` 切换不同视频示例。`tools/verify_angle_motion.py --example angle|bisector` 可一键重新生成并逐帧复验。
+- 多目标特征匹配视频：`POST /api/examples/feature-motion` 每次生成 360 帧 1280×800、10fps，每帧 4 个不规则四边形，角度按 5° 步进且四者互不相同，位置围绕四个区域漂移；同一次绘制生成 `mark.png` 模板并注册为「示例·多目标特征模板」。内置「多目标特征匹配·旋转」用 `feature_match`（±180°/step 5、固定尺度、expectedCount=4）→ 条件判定（count==4）→ 机器人输出；实测 360/360 帧 4/4 命中，平均 60.9 ms/帧、最大 67.9 ms。
+- 标定转换绘制：十字标记、方向箭头和坐标标签由黄色改为绿色 `accentColor()`，与特征匹配框颜色一致。
 
 位姿层：
 

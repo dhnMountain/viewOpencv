@@ -4,6 +4,7 @@
 #include "bisector_motion.h"
 #include "circle_angle_motion.h"
 #include "contour_motion.h"
+#include "feature_motion.h"
 #include "engine/ops.h"
 #include "plane_calib.h"
 #include "probe.h"
@@ -727,6 +728,53 @@ http::response<http::string_body> Server::route(const http::request<http::string
             st["framesDir"] = gen.framesDir;
             st["generatedFrames"] = gen.frameCount;
             st["generatedObjects"] = 1;
+            st["fps"] = gen.fps;
+            return makeJson(st);
+        }
+
+        // 多目标不规则矩形运动视频：360 帧，每帧 4 个目标，10fps MP4。
+        if (path == "/api/examples/feature-motion/progress" &&
+            method == http::verb::get) {
+            return makeJson(examples::motionProgressJson());
+        }
+
+        if (path == "/api/examples/feature-motion" && method == http::verb::post) {
+            static std::mutex genMutex;
+            std::lock_guard<std::mutex> lk(genMutex);
+            examples::MotionVideoResult gen = examples::generateFeatureMotion(dataRoot_);
+            if (!gen.ok) {
+                return makeJson({{"ok", false}, {"error", gen.error}}, 500);
+            }
+            // 视频里的目标与模板由同一次绘制生成，保证边缘模型一致。
+            const std::string tplName = "示例·多目标特征模板";
+            std::string assetId;
+            for (const auto& a : AssetStore::instance().list()) {
+                if (a.value("name", "") == tplName) {
+                    assetId = a.value("id", "");
+                    break;
+                }
+            }
+            if (assetId.empty()) {
+                std::string aerr;
+                if (!AssetStore::instance().add(tplName, "内置示例", gen.markTemplate,
+                                                aerr, assetId)) {
+                    return makeJson({{"ok", false}, {"error", aerr}}, 500);
+                }
+            }
+            std::string verr;
+            if (!session_.openVideo(gen.videoPath, verr)) {
+                return makeJson({{"ok", false}, {"error", verr}}, 500);
+            }
+            pushFrame();
+            json st = session_.sourceState();
+            st["ok"] = true;
+            st["video"] = gen.videoPath;
+            st["videoName"] = gen.videoName;
+            st["framesDir"] = gen.framesDir;
+            st["template"] = gen.templatePath;
+            st["asset"] = assetId;
+            st["generatedFrames"] = gen.frameCount;
+            st["generatedObjects"] = gen.objectCount;
             st["fps"] = gen.fps;
             return makeJson(st);
         }
