@@ -1980,9 +1980,14 @@ HSV 颜色范围 → 面积占比 → present/absent。
 | `angleMin/angleMax/angleStep` | 角度范围/步长 | -180/180/4 |
 | `scaleMin/scaleMax/scaleSteps` | 尺度范围/档数 | 1/1/1 |
 
-输出：`present`、`hit`、`ok`、`judgeValue`、`judgeField`、`judgeOp`、`judgeLow`、`judgeReason`、`count`、`expectedCount`、`bestScore`、`items[]`。
+输出：`present`、`hit`、`ok`、`judgeValue`、`judgeField`、`judgeOp`、`judgeLow`、`judgeReason`、`count`、`expectedCount`、`missingCount`、`presentRatio`、`bestScore`、`items[]`。
 
-示例：3 个零件，2 个有 logo、1 个缺失；`expectedCount=3` → count=2、present=false、ok=false；`hit` 同步为 NG。
+示例：
+
+- 全有：3 个零件都有 logo，`expectedCount=3` → count=3、missing=0、present=true、OK。
+- 缺一个：第 3 个零件缺 logo，`expectedCount=3` → count=2、missing=1、presentRatio=0.667、NG。
+- 单件：ROI 只框一个零件，`expectedCount=1` → count=1、present=true、OK；这是 VisionMaster 特征匹配做“有无”最常见的用法。
+- 原示例之所以 NG，是因为样本故意缺了第 3 个 logo，且 `expectedCount=3`，不是算法误判。
 
 #### 宽度测量 `width_measure`
 

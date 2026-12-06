@@ -319,18 +319,27 @@ for i, color in enumerate(blob_colors):
 bcd.ellipse([596, 24, 600, 28], fill=(0, 0, 0))
 save_scene("colorblob", blob_color_scene)
 
-# 特征有无：3 个白色零件，2 个有 logo，1 个缺失
+# 特征有无：3 个白色零件；OK 场景 3 个都有 logo，NG 场景缺第 3 个
 fp_mark = Image.new("RGB", (60, 60), (255, 255, 255))
 fmd = ImageDraw.Draw(fp_mark)
 fmd.rectangle([14, 14, 45, 22], fill=(0, 0, 0))
 fmd.rectangle([14, 26, 22, 46], fill=(0, 0, 0))
-fp_scene = Image.new("RGB", (W, H), (80, 80, 80))
-fsd = ImageDraw.Draw(fp_scene)
-for x in (100, 270, 440):
-    fsd.rectangle([x, 150, x + 99, 249], fill=(255, 255, 255))
-fp_scene.paste(fp_mark, (120, 170))
-fp_scene.paste(fp_mark, (290, 170))
-save_pair("featurepresence", fp_scene, fp_mark)
+
+
+def feature_presence_scene(with_third):
+    im = Image.new("RGB", (W, H), (80, 80, 80))
+    d = ImageDraw.Draw(im)
+    for x in (100, 270, 440):
+        d.rectangle([x, 150, x + 99, 249], fill=(255, 255, 255))
+    im.paste(fp_mark, (120, 170))
+    im.paste(fp_mark, (290, 170))
+    if with_third:
+        im.paste(fp_mark, (460, 170))
+    return im
+
+
+save_pair("featurepresence", feature_presence_scene(True), fp_mark)
+save_pair("featurepresence-missing", feature_presence_scene(False), fp_mark)
 
 # 宽度测量：深色底，中央 80px 白色竖条
 width_scene = Image.new("RGB", (W, H), (30, 30, 30))

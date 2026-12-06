@@ -717,7 +717,20 @@ VM/HALCON 对应语义：HALCON `check_difference` 使用 `DiffLowerBound/DiffUp
 - 黑/白仍用 S/V 约束：黑 `V≤50`，白 `S≤40 && V≥220`；背景灰色不会误判。
 - 原「颜色有无·绿盖」示例保留，兼容旧样本。
 
-### 12.13 后续（P3 剩余）
+### 12.13 特征有无示例重构（2026-12-06）
+
+原示例：3 个零件、2 个有 logo、1 个缺失，`expectedCount=3` → count=2、present=false、NG。这是刻意演示“缺特征”，不是误判。
+
+本轮：
+
+- 样本拆为 `featurepresence`（3/3 有 logo）和 `featurepresence-missing`（缺第 3 个）。
+- 新增「特征有无·全部」→ 3/3、OK。
+- 新增「特征有无·缺一个」→ 2/3、missingCount=1、NG。
+- 新增「特征有无·单件」→ ROI 只框一个零件，expectedCount=1、OK；对应 VM 特征匹配最常用的单件有无用法。
+- 输出补充 `missingCount`、`presentRatio`，便于下游判定。
+- 当前实现仍是“轮廓匹配 + 命中个数 + expectedCount”，没有 VM 的边缘学习/DL 有无检测；后者作为后续扩展。
+
+### 12.14 后续（P3 剩余）
 
 - 卡尺/ROI 位置跟随（读取 `ctx.poses` 做坐标变换）。
 - 相机标定接入 mm 当量（当前仍手动 `mmPerPixel`）。

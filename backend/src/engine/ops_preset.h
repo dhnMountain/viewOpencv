@@ -539,6 +539,7 @@ public:
         const int count = sub.value("count", 0);
         const double best = sub.value("best", 0.0);
         const bool present = count >= expectedCount_;
+        const int missing = std::max(0, expectedCount_ - count);
         stats["present"] = present;
         stats["hit"] = present;
         stats["ok"] = present;
@@ -551,6 +552,9 @@ public:
                                std::to_string(expectedCount_);
         stats["count"] = count;
         stats["expectedCount"] = expectedCount_;
+        stats["missingCount"] = missing;
+        stats["presentRatio"] = expectedCount_ > 0
+            ? static_cast<double>(count) / expectedCount_ : 0.0;
         stats["bestScore"] = best;
         if (sub.contains("items")) stats["items"] = sub["items"];
         if (sub.contains("error")) stats["error"] = sub["error"];
