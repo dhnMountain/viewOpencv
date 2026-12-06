@@ -728,6 +728,7 @@ VM/HALCON 对应语义：HALCON `check_difference` 使用 `DiffLowerBound/DiffUp
 - 新增「特征有无·缺一个」→ 2/3、missingCount=1、NG。
 - 新增「特征有无·单件」→ ROI 只框一个零件，expectedCount=1、OK；对应 VM 特征匹配最常用的单件有无用法。
 - 输出补充 `missingCount`、`presentRatio`，便于下游判定。
+- 新增 `drawPoints`（默认 true）和 `pointRadius`（默认 2）：把 `ContourMatchOp` 匹配到的特征点以橙色点叠加到结果图，绿色轮廓显示匹配区域，避免只看到 PRESENT/MISSING 文字却无法确认特征点。
 - 当前实现仍是“轮廓匹配 + 命中个数 + expectedCount”，没有 VM 的边缘学习/DL 有无检测；后者作为后续扩展。
 
 ### 12.14 后续（P3 剩余）

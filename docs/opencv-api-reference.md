@@ -1979,8 +1979,10 @@ HSV 颜色范围 → 面积占比 → present/absent。
 | `expectedCount` | 期望命中个数 | 1 |
 | `angleMin/angleMax/angleStep` | 角度范围/步长 | -180/180/4 |
 | `scaleMin/scaleMax/scaleSteps` | 尺度范围/档数 | 1/1/1 |
+| `drawPoints` | 绘制匹配到的特征点 | true |
+| `pointRadius` | 特征点半径 px | 2 |
 
-输出：`present`、`hit`、`ok`、`judgeValue`、`judgeField`、`judgeOp`、`judgeLow`、`judgeReason`、`count`、`expectedCount`、`missingCount`、`presentRatio`、`bestScore`、`items[]`。
+输出：`present`、`hit`、`ok`、`judgeValue`、`judgeField`、`judgeOp`、`judgeLow`、`judgeReason`、`count`、`expectedCount`、`missingCount`、`presentRatio`、`bestScore`、`items[]`。`items[].points` 为匹配特征点坐标；`drawPoints=true` 时在结果图上用橙色点叠加显示，便于确认特征是否真正匹配到。
 
 示例：
 

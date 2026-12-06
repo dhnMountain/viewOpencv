@@ -497,7 +497,9 @@ public:
                          mkFloat("scaleMin", "最小尺度", 0.1, 10.0, 1.0, 0.01),
                          mkFloat("scaleMax", "最大尺度", 0.1, 10.0, 1.0, 0.01),
                          mkInt("scaleSteps", "尺度档数", 1, 64, 1),
-                         mkBool("draw", "绘制", true)}};
+                         mkBool("draw", "绘制", true),
+                         mkBool("drawPoints", "绘制特征点", true),
+                         mkInt("pointRadius", "特征点半径 px", 1, 6, 2)}};
         return i;
     }
     void setParams(const json& p) override {
@@ -515,6 +517,8 @@ public:
         scaleMax_ = pNum(p, "scaleMax", 1.0, 0.1, 10.0);
         scaleSteps_ = pInt(p, "scaleSteps", 1, 1, 64);
         draw_ = pBool(p, "draw", true);
+        drawPoints_ = pBool(p, "drawPoints", true);
+        pointRadius_ = pInt(p, "pointRadius", 2, 1, 6);
     }
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
         ContourMatchOp inner;
@@ -531,7 +535,7 @@ public:
             {"modelX", 50}, {"modelY", 50},
             {"roiX", roiX_}, {"roiY", roiY_}, {"roiW", roiW_}, {"roiH", roiH_},
             {"draw", draw_}, {"drawCenter", false}, {"drawAngle", false},
-            {"drawIndex", false}
+            {"drawIndex", false}, {"drawPoints", drawPoints_}, {"pointsWidth", 1}
         });
         cv::Mat innerOut;
         json sub;
@@ -562,6 +566,21 @@ public:
         out = innerOut;
         if (draw_ && !innerOut.empty()) {
             cv::Mat canvas = asBGR(innerOut);
+            if (drawPoints_ && sub.contains("items") && sub["items"].is_array()) {
+                for (const auto& item : sub["items"]) {
+                    if (!item.contains("points") || !item["points"].is_array()) continue;
+                    const json& pts = item["points"];
+                    const int step = std::max(1, static_cast<int>(pts.size()) / 400);
+                    for (int i = 0; i < static_cast<int>(pts.size()); i += step) {
+                        const json& p = pts[static_cast<size_t>(i)];
+                        if (!p.is_array() || p.size() < 2) continue;
+                        cv::circle(canvas,
+                                   cv::Point(cvRound(p[0].get<double>()),
+                                             cvRound(p[1].get<double>())),
+                                   pointRadius_, cv::Scalar(80, 220, 255), -1, cv::LINE_AA);
+                    }
+                }
+            }
             const cv::Scalar color = present ? cv::Scalar(60, 200, 80) : cv::Scalar(40, 40, 230);
             const cv::Rect band(0, 0, std::min(canvas.cols, 260), 26);
             cv::rectangle(canvas, band, color, cv::FILLED);
@@ -578,8 +597,8 @@ private:
     int roiX_ = 0, roiY_ = 0, roiW_ = 100, roiH_ = 100, expectedCount_ = 1;
     double minScore_ = 0.6, angleMin_ = -180.0, angleMax_ = 180.0, angleStep_ = 4.0;
     double scaleMin_ = 1.0, scaleMax_ = 1.0;
-    int scaleSteps_ = 1;
-    bool draw_ = true;
+    int scaleSteps_ = 1, pointRadius_ = 2;
+    bool draw_ = true, drawPoints_ = true;
 };
 
 // ---------- 自动增强（CLAHE → 自动伽马 → 锐化） ----------
