@@ -227,6 +227,15 @@ for cx, cy, rr in ((120, 330, 18), (520, 330, 18), (320, 360, 14),
     bd.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], fill=(70, 72, 78))
 save_scene("anglebisector", ab)
 
+# 圆角度标定图片示例：亮板上一个大圆孔 + 右侧小圆孔；
+# 大圆圆心 → 小圆圆心 的向量方向为 0°，用于几何圆形角度标定。
+ca = noisy_bg((42, 44, 48), 2, 31, size=(900, 600))
+cd = ImageDraw.Draw(ca)
+cd.rectangle([90, 150, 810, 450], fill=(205, 210, 216))
+cd.ellipse([450 - 64, 300 - 64, 450 + 64, 300 + 64], fill=(45, 47, 52))
+cd.ellipse([610 - 24, 300 - 24, 610 + 24, 300 + 24], fill=(45, 47, 52))
+save_scene("circleangle", ca)
+
 m = blue_target()
 save_pair("backproject", paste_targets(noisy_bg((62, 62, 64), 4, 3), m, 3), m)
 

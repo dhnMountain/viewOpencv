@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""生成并验证角度定位 360° 运动示例（直边 / 角平分线）。
+"""生成并验证角度定位 360° 运动示例（直边 / 角平分线 / 圆角度）。
 
 流程：
   1. POST /api/examples/{angle|bisector}-motion，后端生成 360 帧 1280x800 PNG + 10fps MP4；
@@ -10,6 +10,7 @@
   python tools/verify_angle_motion.py --url http://127.0.0.1:8899 \
       --exe build_verify/bin/test_measure.exe --example angle
   python tools/verify_angle_motion.py --example bisector
+  python tools/verify_angle_motion.py --example circle
 """
 import argparse
 import json
@@ -35,10 +36,18 @@ PARAMS = {
                   originMode="lineMidpoint"),
     "bisector": dict(COMMON, mode="two_line", outputMode="bisector",
                      bisectorSide="bright", originMode="intersection"),
+    "circle": {
+        "mode": "single", "searchMode": "circle",
+        "circleParam1": 100, "circleParam2": 30,
+        "circleMinRadius": 15, "circleMaxRadius": 120, "circleMinDist": 60,
+        "angleRange": "360", "angleOffset": 0, "direction": False,
+        "frameW": 0, "frameH": 0, "judgeEnable": False, "draw": False,
+    },
 }
 ENDPOINTS = {
     "angle": "/api/examples/angle-motion",
     "bisector": "/api/examples/bisector-motion",
+    "circle": "/api/examples/circle-angle-motion",
 }
 
 
@@ -68,7 +77,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://127.0.0.1:8899")
     ap.add_argument("--exe", default="build/bin/test_measure.exe")
-    ap.add_argument("--example", choices=["angle", "bisector"], default="angle")
+    ap.add_argument("--example", choices=["angle", "bisector", "circle"], default="angle")
     ap.add_argument("--max-error", type=float, default=0.2,
                     help="最大允许角度误差（度）")
     args = ap.parse_args()

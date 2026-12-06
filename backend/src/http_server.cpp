@@ -2,6 +2,7 @@
 
 #include "angle_motion.h"
 #include "bisector_motion.h"
+#include "circle_angle_motion.h"
 #include "contour_motion.h"
 #include "engine/ops.h"
 #include "plane_calib.h"
@@ -625,6 +626,35 @@ http::response<http::string_body> Server::route(const http::request<http::string
             static std::mutex genMutex;
             std::lock_guard<std::mutex> lk(genMutex);
             examples::MotionVideoResult gen = examples::generateBisectorMotion(dataRoot_);
+            if (!gen.ok) {
+                return makeJson({{"ok", false}, {"error", gen.error}}, 500);
+            }
+            std::string verr;
+            if (!session_.openVideo(gen.videoPath, verr)) {
+                return makeJson({{"ok", false}, {"error", verr}}, 500);
+            }
+            pushFrame();
+            json st = session_.sourceState();
+            st["ok"] = true;
+            st["video"] = gen.videoPath;
+            st["videoName"] = gen.videoName;
+            st["framesDir"] = gen.framesDir;
+            st["generatedFrames"] = gen.frameCount;
+            st["generatedObjects"] = 1;
+            st["fps"] = gen.fps;
+            return makeJson(st);
+        }
+
+        // 圆角度标定运动视频：360 帧双圆孔矩形件整周旋转，10fps MP4。
+        if (path == "/api/examples/circle-angle-motion/progress" &&
+            method == http::verb::get) {
+            return makeJson(examples::motionProgressJson());
+        }
+
+        if (path == "/api/examples/circle-angle-motion" && method == http::verb::post) {
+            static std::mutex genMutex;
+            std::lock_guard<std::mutex> lk(genMutex);
+            examples::MotionVideoResult gen = examples::generateCircleAngleMotion(dataRoot_);
             if (!gen.ok) {
                 return makeJson({{"ok", false}, {"error", gen.error}}, 500);
             }

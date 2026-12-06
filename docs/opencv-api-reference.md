@@ -2266,11 +2266,14 @@ VisionMaster 高精度/特征匹配的简化入口：底层复用 `feature_match
 | `searchMode=caliper`、`two_line` | 两条基线各拟合一条直线，可输出 A/B 角度、夹角、角平分线 |
 | `searchMode=auto`、`single` | 自动找画面中最长直边；用边缘亮侧定向，输出 0~360° 有向角 |
 | `searchMode=auto`、`two_line` | 自动找两条不同方向的最长直线；配合 `bisector` 输出 0~360° 角平分线 |
+| `searchMode=circle` | HoughCircles 找圆，径向卡尺精修；最大圆 A → 明显更小的圆 B 的圆心向量定义 0~360° |
 
 | 参数 | 说明 | 默认 |
 |---|---|---|
 | `searchMode` | `caliper` 固定基线卡尺 / `auto` 自动直线 | `caliper` |
 | `autoMinLengthPx` / `autoHoughThreshold` / `autoMaxGapPx` | 自动模式最短线长、霍夫阈值、断裂容忍 | 120 / 60 / 8 |
+| `circleParam1` / `circleParam2` | 圆模式 HoughCircles 的 Canny 阈值 / 累加阈值 | 100 / 30 |
+| `circleMinRadius` / `circleMaxRadius` / `circleMinDist` | 圆半径范围与圆心最小间距 | 10 / 200 / 40 |
 | `x1Pct/y1Pct/x2Pct/y2Pct` | 基线 A 的起终点（图像百分比） | 10/50 → 90/50 |
 | `x1PctB/y1PctB/x2PctB/y2PctB` | 基线 B | 10/60 → 90/60 |
 | `caliperCount` / `caliperLengthPx` / `caliperWidth` / `filterSize` | 卡尺数量、长度、宽度、滤波核；自动模式用于精修采样 | 16 / 40 / 3 / 3 |
@@ -2286,7 +2289,7 @@ VisionMaster 高精度/特征匹配的简化入口：底层复用 `feature_match
 | `judgeEnable/judgeField/judgeOp/judgeLow/judgeHigh` | 判定 angle / angle360 / includedAngle / residual / inliers | 关闭 / `angle` / `between` / -180~180 |
 | `draw` | 绘制拟合线、边缘点、绿色方向箭头、左上角角度/RMS/内点标签 | true |
 
-输出补充：`angleDisplay`、`angle360`、`angleSigned`、`angleUnsigned`、`angleA`、`angleB`、`includedAngle`、`bisectorAngle`、`rms/rmsA/rmsB`、`inliers/points`、`lineA/lineB`、`intersectionX/Y`。位姿写入 `ctx.poses`，可直接接 `pose_align`。
+输出补充：`angleDisplay`、`angle360`、`angleSigned`、`angleUnsigned`、`angleA`、`angleB`、`includedAngle`、`bisectorAngle`、`rms/rmsA/rmsB`、`inliers/points`、`lineA/lineB`、`intersectionX/Y`；圆模式额外输出 `circleA/circleB`（x/y/r）和 `circles[]`。位姿写入 `ctx.poses`，可直接接 `pose_align`。
 
 > 单直线只有轴线方向，存在 0°/180° 歧义：`angleRange=signed` 时用基线绘制方向定向；`searchMode=auto` 用边缘亮侧定向，可输出连续 0~360° 有向角（要求目标有明确的亮/暗侧）。零件可能翻转时应使用双线/角平分线，或先用 `target_locate` 定粗朝向再用 `angle_locate` 精修。
 
@@ -2296,7 +2299,8 @@ VisionMaster 高精度/特征匹配的简化入口：底层复用 `feature_match
 
 - `POST /api/examples/angle-motion`：每次生成 360 帧 1280×800 旋转直角件 PNG（`data/sequences/angle_motion_360`）和 10fps MP4（`data/videos`），逐帧 `ground_truth.json`。内置「角度定位·旋转直角件」使用 `searchMode=auto`、`mode=single`，实测 360/360 帧命中，最大误差 `0.0202°`、平均 `0.0058°`、RMS ≤`0.0961px`。
 - `POST /api/examples/bisector-motion`：每次生成 360 帧 1280×800 的 90° 亮楔形整周旋转 PNG（`data/sequences/bisector_motion_360`）和 10fps MP4。场景整体偏 -45°，第 0 帧两条边为 -45°/+45°，角平分线初始值为 0°。内置「角度定位·旋转角平分线」使用 `searchMode=auto`、`mode=two_line`、`outputMode=bisector`、`bisectorSide=bright`，实测 360/360 帧命中，最大误差 `0.0173°`、平均 `0.0060°`、RMS ≤`0.1132px`、48/48 内点。
-- `tools/verify_angle_motion.py --example angle|bisector` 可逐帧运行 `test_measure` 并与真值对比。
+- `POST /api/examples/circle-angle-motion`：每次生成 360 帧 1280×800 的双圆孔矩形件整周旋转 PNG（`data/sequences/circle_angle_motion_360`）和 10fps MP4。大圆 r64、小圆 r24，大圆→小圆圆心向量定义角度；第 0 帧小圆在右侧、角度 0°。内置「圆角度标定·旋转」使用 `searchMode=circle`，HoughCircles + 72 条径向卡尺精修；实测 360/360 帧命中，最大误差 `0.0230°`、平均 `0.0045°`。另有静态图片示例「圆角度标定·图片」。
+- `tools/verify_angle_motion.py --example angle|bisector|circle` 可逐帧运行 `test_measure` 并与真值对比。
 
 #### 标定转换 `calib_transform`
 

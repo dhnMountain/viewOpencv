@@ -84,11 +84,18 @@ public:
     const OpInfo& info() const override {
         static OpInfo i{"angle_locate", "角度定位", "定位",
                         {mkEnum("mode", "定位模式", {"single", "two_line"}, "single", true),
-                         mkEnum("searchMode", "搜索方式", {"caliper", "auto"}, "caliper", true),
+                         mkEnum("searchMode", "搜索方式",
+                                {"caliper", "auto", "circle"}, "caliper", true),
                          mkInt("autoMinLengthPx", "自动最小线长 px", 20, 4000, 120,
                                "int", "slider", true),
                          mkInt("autoHoughThreshold", "自动霍夫阈值", 5, 255, 60),
                          mkInt("autoMaxGapPx", "自动断裂容忍 px", 0, 100, 8),
+                         mkInt("circleParam1", "圆 Canny 阈值", 1, 255, 100,
+                               "int", "slider", true),
+                         mkInt("circleParam2", "圆累加阈值", 1, 255, 30),
+                         mkInt("circleMinRadius", "最小圆半径 px", 1, 2000, 10),
+                         mkInt("circleMaxRadius", "最大圆半径 px", 2, 4000, 200),
+                         mkInt("circleMinDist", "圆心最小间距 px", 2, 2000, 40),
                          mkFloat("x1Pct", "基线 A 起点 X %", 0.0, 100.0, 10.0, 1.0, true),
                          mkFloat("y1Pct", "基线 A 起点 Y %", 0.0, 100.0, 50.0, 1.0, true),
                          mkFloat("x2Pct", "基线 A 终点 X %", 0.0, 100.0, 90.0, 1.0, true),
@@ -143,6 +150,11 @@ public:
         autoMinLength_ = pInt(p, "autoMinLengthPx", 120, 20, 4000);
         autoHoughThreshold_ = pInt(p, "autoHoughThreshold", 60, 5, 255);
         autoMaxGap_ = pInt(p, "autoMaxGapPx", 8, 0, 100);
+        circleParam1_ = pInt(p, "circleParam1", 100, 1, 255);
+        circleParam2_ = pInt(p, "circleParam2", 30, 1, 255);
+        circleMinRadius_ = pInt(p, "circleMinRadius", 10, 1, 2000);
+        circleMaxRadius_ = pInt(p, "circleMaxRadius", 200, 2, 4000);
+        circleMinDist_ = pInt(p, "circleMinDist", 40, 2, 2000);
         x1_ = pNum(p, "x1Pct", 10.0, 0.0, 100.0);
         y1_ = pNum(p, "y1Pct", 50.0, 0.0, 100.0);
         x2_ = pNum(p, "x2Pct", 90.0, 0.0, 100.0);
@@ -190,6 +202,10 @@ public:
 
     void applyCtx(const cv::Mat& in, cv::Mat& out, json& stats, json& ctx) override {
         const cv::Mat gray = asGray(in);
+        if (searchMode_ == "circle") {
+            applyCircleAngle(gray, in, out, stats, ctx);
+            return;
+        }
         const cv::Point2f a(in.cols * static_cast<float>(x1_ / 100.0),
                             in.rows * static_cast<float>(y1_ / 100.0));
         const cv::Point2f b(in.cols * static_cast<float>(x2_ / 100.0),
@@ -795,11 +811,188 @@ private:
         drawBadge(canvas, oss.str(), scale);
     }
 
+    // 径向卡尺精修圆心/半径：Hough 只给初始值，这里把精度提到亚像素。
+    bool refineCircle(const cv::Mat& gray, const cv::Point2f& c0, float r0,
+                      cv::Point2f& c, float& r) const {
+        c = c0;
+        r = r0;
+        for (int iter = 0; iter < 2; ++iter) {
+            std::vector<cv::Point2f> pts;
+            constexpr int N = 72;
+            const float half = 12.0f;
+            for (int i = 0; i < N; ++i) {
+                const double a = 2.0 * CV_PI * i / N;
+                const cv::Point2f dir(static_cast<float>(std::cos(a)),
+                                      static_cast<float>(std::sin(a)));
+                const CaliperScan scan = scanCaliper(
+                    gray, c + dir * (r - half), c + dir * (r + half),
+                    std::max(1, caliperWidth_), 3, 20, true);
+                if (scan.edges.empty()) continue;
+                int best = 0;
+                for (int k = 1; k < static_cast<int>(scan.edges.size()); ++k) {
+                    if (std::abs(scan.edges[k].pos - scan.len * 0.5f) <
+                        std::abs(scan.edges[best].pos - scan.len * 0.5f)) {
+                        best = k;
+                    }
+                }
+                pts.push_back(scan.edges[static_cast<size_t>(best)].pt);
+            }
+            if (pts.size() < 12) return false;
+            // 代数圆拟合：x²+y² = 2cx·x + 2cy·y + (r²-cx²-cy²)
+            cv::Mat A(static_cast<int>(pts.size()), 3, CV_64F);
+            cv::Mat b(static_cast<int>(pts.size()), 1, CV_64F);
+            for (int i = 0; i < static_cast<int>(pts.size()); ++i) {
+                const double x = pts[static_cast<size_t>(i)].x;
+                const double y = pts[static_cast<size_t>(i)].y;
+                A.at<double>(i, 0) = 2.0 * x;
+                A.at<double>(i, 1) = 2.0 * y;
+                A.at<double>(i, 2) = 1.0;
+                b.at<double>(i, 0) = x * x + y * y;
+            }
+            cv::Mat sol;
+            if (!cv::solve(A, b, sol, cv::DECOMP_SVD)) return false;
+            const double cx = sol.at<double>(0);
+            const double cy = sol.at<double>(1);
+            const double rr2 = sol.at<double>(2) + cx * cx + cy * cy;
+            if (!std::isfinite(rr2) || rr2 <= 0.0) return false;
+            c = cv::Point2f(static_cast<float>(cx), static_cast<float>(cy));
+            r = static_cast<float>(std::sqrt(rr2));
+        }
+        return std::isfinite(c.x) && std::isfinite(c.y) && r > 1.0f;
+    }
+
+    // ---------- 圆角度标定：大圆→小圆 的圆心向量定义 0~360° ----------
+    void applyCircleAngle(const cv::Mat& gray, const cv::Mat& in, cv::Mat& out,
+                          json& stats, json& ctx) {
+        std::vector<cv::Vec3f> circles;
+        cv::HoughCircles(gray, circles, cv::HOUGH_GRADIENT, 1.2,
+                         std::max(2, circleMinDist_), std::max(1, circleParam1_),
+                         std::max(1, circleParam2_), circleMinRadius_,
+                         circleMaxRadius_);
+        if (circles.size() < 2) {
+            fail(in, out, stats, "检测到的圆不足 2 个: " +
+                                 std::to_string(circles.size()));
+            return;
+        }
+        std::sort(circles.begin(), circles.end(),
+                  [](const cv::Vec3f& a, const cv::Vec3f& b) { return a[2] > b[2]; });
+        const cv::Vec3f A = circles[0];
+        cv::Vec3f B;
+        bool found = false;
+        for (size_t i = 1; i < circles.size(); ++i) {
+            const float d = std::hypot(circles[i][0] - A[0], circles[i][1] - A[1]);
+            // 选一个明显更小、且圆心分开的圆，避免同一圆被重复检测。
+            if (d > std::max(2.0f, circleMinDist_ * 0.5f) &&
+                circles[i][2] < A[2] * 0.9f) {
+                B = circles[i];
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            fail(in, out, stats, "未找到与最大圆区分开的第二个圆");
+            return;
+        }
+        cv::Point2f ca(A[0], A[1]);
+        cv::Point2f cb(B[0], B[1]);
+        float ra = A[2], rb = B[2];
+        cv::Point2f rca, rcb;
+        float rra = ra, rrb = rb;
+        if (refineCircle(gray, ca, ra, rca, rra)) { ca = rca; ra = rra; }
+        if (refineCircle(gray, cb, rb, rcb, rrb)) { cb = rcb; rb = rrb; }
+        const double vx = cb.x - ca.x;
+        const double vy = cb.y - ca.y;
+        if (std::hypot(vx, vy) < 1.0) {
+            fail(in, out, stats, "两圆圆心太近");
+            return;
+        }
+        double selected = std::atan2(vy, vx) * 180.0 / CV_PI;
+        if (direction_) selected += 180.0;
+        selected = normalizePoseAngle(selected + angleOffset_);
+        double angle360 = selected < 0.0 ? selected + 360.0 : selected;
+        if (angle360 < 0.01 || angle360 > 359.99) angle360 = 0.0;
+        const double display = (angleRange_ == "360")
+            ? angle360
+            : ((angleRange_ == "unsigned") ? normalizeAxisAngle(selected) : selected);
+        const cv::Point2f origin = (originMode_ == "custom")
+            ? cv::Point2f(in.cols * static_cast<float>(originX_ / 100.0),
+                          in.rows * static_cast<float>(originY_ / 100.0))
+            : ca;
+        const int frameW = frameW_ > 0 ? frameW_ : in.cols;
+        const int frameH = frameH_ > 0 ? frameH_ : in.rows;
+        const float modelX = frameW * 0.5f;
+        const float modelY = frameH * 0.5f;
+        const double score = 1.0;
+        json circleA = {{"x", ca.x}, {"y", ca.y}, {"r", ra}};
+        json circleB = {{"x", cb.x}, {"y", cb.y}, {"r", rb}};
+        json all = json::array();
+        for (const auto& c : circles)
+            all.push_back({{"x", c[0]}, {"y", c[1]}, {"r", c[2]}});
+        json item = {
+            {"index", 1}, {"x", origin.x}, {"y", origin.y},
+            {"angle", selected}, {"angle360", angle360},
+            {"scaleX", 1.0}, {"scaleY", 1.0}, {"skew", 0.0},
+            {"score", score}, {"tplW", frameW}, {"tplH", frameH},
+            {"modelX", modelX}, {"modelY", modelY},
+            {"angleA", selected}, {"angleB", selected},
+            {"includedAngle", 0.0}, {"bisectorAngle", selected},
+            {"rms", 0.0}, {"inliers", 2}, {"points", 2},
+            {"circleA", circleA}, {"circleB", circleB}
+        };
+        stats["mode"] = mode_;
+        stats["searchMode"] = searchMode_;
+        stats["angle"] = selected;
+        stats["angle360"] = angle360;
+        stats["angleDisplay"] = display;
+        stats["angleSigned"] = normalizePoseAngle(selected);
+        stats["angleUnsigned"] = normalizeAxisAngle(selected);
+        stats["angleA"] = selected;
+        stats["angleB"] = selected;
+        stats["includedAngle"] = 0.0;
+        stats["bisectorAngle"] = selected;
+        stats["x"] = origin.x;
+        stats["y"] = origin.y;
+        stats["rms"] = 0.0;
+        stats["inliers"] = 2;
+        stats["points"] = 2;
+        stats["score"] = score;
+        stats["circleA"] = circleA;
+        stats["circleB"] = circleB;
+        stats["circles"] = all;
+        stats["hit"] = true;
+        double judgeVal = selected;
+        if (judgeField_ == "angle360") judgeVal = angle360;
+        const bool ok = judgeValue(stats, judgeVal, judgeEnable_, judgeField_,
+                                   judgeOp_, judgeLow_, judgeHigh_);
+        stats["ok"] = ok;
+        json items = json::array();
+        items.push_back(item);
+        publishPose(ctx, nodeId, items);
+
+        if (!draw_) { out = in; return; }
+        cv::Mat canvas = asBGR(in);
+        const cv::Scalar green(0, 255, 0);
+        cv::circle(canvas, ca, cvRound(ra), green, 2, cv::LINE_AA);
+        cv::circle(canvas, cb, cvRound(rb), green, 2, cv::LINE_AA);
+        cv::drawMarker(canvas, ca, green, cv::MARKER_CROSS, 20, 2, cv::LINE_AA);
+        cv::drawMarker(canvas, cb, green, cv::MARKER_CROSS, 14, 2, cv::LINE_AA);
+        cv::arrowedLine(canvas, ca, cb, green, 3, cv::LINE_AA, 0, 0.25);
+        std::ostringstream oss;
+        oss.setf(std::ios::fixed);
+        oss.precision(2);
+        oss << display << "deg   C2  R " << ra << "/" << rb;
+        const double scale = std::clamp(canvas.cols / 1200.0, 0.9, 1.5);
+        drawBadge(canvas, oss.str(), scale);
+        out = canvas;
+    }
+
     std::string mode_ = "single";
     std::string searchMode_ = "caliper";
     int autoMinLength_ = 120;
     int autoHoughThreshold_ = 60;
     int autoMaxGap_ = 8;
+    int circleParam1_ = 100, circleParam2_ = 30;
+    int circleMinRadius_ = 10, circleMaxRadius_ = 200, circleMinDist_ = 40;
     double x1_ = 10.0, y1_ = 50.0, x2_ = 90.0, y2_ = 50.0;
     double x1B_ = 10.0, y1B_ = 60.0, x2B_ = 90.0, y2B_ = 60.0;
     int caliperCount_ = 16, caliperLength_ = 40, caliperWidth_ = 3, filterSize_ = 3;
