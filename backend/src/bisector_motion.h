@@ -1,7 +1,7 @@
 #pragma once
 // 内置「角度定位（角平分线 360°运动视频）」示例的后端实时生成器。
 // 每次绘制 360 帧、10fps：亮 90° 楔形绕中心整周旋转；
-// 两条边界是画面中最长的两条直线，角平分线随之旋转 360°。
+// 第 0 帧两条边为 -45°/+45°（角平分线 0°），随后角平分线连续旋转 0~359°。
 #include "contour_motion.h"
 
 #include <opencv2/geometry/2d.hpp>
@@ -81,14 +81,14 @@ inline MotionVideoResult generateBisectorMotion(const std::string& dataRoot) {
         motionProgressUpdate(6, "绘制并编码视频帧", 0);
         for (int fi = 0; fi < FRAMES; ++fi) {
             const double theta = 360.0 * fi / static_cast<double>(FRAMES);
-            const double rad = theta * CV_PI / 180.0;
+            // 场景整体偏 -45°：第 0 帧两条边为 -45°/+45°，角平分线正好 0°。
+            const double base = theta - 45.0;
+            const double rad = base * CV_PI / 180.0;
             const cv::Point2f d1(static_cast<float>(std::cos(rad)),
                                  static_cast<float>(std::sin(rad)));
             const cv::Point2f d2(-d1.y, d1.x);   // 与 d1 成 90°
             constexpr float L = 2400.0f;
-            const cv::Point2f bis = d1 + d2;
-            const double bisAngle = std::atan2(bis.y, bis.x) * 180.0 / CV_PI;
-            const double truthAngle = std::fmod(bisAngle + 360.0, 360.0);
+            const double truthAngle = std::fmod(theta + 360.0, 360.0);
 
             cv::Mat frame = bg.clone();
             // 亮 90° 楔形：中心 → d1 远端 → d1+d2 远端 → d2 远端。

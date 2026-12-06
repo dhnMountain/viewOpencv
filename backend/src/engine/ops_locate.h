@@ -251,7 +251,9 @@ public:
 
         if (direction_) selected += 180.0;
         selected = normalizePoseAngle(selected + angleOffset_);
-        const double angle360 = selected < 0.0 ? selected + 360.0 : selected;
+        double angle360 = selected < 0.0 ? selected + 360.0 : selected;
+        // 数值噪声会让 0° 变成 359.999°；在 0/360 边界吸附，保证初始读数就是 0。
+        if (angle360 < 0.01 || angle360 > 359.99) angle360 = 0.0;
         const double display = (angleRange_ == "360")
             ? angle360
             : ((angleRange_ == "unsigned") ? normalizeAxisAngle(selected) : selected);

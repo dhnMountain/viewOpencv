@@ -2295,7 +2295,7 @@ VisionMaster 高精度/特征匹配的简化入口：底层复用 `feature_match
 运动视频示例：
 
 - `POST /api/examples/angle-motion`：每次生成 360 帧 1280×800 旋转直角件 PNG（`data/sequences/angle_motion_360`）和 10fps MP4（`data/videos`），逐帧 `ground_truth.json`。内置「角度定位·旋转直角件」使用 `searchMode=auto`、`mode=single`，实测 360/360 帧命中，最大误差 `0.0202°`、平均 `0.0058°`、RMS ≤`0.0961px`。
-- `POST /api/examples/bisector-motion`：每次生成 360 帧 1280×800 的 90° 亮楔形整周旋转 PNG（`data/sequences/bisector_motion_360`）和 10fps MP4。内置「角度定位·旋转角平分线」使用 `searchMode=auto`、`mode=two_line`、`outputMode=bisector`、`bisectorSide=bright`，实测 360/360 帧命中，最大误差 `0.0173°`、平均 `0.0060°`、RMS ≤`0.1132px`、48/48 内点。
+- `POST /api/examples/bisector-motion`：每次生成 360 帧 1280×800 的 90° 亮楔形整周旋转 PNG（`data/sequences/bisector_motion_360`）和 10fps MP4。场景整体偏 -45°，第 0 帧两条边为 -45°/+45°，角平分线初始值为 0°。内置「角度定位·旋转角平分线」使用 `searchMode=auto`、`mode=two_line`、`outputMode=bisector`、`bisectorSide=bright`，实测 360/360 帧命中，最大误差 `0.0173°`、平均 `0.0060°`、RMS ≤`0.1132px`、48/48 内点。
 - `tools/verify_angle_motion.py --example angle|bisector` 可逐帧运行 `test_measure` 并与真值对比。
 
 #### 标定转换 `calib_transform`

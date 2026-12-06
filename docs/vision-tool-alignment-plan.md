@@ -769,7 +769,7 @@ VisionMaster 的「特征匹配」是边缘特征模板匹配（建模 ROI 学�
   - 「角度定位·角平分线」亮板 V 形槽；实测两条边 `-129.81°/-50.19°`、夹角 `79.61°`、角平分线 `-90.00°`、32/32 内点、OK。
   - 「角度定位·旋转直角件」后端每次实时生成 360 帧 1280×800（完整 360° 旋转）和 10fps MP4，PNG 存 `data/sequences/angle_motion_360`，逐帧真值存 `ground_truth.json`。`searchMode=auto`（Canny + HoughLinesP 找最长直边，24 卡尺精修，亮侧定向输出 0~360°），360/360 帧命中，最大误差 `0.0202°`、平均 `0.0058°`、RMS ≤`0.0961px`、24/24 内点。
 - 角度定位新增 `searchMode=caliper/auto`、`angleRange=360`、`angle360` 输出；自动模式用亮侧定向解决单线 180° 歧义。结果绘制改为绿色拟合线/方向箭头、左上角黑底绿字标签，视频分辨率提升到 1280×800。
-- 自动双线与角平分线：`searchMode=auto + mode=two_line` 自动找两条不同方向的最长直线，分别卡尺精修；`outputMode=bisector` + `bisectorSide=bright/dark` 在四条平分线方向中采样选亮侧/暗侧，输出连续 0~360° 角。新增 `/api/examples/bisector-motion`：每次生成 360 帧 1280×800、10fps 的 90° 亮楔形整周旋转视频（`data/sequences/bisector_motion_360`）。实测 360/360 帧命中，最大误差 `0.0173°`、平均 `0.0060°`、RMS ≤`0.1132px`、48/48 内点；内置「角度定位·旋转角平分线」。
+- 自动双线与角平分线：`searchMode=auto + mode=two_line` 自动找两条不同方向的最长直线，分别卡尺精修；`outputMode=bisector` + `bisectorSide=bright/dark` 在四条平分线方向中采样选亮侧/暗侧，输出连续 0~360° 角。新增 `/api/examples/bisector-motion`：每次生成 360 帧 1280×800、10fps 的 90° 亮楔形整周旋转视频（`data/sequences/bisector_motion_360`）。场景整体偏 -45°，第 0 帧两条边为 -45°/+45°，角平分线初始值为 0°，随后连续转到 359°。实测 360/360 帧命中，最大误差 `0.0173°`、平均 `0.0060°`、RMS ≤`0.1132px`、48/48 内点；内置「角度定位·旋转角平分线」。
 - 运动视频生成接口：`POST /api/examples/angle-motion` / `POST /api/examples/bisector-motion`，各自进度接口；每次点击示例都会重新生成帧和 MP4，旧视频尽量清理。前端「生成示例」已支持按 `videoApi/videoProgressApi` 切换不同视频示例。`tools/verify_angle_motion.py --example angle|bisector` 可一键重新生成并逐帧复验。
 
 位姿层：
