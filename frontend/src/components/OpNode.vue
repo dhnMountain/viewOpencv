@@ -88,6 +88,10 @@ const hitDetail = computed(() => {
     case 'calib_transform':
       if (s.xMM === undefined) return s.error || ''
       return `X ${f(s.xMM, 2)}${s.unit || 'mm'} · Y ${f(s.yMM, 2)} · ${f(s.angleWorld, 2)}°`
+    case 'robot_output':
+      if (s.payload === undefined) return s.error || ''
+      if (!s.valid) return '无效位姿，模拟发送停止'
+      return `模拟 TX · seq ${s.seq} · X ${f(s.x, 2)} ${s.unit} · Y ${f(s.y, 2)} · ${f(s.angle, 2)}°`
     case 'sift_match': return `内点 ${s.inliers ?? 0}/${s.matched ?? 0} · SIFT 几何一致点`
     case 'shape_match': return `${s.count} 处 · 最高 ${f(s.best, 3)} · 轮廓相似度`
     case 'backproject': return `占比 ${f((s.hitRatio || 0) * 100, 1)}% · 目标颜色覆盖率`
@@ -223,6 +227,19 @@ const hitDetail = computed(() => {
       >
         还有 {{ hiddenCount }} 个参数
         <el-icon><ArrowRight /></el-icon>
+      </div>
+
+      <div
+        v-if="data.op === 'robot_output' && data.outStats && data.outStats.payload"
+        class="nd-payload nodrag nowheel"
+      >
+        <div class="nd-payload-hd">
+          <span>模拟机器人报文</span>
+          <span :class="{ ok: data.outStats.valid, bad: !data.outStats.valid }">
+            {{ data.outStats.sent ? (data.outStats.valid ? '已发送' : '无效') : '未发送' }}
+          </span>
+        </div>
+        <pre>{{ data.outStats.payload }}</pre>
       </div>
 
       <div

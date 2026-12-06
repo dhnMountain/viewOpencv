@@ -182,9 +182,13 @@ const POSE_SOURCE_OPS = new Set([
 ])
 const poseSources = computed(() => {
   if (!node.value) return []
+  // 机器人输出既接受像素位姿，也接受标定转换后的世界位姿；
+  // 位置修正只接受像素位姿，不能选 calib_transform。
+  const allowed = new Set(POSE_SOURCE_OPS)
+  if (node.value.data.op === 'robot_output') allowed.add('calib_transform')
   return nodes.value
     .filter(n => n.id !== node.value.id && n.type !== 'source' &&
-                 POSE_SOURCE_OPS.has(n.data.op))
+                 allowed.has(n.data.op))
     .map(n => ({ id: n.id, title: n.data.title || n.data.op }))
 })
 

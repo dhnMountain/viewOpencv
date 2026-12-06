@@ -484,6 +484,22 @@ html.dark {
 .op-node .nd-tpl .nm { font-size: 11px; color: #b9c1cf; }
 .op-node .nd-stat { font-size: 11px; color: #3ddc97; }
 .op-node .nd-stat.miss { color: #f56c6c; }
+.op-node .nd-payload {
+  margin-top: 4px; padding: 5px 6px; border-radius: 5px;
+  background: #0c0f14; border: 1px solid #24384a;
+}
+.op-node .nd-payload-hd {
+  display: flex; justify-content: space-between; gap: 8px;
+  font-size: 10px; color: #7fb6ff; margin-bottom: 3px;
+}
+.op-node .nd-payload-hd .ok { color: #3ddc97; }
+.op-node .nd-payload-hd .bad { color: #f56c6c; }
+.op-node .nd-payload pre {
+  margin: 0; white-space: pre-wrap; word-break: break-all;
+  font-size: 10px; line-height: 1.35; color: #b9e6c9;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  max-height: 86px; overflow: auto;
+}
 .op-node .nd-stat .nd-hit-detail { color: #8b93a3; margin-left: 6px; }
 /* 默认演示方案锁定态：节点内联控件只读 */
 .op-node.locked .nd-body { pointer-events: none; }

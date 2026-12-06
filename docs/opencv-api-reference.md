@@ -1829,6 +1829,35 @@ K-means 把图像量化为 K 种主色，用于色板提取与区域粗分割。
 
 示例：灰度面积 `n1` → 结果输出 `mode=jsonFile`，每帧向 `result.jsonl` 追加一行，`lastResult.areaMM2=240`；改为 `httpPost` 指向 `http://127.0.0.1:8900/ingest` 时本机接收端收到相同 JSON。
 
+#### 机器人输出（模拟） `robot_output`
+
+读取上游位姿，格式化为机器人报文并**直接写到节点 stats**；不建立真实 TCP/Modbus 连接，节点卡片显示完整 payload，用于先联调字段、角度方向和序号，再接真实通信。
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `poseSource` / `poseIndex` | 位姿来源节点/序号；可选 `calib_transform`（世界坐标）或定位节点（像素坐标） | 空 / 0 |
+| `format` | `json` / `ascii` | `json` |
+| `angleMode` | `360`（0~360） / `signed`（-180~180） | `360` |
+| `angleOffset` | 角度补偿 | 0 |
+| `requireOk` | 上游 `ok=false` 时把 `ok` 置 0 | false |
+| `draw` | 在结果图左上角绘制 `MOCK TX` 状态 | true |
+
+输出：`sent`、`simulated`、`seq`、`valid`、`ok`、`x/y/angle/angle360`、`unit`、`frame`（`world`/`image`）、`source`、`payload`、`bytes`。`poseSource` 优先读 `ctx.worldPoses`，没有则读 `ctx.poses`；世界坐标附带 mm 单位，像素位姿标记 `unit=px`。
+
+JSON payload：
+
+```json
+{"seq":1,"valid":1,"ok":1,"x":450.0,"y":300.0,"angle":0.0,"unit":"px","frame":"image","score":1.0,"source":"n2"}
+```
+
+ASCII payload：
+
+```text
+RES,1,1,1,45.000,30.000,0.000,mm,1.000\r\n
+```
+
+示例：圆角度标定 `n2` → 机器人输出 `poseSource=n2`，节点卡片直接显示上述 JSON；接入真实机器人时，替换传输层为 TCP/Modbus，报文格式和字段保持不变。
+
 #### 灰度面积 `gray_area`
 
 按灰度区间统计 ROI 内面积，输出原始面积/占比/连通域；OK/NG 交给 `condition` 节点。

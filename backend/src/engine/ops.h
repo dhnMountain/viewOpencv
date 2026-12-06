@@ -405,6 +405,7 @@ private:
 #include "ops_locate.h"
 #include "ops_plane_calib.h"
 #include "ops_pose.h"
+#include "ops_robot.h"
 #include "ops_calib.h"
 #include "ops_geo.h"
 #include "ops_detect.h"
@@ -510,6 +511,9 @@ inline void registerAll() {
 
     // 逻辑 / 条件判定（对齐 VM 的条件检测；读取上游结果总线）
     registerControlOps(r);
+
+    // 模拟机器人通信输出（当前只把报文写到节点，不做真实网络发送）
+    registerRobotOps(r);
 
     // 复合（多算子封装成单节点）
     registerPresetOps(r);

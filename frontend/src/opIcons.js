@@ -188,6 +188,7 @@ export const OP_ICONS = {
   // 逻辑
   condition: Select,
   result_output: Connection,
+  robot_output: Share,
 
   // 复合
   edge_pipeline: TrendCharts,

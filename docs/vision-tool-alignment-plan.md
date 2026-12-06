@@ -800,7 +800,19 @@ VisionMaster 的「特征匹配」是边缘特征模板匹配（建模 ROI 学�
 - 实测：2 点平移+尺度矩阵正确；4 点单应残差 0；90° 旋转+0.1 尺度时，角度 -18° → 72°；`flipY` 后 y 和角度同时反向；`angle_locate → calib_transform` 输出 (32.005, 19.515) mm、-18.0004°。
 - 算子总数 179，「定位」分类 3 个（目标定位、角度定位、标定转换）。
 
-### 12.17 后续（P3 剩余）
+### 12.17 模拟机器人通信（2026-12-06）
+
+新增 `robot_output`（机器人输出·模拟），先把机器人报文格式和角度方向跑通，再接真实通信：
+
+- 读取 `ctx.worldPoses`（`calib_transform` 输出的 mm/世界位姿）或 `ctx.poses`（定位节点像素位姿）；`poseSource` 为空时优先 `lastWorldPose`，否则 `lastPose`。
+- 支持 JSON / ASCII 两种报文；`angleMode=360/signed`、`angleOffset`、`requireOk`。
+- 不建立真实网络连接；把 `seq/valid/ok/x/y/angle/unit/frame/payload` 写入节点 stats，前端节点卡片显示完整报文和“已发送/无效”状态。
+- 像素位姿会标记 `unit=px, frame=image`，世界位姿标记 `unit=mm, frame=world`；避免把像素角度误当机器人坐标。
+- 内置「机器人输出·模拟」示例：圆角度标定 → 机器人输出，节点卡片显示 `{"seq":1,"valid":1,"ok":1,"x":450.0,"y":300.0,"angle":0.0,"unit":"px","frame":"image"}`。
+- 实测：像素位姿输出 x=450,y=300,angle=0；接入 `calib_transform` 后 ASCII 报文为 `RES,1,1,1,45.000,30.000,0.000,mm,1.000`。
+- 算子总数 180；下一步在同一节点替换传输层为 TCP Client/Server 或 Modbus TCP，报文格式不变。
+
+### 12.18 后续（P3 剩余）
 
 - 卡尺/ROI 位置跟随（读取 `ctx.poses` 做坐标变换）。
 - 相机标定接入 mm 当量（当前仍手动 `mmPerPixel`）。
