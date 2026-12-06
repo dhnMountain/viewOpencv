@@ -1884,16 +1884,29 @@ HSV 颜色范围 → 形态学 → 连通域 → 面积/占比，输出原始值
 | `reference` | 参考图资产 id（标准件） | 必填 |
 | `rois` | 画布图形 ROI 数组（归一化矩形；`exclude:true` 为屏蔽区；空=用 roiX/Y/W/H） | 空 |
 | `roiX/roiY/roiW/roiH` | 矩形 ROI 百分比（无图形 ROI 时生效） | 全图 |
-| `diffThreshold` | 像素差二值化阈值 | 10 |
+| `diffMode` | `abs` 绝对差 / `signed` 过暗/过亮双阈值 | abs |
+| `diffThreshold` | 绝对差二值化阈值（abs） | 10 |
+| `diffLow/diffHigh` | 有符号差过暗/过亮阈值（signed） | -10 / 10 |
+| `minDiffArea` | 最小差异连通域面积，过滤孤立点 | 0 |
+| `diffOpenSize` | 差异掩膜开运算核 | 0 |
+| `showDiff` | 显示差异区域和差异点 | true |
+| `drawDiffPoints` | 绘制差异点 | true |
+| `maxDiffPoints` | 最多绘制差异点（超出按步长抽样） | 1200 |
 | `judgeEnable` | 启用内置 OK/NG 判定 | false |
 | `judgeField` | `ssim` / `diffRatio` / `meanAbsDiff` / `histCorr` / `meanDiff` | `ssim` |
 | `judgeOp` | `ge/le/gt/lt/between/outside/eq` | `ge` |
 | `judgeLow/judgeHigh` | 判定下限/上限 | 0 / 0 |
-| `draw` | 绘制 ROI 与指标 | true |
+| `draw` | 绘制 ROI、差异点与指标 | true |
 
-输出：`mean`、`std`、`refMean`、`refStd`、`meanDiff`、`meanAbsDiff`、`histCorr`、`ssim`、`diffRatio`、`ok`、`judgeValue`、`judgeReason`、`roiCount`、`maskCount`、`rois[]`、`roiPx`。多 ROI 时指标按有效面积加权汇总，逐 ROI 指标在 `rois[]`；均值/直方图/SSIM 均按屏蔽区掩膜计算。
+输出：`mean`、`std`、`refMean`、`refStd`、`meanDiff`、`meanAbsDiff`、`histCorr`、`ssim`、`diffRatio`、`diffPixels`、`diffRegions`、`diffMode`、`diffThreshold`、`diffLow`、`diffHigh`、`minDiffArea`、`ok`、`judgeValue`、`judgeReason`、`roiCount`、`maskCount`、`rois[]`、`roiPx`。多 ROI 时指标按有效面积加权汇总，逐 ROI 指标在 `rois[]`；均值/直方图/SSIM 均按屏蔽区掩膜计算。
 
-示例：标准件灰度 128；当前件 ROI 内有暗污；实测 `meanDiff≈-8.6`、`ssim≈0.952`；内置判定 `ssim ge 0.90` → OK（相似度在公差内），低于阈值则 NG。灰度模板匹配请用 `gray_match`，不要和本工具混用。
+**差异点显示**：`diffMode=abs` 时，超过 `diffThreshold` 的像素标红；`signed` 时，低于 `diffLow` 标蓝（过暗）、高于 `diffHigh` 标红（过亮）。差异区域用橙色轮廓圈出，差异点按 `maxDiffPoints` 抽样绘制。`minDiffArea`/`diffOpenSize` 可去掉孤立噪点，避免误显示大量比对点。
+
+示例：
+
+- 全图：标准件灰度 128，当前件有暗污 → `meanDiff≈-8.6`、`ssim≈0.952`，SSIM≥0.90 OK；差异区域和差异点叠加显示。
+- ROI：用 `rois` 框住暗污区域，`diffMode=signed`、`diffLow=-10`、`diffHigh=10`，差异占比超过 5% → NG；ROI 内差异点蓝色（过暗）显示。
+- 参考图与当前图应已对齐；若产品会移动/旋转，先接 `pose_align` 或 `gray_match` 做位置修正，再比对。灰度模板匹配请用 `gray_match`，不要和本工具混用。
 
 #### 颜色有无 `color_presence`
 

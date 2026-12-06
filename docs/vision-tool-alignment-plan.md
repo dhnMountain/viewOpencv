@@ -693,7 +693,23 @@ ROI 边框估计背景 Lab
 - 旧 `limit` 参数保留，`minScore<=0` 时继续按 Hu 距离阈值工作。
 - 示例：3 个旋转/缩放三角形 + 1 个红色圆形干扰项，实测 count=3，圆形被过滤。
 
-### 12.11 后续（P3 剩余）
+### 12.11 灰度比对差异点与 ROI（2026-12-06）
+
+`gray_compare` 之前只输出 SSIM/均值/直方图，没有把差异像素画出来；ROI 后端支持 `rois`，但示例未展示，界面上容易误以为不支持。
+
+本轮补齐：
+
+- ROI/多 ROI + 屏蔽区继续由 `resolveRoiSet` 和预览框选驱动，示例新增「灰度比对·ROI」。
+- `diffMode=abs`：`absdiff > diffThreshold` 的像素为差异点。
+- `diffMode=signed`：`diff < diffLow` 为过暗、`diff > diffHigh` 为过亮；分别显示蓝/红。
+- `minDiffArea` + `diffOpenSize`：过滤孤立噪点，避免错误显示大量比对点。
+- `showDiff` / `drawDiffPoints` / `maxDiffPoints`：差异区域半透明叠加 + 橙色轮廓 + 抽样差异点。
+- 输出补充 `diffPixels`、`diffRegions`、`diffMode`、`diffLow`、`diffHigh`、`minDiffArea`；逐 ROI 结果在 `rois[]`。
+- 全图示例：暗污区域显示差异点，SSIM 判定 OK；ROI 示例：signed 模式框住暗污，差异占比判定 NG。
+
+VM/HALCON 对应语义：HALCON `check_difference` 使用 `DiffLowerBound/DiffUpperBound/GrayOffset` 输出差异区域；`compare_variation_model` 使用 `AbsThreshold/VarThreshold` 输出差异点。本实现采用同类“参考图 + ROI + 差异阈值 + 差异区域/点”的流程，位置修正建议在上游用 `pose_align`/`gray_match` 完成。
+
+### 12.12 后续（P3 剩余）
 
 - 卡尺/ROI 位置跟随（读取 `ctx.poses` 做坐标变换）。
 - 相机标定接入 mm 当量（当前仍手动 `mmPerPixel`）。

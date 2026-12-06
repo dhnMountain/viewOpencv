@@ -118,6 +118,9 @@ const hitDetail = computed(() => {
         .map(([k, n]) => `${k}:${n}`).join(' ')
       return `${s.count} 个${cc ? ' · ' + cc : ''}`
     }
+    case 'gray_compare':
+      if (s.ssim === undefined) return s.judgeReason || ''
+      return `SSIM ${f(s.ssim, 4)} · 差异 ${s.diffPixels ?? 0}px / ${s.diffRegions ?? 0} 区`
     case 'condition': {
       if (s.value === undefined || s.value === null) return ''
       const v = typeof s.value === 'number' ? fmt(s.value, 3) : String(s.value)

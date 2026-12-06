@@ -649,7 +649,15 @@ public:
                          mkInt("roiW", "ROI 宽 %", 1, 100, 100),
                          mkInt("roiH", "ROI 高 %", 1, 100, 100),
                          hiddenRoisParam(),
-                         mkInt("diffThreshold", "像素差阈值", 0, 255, 10),
+                         mkEnum("diffMode", "差异模式", {"abs", "signed"}, "abs", true),
+                         mkInt("diffThreshold", "像素差阈值（abs）", 0, 255, 10),
+                         mkInt("diffLow", "过暗阈值（signed）", -255, 255, -10),
+                         mkInt("diffHigh", "过亮阈值（signed）", -255, 255, 10),
+                         mkInt("minDiffArea", "最小差异面积 px（0=不限）", 0, 100000, 0),
+                         mkInt("diffOpenSize", "差异去噪核", 0, 31, 0, "int", "slider", false, true),
+                         mkBool("showDiff", "显示差异点/区域", true),
+                         mkBool("drawDiffPoints", "绘制差异点", true),
+                         mkInt("maxDiffPoints", "最多差异点", 1, 10000, 1200),
                          judgeEnableParam(),
                          judgeFieldParam({"ssim", "diffRatio", "meanAbsDiff", "histCorr", "meanDiff"}, "ssim"),
                          judgeOpParam("ge"),
@@ -665,7 +673,15 @@ public:
         roiW_ = pInt(p, "roiW", 100, 1, 100);
         roiH_ = pInt(p, "roiH", 100, 1, 100);
         roisRaw_ = pStr(p, "rois", "");
+        diffMode_ = pStr(p, "diffMode", "abs");
         diffThreshold_ = pInt(p, "diffThreshold", 10, 0, 255);
+        diffLow_ = pInt(p, "diffLow", -10, -255, 255);
+        diffHigh_ = pInt(p, "diffHigh", 10, -255, 255);
+        minDiffArea_ = pInt(p, "minDiffArea", 0, 0, 100000);
+        diffOpen_ = oddInt(pInt(p, "diffOpenSize", 0, 0, 31), 0, 31);
+        showDiff_ = pBool(p, "showDiff", true);
+        drawDiffPoints_ = pBool(p, "drawDiffPoints", true);
+        maxDiffPoints_ = pInt(p, "maxDiffPoints", 1200, 1, 10000);
         judgeEnable_ = pBool(p, "judgeEnable", false);
         judgeField_ = pStr(p, "judgeField", "ssim");
         judgeOp_ = pStr(p, "judgeOp", "ge");
@@ -690,6 +706,7 @@ public:
         json roiResults = json::array();
         double wsum = 0.0, meanSum = 0.0, stdSum = 0.0, refMeanSum = 0.0, refStdSum = 0.0;
         double diffSum = 0.0, absDiffSum = 0.0, corrSum = 0.0, ssimSum = 0.0, ratioSum = 0.0;
+        int diffPixelsSum = 0, diffRegionsSum = 0;
         for (size_t i = 0; i < boxes.size(); ++i) {
             const cv::Rect& box = boxes[i];
             cv::Mat a = gray(box), b = refGray(box);
@@ -698,15 +715,41 @@ public:
             cv::Scalar meanA, stdA, meanB, stdB;
             cv::meanStdDev(a, meanA, stdA, valid);
             cv::meanStdDev(b, meanB, stdB, valid);
-            cv::Mat diff;
-            cv::absdiff(a, b, diff);
-            const double meanAbsDiff = valid.empty() ? cv::mean(diff)[0] : cv::mean(diff, valid)[0];
+            cv::Mat diffAbs, diffSigned;
+            cv::absdiff(a, b, diffAbs);
+            cv::subtract(a, b, diffSigned, cv::noArray(), CV_16S);  // 当前 - 参考
+            const double meanAbsDiff = valid.empty() ? cv::mean(diffAbs)[0]
+                                                     : cv::mean(diffAbs, valid)[0];
             cv::Mat diffBin;
-            cv::threshold(diff, diffBin, diffThreshold_, 255, cv::THRESH_BINARY);
-            if (!valid.empty()) cv::bitwise_and(diffBin, valid, diffBin);
+            if (diffMode_ == "signed") {
+                cv::Mat tooDark, tooBright;
+                cv::compare(diffSigned, diffLow_, tooDark, cv::CMP_LT);
+                cv::compare(diffSigned, diffHigh_, tooBright, cv::CMP_GT);
+                cv::bitwise_or(tooDark, tooBright, diffBin);
+            } else {
+                cv::threshold(diffAbs, diffBin, diffThreshold_, 255, cv::THRESH_BINARY);
+            }
+            if (valid.empty() == false) cv::bitwise_and(diffBin, valid, diffBin);
+            if (diffOpen_ > 1) diffBin = openMask(diffBin, diffOpen_);
+
+            // 连通域过滤：去掉小于 minDiffArea 的孤立差异点，并统计差异区域数。
+            cv::Mat diffLabels, diffStats, diffCentroids;
+            const int diffCompCount = cv::connectedComponentsWithStats(
+                diffBin, diffLabels, diffStats, diffCentroids, 8);
+            cv::Mat filtered = cv::Mat::zeros(diffBin.size(), CV_8U);
+            int diffRegions = 0;
+            for (int k = 1; k < diffCompCount; ++k) {
+                const int area = diffStats.at<int>(k, cv::CC_STAT_AREA);
+                if (minDiffArea_ > 0 && area < minDiffArea_) continue;
+                ++diffRegions;
+                cv::Mat comp = diffLabels == k;
+                filtered.setTo(255, comp);
+            }
+            diffBin = std::move(filtered);
             const int validArea = valid.empty()
                 ? std::max(1, box.area()) : std::max(1, cv::countNonZero(valid));
-            const double diffRatio = static_cast<double>(cv::countNonZero(diffBin)) / validArea;
+            const int diffPixels = cv::countNonZero(diffBin);
+            const double diffRatio = static_cast<double>(diffPixels) / validArea;
             int histSize[] = {256};
             float range[] = {0, 256};
             const float* ranges[] = {range};
@@ -728,17 +771,66 @@ public:
             corrSum += corr * w;
             ssimSum += ssim * w;
             ratioSum += diffRatio * w;
+            diffPixelsSum += diffPixels;
+            diffRegionsSum += diffRegions;
             roiResults.push_back({{"index", static_cast<int>(i)},
                                   {"roiPx", {{"x", box.x}, {"y", box.y},
                                              {"w", box.width}, {"h", box.height}}},
                                   {"mean", meanA[0]}, {"refMean", meanB[0]},
                                   {"meanDiff", meanA[0] - meanB[0]},
                                   {"histCorr", corr}, {"ssim", ssim},
+                                  {"diffPixels", diffPixels}, {"diffRegions", diffRegions},
                                   {"diffRatio", diffRatio}});
             if (draw_) {
+                if (showDiff_ && diffPixels > 0) {
+                    cv::Mat brightMask, darkMask;
+                    if (diffMode_ == "signed") {
+                        cv::compare(diffSigned, diffHigh_, brightMask, cv::CMP_GT);
+                        cv::compare(diffSigned, diffLow_, darkMask, cv::CMP_LT);
+                        cv::bitwise_and(brightMask, diffBin, brightMask);
+                        cv::bitwise_and(darkMask, diffBin, darkMask);
+                    } else {
+                        brightMask = diffBin;
+                    }
+                    cv::Mat roiCanvas = canvas(box);
+                    cv::Mat overlay = roiCanvas.clone();
+                    if (!brightMask.empty())
+                        overlay.setTo(cv::Scalar(0, 0, 255), brightMask);
+                    if (!darkMask.empty())
+                        overlay.setTo(cv::Scalar(255, 0, 0), darkMask);
+                    cv::addWeighted(roiCanvas, 0.65, overlay, 0.35, 0.0, roiCanvas);
+
+                    std::vector<std::vector<cv::Point>> diffContours;
+                    cv::findContours(diffBin.clone(), diffContours, cv::RETR_EXTERNAL,
+                                     cv::CHAIN_APPROX_SIMPLE);
+                    for (const auto& dc : diffContours) {
+                        std::vector<cv::Point> shifted;
+                        shifted.reserve(dc.size());
+                        for (const auto& p : dc)
+                            shifted.emplace_back(p.x + box.x, p.y + box.y);
+                        cv::polylines(canvas, shifted, true, cv::Scalar(0, 200, 255), 1,
+                                      cv::LINE_AA);
+                    }
+                    if (drawDiffPoints_) {
+                        std::vector<cv::Point> pts;
+                        cv::findNonZero(diffBin, pts);
+                        const int step = std::max(1, static_cast<int>(pts.size()) /
+                                                        std::max(1, maxDiffPoints_));
+                        for (size_t k = 0; k < pts.size(); k += static_cast<size_t>(step)) {
+                            const cv::Point& p = pts[k];
+                            const bool dark = diffMode_ == "signed" &&
+                                              diffSigned.at<short>(p) < diffLow_;
+                            cv::circle(canvas, cv::Point(p.x + box.x, p.y + box.y), 1,
+                                       dark ? cv::Scalar(255, 80, 80)
+                                            : cv::Scalar(40, 40, 255),
+                                       -1, cv::LINE_AA);
+                        }
+                    }
+                }
                 drawRoiRect(canvas, box, "GRAY COMPARE " + std::to_string(i + 1));
                 std::ostringstream txt;
-                txt << "SSIM " << ssim << "  dMean " << (meanA[0] - meanB[0]) << "  corr " << corr;
+                txt << "SSIM " << ssim << "  dMean " << (meanA[0] - meanB[0])
+                    << "  diff " << diffPixels << "px/" << diffRegions << "r";
                 drawTag(canvas, cv::Point(box.x, box.y + box.height + 14), txt.str());
             }
         }
@@ -753,7 +845,14 @@ public:
         stats["histCorr"] = corrSum / ws;
         stats["ssim"] = ssimSum / ws;
         stats["diffRatio"] = ratioSum / ws;
+        stats["diffPixels"] = diffPixelsSum;
+        stats["diffRegions"] = diffRegionsSum;
+        stats["diffMode"] = diffMode_;
         stats["diffThreshold"] = diffThreshold_;
+        stats["diffLow"] = diffLow_;
+        stats["diffHigh"] = diffHigh_;
+        stats["minDiffArea"] = minDiffArea_;
+        stats["diffOpenSize"] = diffOpen_;
         stats["roiCount"] = static_cast<int>(boxes.size());
         stats["maskCount"] = static_cast<int>(set.masks.size());
         stats["rois"] = std::move(roiResults);
@@ -770,9 +869,13 @@ public:
     }
 private:
     std::string refId_, roisRaw_, judgeField_ = "ssim", judgeOp_ = "ge";
+    std::string diffMode_ = "abs";
     int roiX_ = 0, roiY_ = 0, roiW_ = 100, roiH_ = 100, diffThreshold_ = 10;
+    int diffLow_ = -10, diffHigh_ = 10, minDiffArea_ = 0, diffOpen_ = 0;
+    int maxDiffPoints_ = 1200;
     double judgeLow_ = 0.0, judgeHigh_ = 0.0;
     bool judgeEnable_ = false, draw_ = true;
+    bool showDiff_ = true, drawDiffPoints_ = true;
 };
 
 // ==================== 颜色有无 ====================
