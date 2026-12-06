@@ -14,7 +14,10 @@ export const state = reactive({
   selectedId: null,
   connected: false,
   cropping: false,
+  cropMode: '',       // template-rect / roi-rect / roi-circle / roi-polygon
   cropNodeId: '',     // 非空 = 框选结果写回该节点的搜索 ROI，而不是创建模板
+  editingRoi: false,  // 搜索区图形编辑模式（选中/移动/顶点/删除）
+  roiSelected: -1,    // 当前选中的 roiShapes 下标
   locked: false,          // 默认演示方案模式：画布只读，禁止改节点
   previewRequest: 0   // 自增即请求展开右侧预览面板
 })

@@ -33,21 +33,33 @@ public:
         return dir_;
     }
 
-    json list() const {
+    // kind 为空 = 全部；资产角色：template（参考模板）/ mask（模板掩膜）/ roiMask（搜索区掩膜）
+    json list(const std::string& kind = "") const {
         std::lock_guard<std::mutex> lk(m_);
         json arr = json::array();
         for (const auto& kv : items_) {
             const auto& it = kv.second;
+            if (!kind.empty() && it.kind != kind) continue;
             arr.push_back({{"id", it.id}, {"name", it.name}, {"group", it.group},
-                           {"width", it.w}, {"height", it.h}});
+                           {"kind", it.kind}, {"width", it.w}, {"height", it.h}});
         }
         return arr;
     }
 
     bool add(const std::string& name, const std::string& group, const cv::Mat& img,
              std::string& err, std::string& idOut) {
+        return add(name, group, "template", img, err, idOut);
+    }
+
+    bool add(const std::string& name, const std::string& group, const std::string& kind,
+             const cv::Mat& img, std::string& err, std::string& idOut) {
         if (img.empty()) {
             err = "模板图像为空";
+            return false;
+        }
+        const std::string k = normalizeKind(kind);
+        if (k.empty()) {
+            err = "资产类型无效";
             return false;
         }
         std::lock_guard<std::mutex> lk(m_);
@@ -68,11 +80,34 @@ public:
                   static_cast<std::streamsize>(buf.size()));
         ofs.close();
 
-        Item it{id, name.empty() ? id : name, group, clone.cols, clone.rows};
+        Item it{id, name.empty() ? id : name, group, k, clone.cols, clone.rows};
         items_[id] = it;
         cache_[id] = clone;
         saveIndex();
         idOut = id;
+        return true;
+    }
+
+    // 修改资产名称/分组/角色；空字段保持原值。用于把历史掩膜图就地归类。
+    bool setMeta(const std::string& id, const std::string& name, const std::string& group,
+                 const std::string& kind, std::string& err) {
+        std::lock_guard<std::mutex> lk(m_);
+        auto it = items_.find(id);
+        if (it == items_.end()) {
+            err = "模板不存在: " + id;
+            return false;
+        }
+        if (!kind.empty()) {
+            const std::string k = normalizeKind(kind);
+            if (k.empty()) {
+                err = "资产类型无效";
+                return false;
+            }
+            it->second.kind = k;
+        }
+        if (!name.empty()) it->second.name = name;
+        if (!group.empty()) it->second.group = group;
+        saveIndex();
         return true;
     }
 
@@ -113,14 +148,21 @@ public:
         auto it = items_.find(id);
         if (it == items_.end()) return nullptr;
         return {{"id", it->second.id}, {"name", it->second.name}, {"group", it->second.group},
-                {"width", it->second.w}, {"height", it->second.h}};
+                {"kind", it->second.kind}, {"width", it->second.w}, {"height", it->second.h}};
     }
 
 private:
     struct Item {
-        std::string id, name, group;
+        std::string id, name, group, kind = "template";
         int w = 0, h = 0;
     };
+
+    static std::string normalizeKind(const std::string& kind) {
+        if (kind.empty() || kind == "template") return "template";
+        if (kind == "mask") return "mask";
+        if (kind == "roiMask") return "roiMask";
+        return "";
+    }
 
     std::string nextId() {
         return "t" + std::to_string(++seq_);
@@ -138,6 +180,8 @@ private:
                 it.id = o.value("id", "");
                 it.name = o.value("name", it.id);
                 it.group = o.value("group", "默认");
+                const std::string k = normalizeKind(o.value("kind", "template"));
+                it.kind = k.empty() ? "template" : k;
                 it.w = o.value("width", 0);
                 it.h = o.value("height", 0);
                 if (!it.id.empty()) items_[it.id] = it;
@@ -148,12 +192,13 @@ private:
 
     void saveIndex() const {
         json j;
+        j["schemaVersion"] = 2;
         j["nextId"] = seq_;
         j["items"] = json::array();
         for (const auto& kv : items_) {
             const auto& it = kv.second;
             j["items"].push_back({{"id", it.id}, {"name", it.name}, {"group", it.group},
-                                  {"width", it.w}, {"height", it.h}});
+                                  {"kind", it.kind}, {"width", it.w}, {"height", it.h}});
         }
         std::ofstream ofs(fs::u8path(dir_ + "/index.json"), std::ios::binary);
         if (ofs) ofs << j.dump(2);

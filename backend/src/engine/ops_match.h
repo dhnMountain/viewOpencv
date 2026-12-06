@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -107,11 +108,18 @@ public:
                 json j;
                 ifs >> j;
                 if (!j.contains("id") || !j.contains("name")) continue;
+                const auto hasB64 = [&](const char* k) {
+                    return j.contains(k) && j[k].is_string() && !j[k].get<std::string>().empty();
+                };
                 arr.push_back({{"id", j.value("id", "")},
                                {"name", j.value("name", "")},
                                {"assetId", j.value("assetId", "")},
                                {"points", j.value("pointCount", 0)},
                                {"levels", j.value("levelCount", 0)},
+                               {"maskId", j.value("maskId", "")},
+                               {"maskApplied", j.value("maskApplied", false)},
+                               {"hasThumb", hasB64("thumb")},
+                               {"hasMaskThumb", hasB64("maskThumb")},
                                {"createdAt", j.value("createdAt", 0LL)}});
             } catch (...) {
             }
@@ -185,11 +193,13 @@ public:
                          mkFloat("skewStep", "横切角步长", 0.5, 15.0, 1.0, 0.5),
                          mkFloat("minScore", "最小匹配分数", 0.1, 1.0, 0.5, 0.01, true),
                          mkFloat("minCoverage", "最小覆盖率（二次校验）", 0.0, 1.0, 0.0, 0.01),
+                         mkFloat("extendThreshold", "延拓阈值 %（边缘截断）", 0.0, 100.0, 0.0, 1.0),
                          mkFloat("mmPerPixel", "像素尺寸 mm/px", 0.0, 1000.0, 0.0, 0.01),
                          mkInt("maxCount", "最大匹配个数", 1, 1000, 1, "int", "slider", true),
+                         mkInt("expectedCount", "期望个数（0=不判定）", 0, 1000, 0),
                          mkInt("overlap", "最大重叠率", 0, 100, 80),
                          mkInt("contrast", "边缘对比度", 1, 255, 30),
-                         mkEnum("thresholdMode", "阈值类型", {"manual", "auto"}, "manual"),
+                         mkEnum("thresholdMode", "阈值类型", {"manual", "auto", "template"}, "manual"),
                          mkInt("minChain", "最小链长", 0, 200, 0),
                          mkEnum("chainMode", "链长模式", {"min", "ratio"}, "min"),
                          mkEnum("polarity", "匹配极性", {"ignore", "consider"}, "ignore"),
@@ -197,10 +207,12 @@ public:
                          mkEnum("searchMode", "搜索模式", {"roi", "full"}, "roi"),
                          mkInt("speed", "速度尺度", 1, 20, 4),
                          mkInt("feature", "特征尺度", 1, 20, 1),
+                         mkBool("autoScale", "自动尺度模式", false),
                          mkFloat("modelX", "匹配点 X %", 0.0, 100.0, 50.0, 1.0),
                          mkFloat("modelY", "匹配点 Y %", 0.0, 100.0, 50.0, 1.0),
-                         assetParam("mask", "模板掩膜（可选）", false),
-                         assetParam("roiMask", "搜索区掩膜（可选）", false),
+                         assetParam("mask", "模板掩膜（可选）", false, "mask"),
+                         assetParam("roiMask", "搜索区掩膜（可选）", false, "roiMask"),
+                         hiddenStrParam("roiShapes", "搜索区图形"),
                          mkStr("model", "训练模型", "", false),
                          mkBool("calib", "使用相机标定", false),
                          mkInt("roiX", "搜索区 X %", 0, 99, 0),
@@ -213,7 +225,7 @@ public:
                          mkBool("subpixel", "亚像素", true),
                          mkInt("lineWidth", "轮廓线宽", 0, 30, 0, "int", "number"),
                          mkInt("pointsWidth", "匹配点线宽", 1, 30, 2, "int", "number"),
-                         mkBool("drawPoints", "绘制匹配点", false),
+                         mkBool("drawPoints", "轮廓使能（绘制匹配轮廓）", false),
                          mkBool("drawCenter", "绘制中心点", true),
                          mkBool("drawAngle", "绘制角度", true),
                          mkBool("drawIndex", "绘制序号", true),
@@ -246,8 +258,10 @@ public:
         skewStep_ = pNum(p, "skewStep", 1.0, 0.5, 15.0);
         minScore_ = pNum(p, "minScore", 0.5, 0.1, 1.0);
         minCoverage_ = pNum(p, "minCoverage", 0.0, 0.0, 1.0);
+        extendThreshold_ = pNum(p, "extendThreshold", 0.0, 0.0, 100.0);
         mmPerPixel_ = pNum(p, "mmPerPixel", 0.0, 0.0, 1000.0);
         maxCount_ = pInt(p, "maxCount", 1, 1, 1000);
+        expectedCount_ = pInt(p, "expectedCount", 0, 0, 1000);
         overlap_ = pInt(p, "overlap", 80, 0, 100);
         contrast_ = pInt(p, "contrast", 30, 1, 255);
         thresholdMode_ = pStr(p, "thresholdMode", "manual");
@@ -258,12 +272,16 @@ public:
         searchMode_ = pStr(p, "searchMode", "roi");
         speed_ = pInt(p, "speed", 4, 1, 20);
         feature_ = pInt(p, "feature", 1, 1, 20);
+        autoScale_ = pBool(p, "autoScale", false);
         modelX_ = pNum(p, "modelX", 50.0, 0.0, 100.0);
         modelY_ = pNum(p, "modelY", 50.0, 0.0, 100.0);
         roiX_ = pInt(p, "roiX", 0, 0, 99);
         roiY_ = pInt(p, "roiY", 0, 0, 99);
         roiW_ = pInt(p, "roiW", 100, 1, 100);
         roiH_ = pInt(p, "roiH", 100, 1, 100);
+        roiShapesRaw_ = pStr(p, "roiShapes", "");
+        parseRoiShapes(roiShapesRaw_);
+        runtimeRoiMaskKey_.clear();
         sort_ = pStr(p, "sort", "score");
         timeout_ = pInt(p, "timeout", 0, 0, 10000);
         modelRev_ = pInt(p, "modelRev", 0, 0, 2000000000);
@@ -288,26 +306,36 @@ public:
     }
 
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
-        const cv::Mat tpl = AssetStore::instance().image(assetId_);
-        if (tpl.empty()) {
-            out = in;
-            stats["error"] = "模板缺失: " + assetId_;
-            return;
-        }
-
-        const std::string key = modelKey(tpl);
+        cv::Mat tpl = AssetStore::instance().image(assetId_);
+        const std::string key = tpl.empty() ? std::string() : modelKey(tpl);
         // modelRev 只影响节点缓存失效（训练保存后强制重新读盘），不参与持久化 key。
         // model 非空时优先加载指定的命名模型；否则按参数 hash 自动查找。
         const std::string cacheKey = modelId_.empty()
                                          ? key + "|rev" + std::to_string(modelRev_)
                                          : "model:" + modelId_ + "|rev" + std::to_string(modelRev_);
-        if (cacheKey != modelKey_ || model_.levels.empty()) {
+        const bool needReload = cacheKey != modelKey_ || model_.levels.empty();
+        // 模型自包含：模板资产缺失时，只要选中的命名模型仍在，就能继续匹配。
+        json fallbackModel = nullptr;
+        if (tpl.empty() && needReload && !modelId_.empty())
+            fallbackModel = ContourModelStore::instance().load(modelId_);
+        if (tpl.empty() && needReload &&
+            (fallbackModel.is_null() || !fallbackModel.contains("levels"))) {
+            out = in;
+            stats["error"] = assetId_.empty() ? "模板缺失且未选择命名模型"
+                                              : "模板缺失: " + assetId_;
+            return;
+        }
+
+        if (needReload) {
             bool loaded = false;
             if (!modelId_.empty()) {
-                const json saved = ContourModelStore::instance().load(modelId_);
+                const json saved = fallbackModel.is_null()
+                                       ? ContourModelStore::instance().load(modelId_)
+                                       : fallbackModel;
                 if (!saved.is_null() && modelFromJson(saved, model_)) {
                     loaded = true;
                     stats["modelLoaded"] = true;
+                    if (!saved.value("thumb", std::string()).empty()) stats["modelSelfContained"] = true;
                 } else {
                     stats["modelMissing"] = true;
                 }
@@ -322,6 +350,11 @@ public:
                 }
             }
             if (!loaded) {
+                if (tpl.empty()) {
+                    out = in;
+                    stats["error"] = "模型加载失败: " + modelId_;
+                    return;
+                }
                 CmModel m;
                 std::string err;
                 if (!buildModel(tpl, cv::Mat(), m, err)) {
@@ -335,6 +368,27 @@ public:
         }
 
         const cv::Mat gray = asGray(in);
+
+        // 图形搜索区/搜索区掩膜统一栅格化成全图掩膜（白色=允许匹配点位置）。
+        // 缓存 key 含图形串、输入尺寸和掩膜资产，参数变化或换图时自动重建。
+        const std::string roiKey = roiShapesRaw_ + "|" + std::to_string(in.cols) + "x" +
+                                   std::to_string(in.rows) + "|" + roiMaskId_;
+        if (roiKey != runtimeRoiMaskKey_) {
+            runtimeRoiMask_.release();
+            if (!roiShapes_.empty()) {
+                runtimeRoiMask_ = buildRoiShapeMask(in.size());
+            } else if (!roiMaskId_.empty()) {
+                cv::Mat m = AssetStore::instance().image(roiMaskId_);
+                if (!m.empty()) {
+                    cv::Mat g = asGray(m);
+                    cv::resize(g, runtimeRoiMask_, in.size(), 0, 0, cv::INTER_NEAREST);
+                    cv::threshold(runtimeRoiMask_, runtimeRoiMask_, 127, 255,
+                                  cv::THRESH_BINARY);
+                }
+            }
+            runtimeRoiMaskKey_ = roiKey;
+        }
+
         std::vector<RuntimeLevel> levels;
         std::string err;
         if (!buildImageLevels(gray, levels, err)) {
@@ -360,18 +414,21 @@ public:
         refine(levels, deadline, timedOut, topScore, cands);
         const auto tRefine1 = Clock::now();
 
-        // 二次校验：要求最终位姿下至少有 minCoverage 比例的模板点落在有效图像边缘上
-        if (minCoverage_ > 0.0) {
+        // 二次校验：覆盖率 + 边缘截断允许比例（延拓阈值）
+        if (minCoverage_ > 0.0 || extendThreshold_ > 0.0) {
             std::vector<Candidate> verified;
             verified.reserve(cands.size());
             for (auto& c : cands) {
-                int m = 0, t = 0;
-                float cov = 0.0f;
-                matchStats(levels.front(), c, m, t, cov);
-                if (cov >= static_cast<float>(minCoverage_)) {
+                int m = 0, t = 0, outside = 0;
+                float cov = 0.0f, outRatio = 0.0f;
+                matchStats(levels.front(), c, m, t, cov, outside, outRatio);
+                if (outRatio * 100.0f <= static_cast<float>(extendThreshold_) &&
+                    cov >= static_cast<float>(minCoverage_)) {
                     c.matched = m;
                     c.total = t;
                     c.coverage = cov;
+                    c.outside = outside;
+                    c.outsideRatio = outRatio;
                     verified.push_back(c);
                 }
             }
@@ -387,6 +444,39 @@ public:
         const auto tNms0 = Clock::now();
         std::vector<Candidate> kept = nms(cands, bottom);
         const auto tNms1 = Clock::now();
+
+        // 最终结果必须落在搜索区内：顶层粗搜只约束候选中心，
+        // 逐层精修可能漂出 ROI，这里按匹配点再做一次硬校验。
+        int rejectedOutsideRoi = 0;
+        {
+            std::vector<Candidate> inside;
+            inside.reserve(kept.size());
+            const float W = static_cast<float>(in.cols);
+            const float H = static_cast<float>(in.rows);
+            const float rx = roiX_ * 0.01f * W, ry = roiY_ * 0.01f * H;
+            const float rw = roiW_ * 0.01f * W, rh = roiH_ * 0.01f * H;
+            for (const auto& c : kept) {
+                bool ok = true;
+                const bool outOfImage = c.x < 0.0f || c.y < 0.0f ||
+                                        c.x >= W || c.y >= H;
+                // 延拓模式允许匹配点落在图像外；缺失比例已在二次校验中限制。
+                if (outOfImage && extendThreshold_ > 0.0) {
+                    inside.push_back(c);
+                    continue;
+                }
+                if (!runtimeRoiMask_.empty()) {
+                    const int x = cvRound(c.x), y = cvRound(c.y);
+                    ok = x >= 0 && y >= 0 && x < runtimeRoiMask_.cols &&
+                         y < runtimeRoiMask_.rows &&
+                         runtimeRoiMask_.at<uchar>(y, x) != 0;
+                } else if (searchMode_ != "full") {
+                    ok = c.x >= rx && c.x <= rx + rw && c.y >= ry && c.y <= ry + rh;
+                }
+                if (ok) inside.push_back(c);
+                else ++rejectedOutsideRoi;
+            }
+            kept.swap(inside);
+        }
 
         // 输出前按指定字段排序
         if (sort_ == "angle") {
@@ -442,9 +532,9 @@ public:
         int drawIndex = 0;
         for (const auto& c : kept) {
             ++drawIndex;
-            int matched = 0, totalPts = 0;
-            float coverage = 0.0f;
-            matchStats(levels.front(), c, matched, totalPts, coverage);
+            int matched = 0, totalPts = 0, outside = 0;
+            float coverage = 0.0f, outsideRatio = 0.0f;
+            matchStats(levels.front(), c, matched, totalPts, coverage, outside, outsideRatio);
             const std::vector<cv::Point2f> poly = makePolygon(c, bottom, model_);
             if (draw_) {
                 // 小目标用更细的框，避免绿色框把目标本体遮住
@@ -525,6 +615,9 @@ public:
                              {"modelY", model_.modelY},
                              {"matched", matched},
                              {"total", totalPts},
+                             {"outside", outside},
+                             {"outsideRatio", outsideRatio},
+                             {"truncated", outside > 0},
                              {"coverage", coverage}});
             double px = center.x, py = center.y;
             if (calib_ && calib.ok()) {
@@ -633,12 +726,30 @@ public:
         }
 
         out = draw_ ? canvas : in;
-        stats["count"] = static_cast<int>(kept.size());
+        const int matchCount = static_cast<int>(kept.size());
+        const bool judgeEnabled = expectedCount_ > 0;
+        const bool ok = judgeEnabled ? matchCount >= expectedCount_ : matchCount > 0;
+        stats["count"] = matchCount;
         stats["best"] = kept.empty() ? 0.0f : bestScore(kept);
         stats["topScore"] = topScore;
-        stats["hit"] = !kept.empty();
+        stats["ok"] = ok;
+        stats["judgeEnabled"] = judgeEnabled;
+        stats["judgeValue"] = matchCount;
+        stats["judgeField"] = "count";
+        stats["judgeOp"] = "ge";
+        stats["judgeLow"] = expectedCount_;
+        stats["judgeReason"] = "count " + std::to_string(matchCount) +
+                               (judgeEnabled ? " / 期望 ≥ " + std::to_string(expectedCount_)
+                                             : "");
+        stats["expectedCount"] = expectedCount_;
+        stats["hit"] = judgeEnabled ? ok : !kept.empty();
+        stats["extendThreshold"] = extendThreshold_;
+        stats["rejectedOutsideRoi"] = rejectedOutsideRoi;
+        stats["roiShapeCount"] = static_cast<int>(roiShapes_.size());
+        stats["roiMaskApplied"] = !runtimeRoiMask_.empty();
         stats["timedOut"] = timedOut;
         stats["levels"] = static_cast<int>(levels.size());
+        if (model_.threshold > 0) stats["templateThreshold"] = model_.threshold;
         auto msBetween = [](const auto& a, const auto& b) {
             return std::chrono::duration<double, std::milli>(b - a).count();
         };
@@ -667,6 +778,9 @@ public:
 
         const std::string key = modelKey(tpl);
         json model = modelToJson(m, key);
+        // 模型自包含：内嵌模板缩略图与掩膜预览，模板资产删除后仍可在模型列表中预览
+        model["thumb"] = pngBase64(tpl, 256);
+        if (!extraMask.empty()) model["maskThumb"] = pngBase64(extraMask, 256);
         if (save) {
             const std::string storeKey = contourKeyHash(key);
             if (!ContourModelStore::instance().save(storeKey, model)) {
@@ -685,6 +799,7 @@ public:
         stats["points"] = total;
         stats["tplW"] = m.tplSize.width;
         stats["tplH"] = m.tplSize.height;
+        stats["threshold"] = m.threshold;
 
         // 前端训练预览：最细层的特征点，转回模板原图像素坐标
         json preview = json::array();
@@ -732,6 +847,7 @@ private:
     struct CmModel {
         cv::Size tplSize;           // 原模板尺寸
         float modelX = 0.0f, modelY = 0.0f; // 匹配点在原模板中的坐标
+        int threshold = 0;          // 模板阈值模式训练时固定的梯度阈值
         std::vector<CmLevel> levels; // 按 factor 从小到大（细 → 粗）
     };
 
@@ -754,7 +870,9 @@ private:
         float skew = 0.0f;          // 横切角，度
         float score = 0.0f;
         int matched = 0, total = 0; // 二次校验结果
+        int outside = 0;            // 投影到图像外的模型点数
         float coverage = 0.0f;
+        float outsideRatio = 0.0f;  // outside / total
     };
 
     struct PoseShape {
@@ -768,26 +886,123 @@ private:
         int cid = -1;       // 所属模板轮廓编号；-1 = 旧模型没有分组信息
     };
 
+    // 搜索区图形：坐标全部归一化到 0~1，圆形半径相对图像短边。
+    // 多个图形取并集，白色=允许匹配点落在该位置。
+    struct RoiShape {
+        enum Kind { Rect, Circle, Polygon } kind = Rect;
+        cv::Rect2f rect;                 // 归一化矩形
+        cv::Point2f center;              // 归一化圆心
+        float radius = 0.0f;             // 相对短边
+        std::vector<cv::Point2f> poly;   // 归一化多边形顶点
+    };
+
+    // ---------------- 搜索区图形 ----------------
+    static float clamp01(float v) { return std::max(0.0f, std::min(1.0f, v)); }
+
+    void parseRoiShapes(const std::string& raw) {
+        roiShapes_.clear();
+        if (raw.empty()) return;
+        try {
+            const json arr = json::parse(raw);
+            if (!arr.is_array()) return;
+            auto num = [](const json& o, const char* k, float def) {
+                return o.contains(k) && o[k].is_number() ? o[k].get<float>() : def;
+            };
+            for (const auto& o : arr) {
+                if (!o.is_object()) continue;
+                const std::string t = o.value("type", "");
+                RoiShape s;
+                if (t == "rect") {
+                    s.kind = RoiShape::Rect;
+                    const float x = clamp01(num(o, "x", 0.0f));
+                    const float y = clamp01(num(o, "y", 0.0f));
+                    const float w = std::min(clamp01(num(o, "w", 0.0f)), 1.0f - x);
+                    const float h = std::min(clamp01(num(o, "h", 0.0f)), 1.0f - y);
+                    if (w <= 0.0f || h <= 0.0f) continue;
+                    s.rect = cv::Rect2f(x, y, w, h);
+                } else if (t == "circle") {
+                    s.kind = RoiShape::Circle;
+                    s.center = {clamp01(num(o, "cx", 0.0f)), clamp01(num(o, "cy", 0.0f))};
+                    s.radius = clamp01(num(o, "r", 0.0f));
+                    if (s.radius <= 0.0f) continue;
+                } else if (t == "polygon") {
+                    if (!o.contains("points") || !o["points"].is_array()) continue;
+                    s.kind = RoiShape::Polygon;
+                    for (const auto& p : o["points"]) {
+                        if (!p.is_array() || p.size() < 2) continue;
+                        s.poly.emplace_back(clamp01(p[0].get<float>()),
+                                            clamp01(p[1].get<float>()));
+                    }
+                    if (s.poly.size() < 3) continue;
+                } else {
+                    continue;
+                }
+                roiShapes_.push_back(std::move(s));
+            }
+        } catch (...) {
+            roiShapes_.clear();
+        }
+    }
+
+    // 白色=允许匹配点落在该位置；全图尺寸，供顶层粗搜缩放和最终结果校验共用。
+    cv::Mat buildRoiShapeMask(cv::Size sz) const {
+        cv::Mat m(sz, CV_8U, cv::Scalar(0));
+        if (sz.width <= 0 || sz.height <= 0) return m;
+        const float W = static_cast<float>(sz.width);
+        const float H = static_cast<float>(sz.height);
+        const float S = std::min(W, H);
+        for (const auto& s : roiShapes_) {
+            if (s.kind == RoiShape::Rect) {
+                cv::Rect r(cvRound(s.rect.x * W), cvRound(s.rect.y * H),
+                           cvRound(s.rect.width * W), cvRound(s.rect.height * H));
+                r &= cv::Rect(0, 0, sz.width, sz.height);
+                if (r.area() > 0) cv::rectangle(m, r, cv::Scalar(255), cv::FILLED);
+            } else if (s.kind == RoiShape::Circle) {
+                const cv::Point c(cvRound(s.center.x * W), cvRound(s.center.y * H));
+                const int r = std::max(1, cvRound(s.radius * S));
+                cv::circle(m, c, r, cv::Scalar(255), cv::FILLED, cv::LINE_AA);
+            } else if (s.kind == RoiShape::Polygon && s.poly.size() >= 3) {
+                std::vector<cv::Point> pts;
+                pts.reserve(s.poly.size());
+                for (const auto& p : s.poly)
+                    pts.emplace_back(cvRound(p.x * W), cvRound(p.y * H));
+                cv::fillPoly(m, std::vector<std::vector<cv::Point>>{pts},
+                             cv::Scalar(255), cv::LINE_AA);
+            }
+        }
+        return m;
+    }
+
     // ---------------- 模型构建 ----------------
     std::string modelKey(const cv::Mat& tpl) const {
         std::ostringstream oss;
         oss << assetId_ << '|' << maskId_ << '|' << contrast_ << '|' << thresholdMode_
             << '|' << minChain_ << '|' << chainMode_ << '|' << polarity_ << '|'
-            << speed_ << '|' << feature_ << '|' << modelX_ << '|' << modelY_
+            << speed_ << '|' << feature_ << '|' << autoScale_ << '|' << modelX_ << '|' << modelY_
             << '|' << tpl.cols << 'x' << tpl.rows;
         return oss.str();
     }
 
     json modelToJson(const CmModel& m, const std::string& key) const {
         json j;
-        j["version"] = 2;   // v2: 每个点追加 cid（轮廓编号），用于连续绘制匹配点
+        j["version"] = 3;   // v3: 训练参数快照 + 模板掩膜元数据
         j["key"] = key;
         j["assetId"] = assetId_;
         j["maskId"] = maskId_;
+        j["maskApplied"] = !maskId_.empty();
         j["tplW"] = m.tplSize.width;
         j["tplH"] = m.tplSize.height;
         j["modelX"] = m.modelX;
         j["modelY"] = m.modelY;
+        j["threshold"] = m.threshold;
+        j["training"] = {
+            {"thresholdMode", thresholdMode_}, {"contrast", contrast_},
+            {"threshold", m.threshold},
+            {"chainMode", chainMode_}, {"minChain", minChain_},
+            {"polarity", polarity_}, {"speed", speed_}, {"feature", feature_},
+            {"autoScale", autoScale_},
+            {"modelX", modelX_}, {"modelY", modelY_}
+        };
         int totalPoints = 0;
         for (const auto& L : m.levels) totalPoints += static_cast<int>(L.pts.size());
         j["pointCount"] = totalPoints;
@@ -818,6 +1033,7 @@ private:
             m.tplSize = cv::Size(j.value("tplW", 0), j.value("tplH", 0));
             m.modelX = j.value("modelX", 0.0f);
             m.modelY = j.value("modelY", 0.0f);
+            m.threshold = j.value("threshold", 0);
             m.levels.clear();
             for (const auto& lj : j["levels"]) {
                 CmLevel L;
@@ -880,9 +1096,29 @@ private:
             else cv::bitwise_and(maskFull, em, maskFull);
         }
 
+        // 模板阈值：训练时在全分辨率模板上算一次 Otsu，所有金字塔层复用该值。
+        // 与 auto 的区别是 auto 每层各算一次，粗层阈值会随重采样变化。
+        m.threshold = std::clamp(contrast_, 2, 255);
+        if (thresholdMode_ == "template") {
+            cv::Mat gx0, gy0, mag, mag8, tmp;
+            cv::Sobel(tplGray, gx0, CV_32F, 1, 0, 3);
+            cv::Sobel(tplGray, gy0, CV_32F, 0, 1, 3);
+            cv::magnitude(gx0, gy0, mag);
+            cv::normalize(mag, mag8, 0, 255, cv::NORM_MINMAX, CV_8U);
+            const double otsu = cv::threshold(mag8, tmp, 0, 255,
+                                              cv::THRESH_BINARY | cv::THRESH_OTSU);
+            m.threshold = std::clamp(static_cast<int>(std::lround(otsu)), 2, 255);
+        }
+
         // 金字塔层因子：特征尺度 = 最细层，速度尺度 = 最粗层
         const int fMin = std::max(1, feature_);
-        const int fMax = std::max(fMin, speed_);
+        int fMax = std::max(fMin, speed_);
+        if (autoScale_) {
+            // 自动尺度：按模板短边决定最粗层，保证顶层仍有足够像素。
+            const int minDim = std::min(tplGray.cols, tplGray.rows);
+            fMax = std::clamp(minDim / 24, 1, 20);
+            fMax = std::max(fMin, fMax);
+        }
         std::vector<int> factors;
         for (int f = fMin; f <= fMax && factors.size() < 12; f = (f > 0 ? f * 2 : 1)) {
             factors.push_back(f);
@@ -928,6 +1164,8 @@ private:
                 const double otsu = cv::threshold(mag8, tmp, 0, 255,
                                                   cv::THRESH_BINARY | cv::THRESH_OTSU);
                 cannyHi = std::clamp(static_cast<int>(std::lround(otsu)), 2, 255);
+            } else if (thresholdMode_ == "template") {
+                cannyHi = m.threshold;
             }
             const int cannyLo = std::max(1, std::min(cannyHi - 1, cannyHi / 2));
             cv::Mat edges;
@@ -1147,6 +1385,7 @@ private:
         const int cols = rl.field.cols, rows = rl.field.rows;
         // gx/gy 已在建图时归一化并包含弱梯度软门限，这里只剩方向点乘。
         float sum = 0.0f;
+        int outside = 0;
         for (int i = 0; i < n; ++i) {
             const float x = cx + sh.offs[i].x;
             const float y = cy + sh.offs[i].y;
@@ -1154,36 +1393,55 @@ private:
             if (nearest) {
                 const int xi = static_cast<int>(std::lround(x));
                 const int yi = static_cast<int>(std::lround(y));
-                if (xi < 0 || yi < 0 || xi >= cols || yi >= rows) continue;
+                if (xi < 0 || yi < 0 || xi >= cols || yi >= rows) {
+                    ++outside;
+                    continue;
+                }
                 const cv::Vec2f v = rl.field.ptr<cv::Vec2f>(yi)[xi];
                 gx = v[0];
                 gy = v[1];
             } else {
-                if (x < 0.0f || y < 0.0f || x >= cols - 1 || y >= rows - 1) continue;
+                if (x < 0.0f || y < 0.0f || x >= cols - 1 || y >= rows - 1) {
+                    ++outside;
+                    continue;
+                }
                 if (!sampleGrad(rl.field, x, y, gx, gy)) continue;
             }
             const float dot = gx * sh.normals[i].x + gy * sh.normals[i].y;
             const float s = polarity ? std::max(0.0f, dot) : std::abs(dot);
             sum += s;
-            if (early > 0.0f && sum + static_cast<float>(n - i - 1) < early * n) break;
+            // 开启延拓后不能按“全部点”提前截断，否则截断目标会被过早筛掉。
+            if (extendThreshold_ <= 0.0 && early > 0.0f &&
+                sum + static_cast<float>(n - i - 1) < early * n) break;
         }
-        return sum / static_cast<float>(n);
+        float denom = static_cast<float>(n);
+        if (extendThreshold_ > 0.0) {
+            const float outRatio = static_cast<float>(outside) / static_cast<float>(n);
+            if (outRatio > static_cast<float>(extendThreshold_) * 0.01f) return 0.0f;
+            denom = static_cast<float>(std::max(1, n - outside));
+        }
+        return sum / denom;
     }
 
     // 诊断：最终位姿下有多少模板点真正落在“强梯度且方向一致”的图像边缘上
     void matchStats(const RuntimeLevel& rl, const Candidate& c, int& matched, int& total,
-                    float& coverage) const {
+                    float& coverage, int& outside, float& outsideRatio) const {
         const std::vector<CmPoint>& pts = rl.model->pts;
         total = static_cast<int>(pts.size());
         matched = 0;
+        outside = 0;
         coverage = 0.0f;
+        outsideRatio = 0.0f;
         if (pts.empty()) return;
         const PoseShape sh = makeShape(pts, c.angle, c.sx, c.sy, c.skew);
         const bool polarity = (polarity_ == "consider");
         for (int i = 0; i < total; ++i) {
             const float x = c.x + sh.offs[i].x;
             const float y = c.y + sh.offs[i].y;
-            if (x < 0.0f || y < 0.0f || x >= rl.field.cols - 1 || y >= rl.field.rows - 1) continue;
+            if (x < 0.0f || y < 0.0f || x >= rl.field.cols - 1 || y >= rl.field.rows - 1) {
+                ++outside;
+                continue;
+            }
             float gx = 0.0f, gy = 0.0f;
             if (!sampleGrad(rl.field, x, y, gx, gy)) continue;
             const float mag = std::sqrt(gx * gx + gy * gy);
@@ -1192,7 +1450,9 @@ private:
             const float s = polarity ? std::max(0.0f, dot) : std::abs(dot);
             if (s >= 0.5f) ++matched;
         }
-        coverage = total > 0 ? static_cast<float>(matched) / total : 0.0f;
+        outsideRatio = total > 0 ? static_cast<float>(outside) / total : 0.0f;
+        const int inside = std::max(1, total - outside);
+        coverage = static_cast<float>(matched) / inside;
     }
 
     // 诊断：收集实际匹配上的模板点在原图上的坐标，供训练/调参时叠加显示。
@@ -1441,20 +1701,18 @@ __kernel void contour_score(
         if (skews.empty()) skews.push_back(0.0f);
 
         const int iw = top.field.cols, ih = top.field.rows;
-        // 任意形状搜索区：白色=允许搜索，黑色=跳过（可用多边形掩膜覆盖矩形 ROI）
+        // 图形搜索区/搜索区掩膜：白色=允许搜索，黑色=跳过。
+        // 图形 ROI 优先于矩形百分比 ROI，避免两套范围叠加导致误缩小。
         cv::Mat roiMask;
-        if (!roiMaskId_.empty()) {
-            cv::Mat m = AssetStore::instance().image(roiMaskId_);
-            if (!m.empty()) {
-                cv::Mat mg = asGray(m);
-                cv::resize(mg, roiMask, cv::Size(iw, ih), 0, 0, cv::INTER_NEAREST);
-                cv::threshold(roiMask, roiMask, 127, 255, cv::THRESH_BINARY);
-            }
+        if (!runtimeRoiMask_.empty()) {
+            cv::resize(runtimeRoiMask_, roiMask, cv::Size(iw, ih), 0, 0, cv::INTER_NEAREST);
         }
-        const int rxp = searchMode_ == "full" ? 0 : roiX_;
-        const int ryp = searchMode_ == "full" ? 0 : roiY_;
-        const int rwp = searchMode_ == "full" ? 100 : roiW_;
-        const int rhp = searchMode_ == "full" ? 100 : roiH_;
+        const bool shapeRoi = !roiShapes_.empty();
+        const bool fullRect = searchMode_ == "full" || shapeRoi;
+        const int rxp = fullRect ? 0 : roiX_;
+        const int ryp = fullRect ? 0 : roiY_;
+        const int rwp = fullRect ? 100 : roiW_;
+        const int rhp = fullRect ? 100 : roiH_;
         int rx = std::clamp(static_cast<int>(rxp * 0.01f * iw), 0, iw - 1);
         int ry = std::clamp(static_cast<int>(ryp * 0.01f * ih), 0, ih - 1);
         if (strictScore) {
@@ -1479,7 +1737,7 @@ __kernel void contour_score(
 
         // 有 OpenCL 设备且搜索量足够大时，顶层粗搜交给 GPU；否则走 CPU 多线程。
         bool usedOcl = false;
-        if (roiMask.empty()) {
+        if (roiMask.empty() && extendThreshold_ <= 0.0) {
             usedOcl = searchTopOcl(top, pts, shapes, step, rx, ry, rw, rh,
                                    candThresh, cands);
         }
@@ -1499,16 +1757,27 @@ __kernel void contour_score(
                     }
                     const TopShape& sp = shapes[si];
                     const PoseShape sh = makeShape(pts, sp.angle, sp.sx, sp.sy, sp.skew);
-                    for (int y = ry; y < ry + rh; y += step) {
+                    // 延拓模式：允许匹配点落在图像外，搜索范围按模板包围盒向外扩展；
+                    // 候选是否能匹配仍由 scoreTranslated 的 outsideRatio 检查决定。
+                    int x0 = rx, x1 = rx + rw, y0 = ry, y1 = ry + rh;
+                    if (extendThreshold_ > 0.0) {
+                        x0 -= std::max(0, static_cast<int>(std::ceil(-sh.bbox.br().x)));
+                        x1 += std::max(0, static_cast<int>(std::ceil(-sh.bbox.x)));
+                        y0 -= std::max(0, static_cast<int>(std::ceil(-sh.bbox.br().y)));
+                        y1 += std::max(0, static_cast<int>(std::ceil(-sh.bbox.y)));
+                    }
+                    for (int y = y0; y < y1; y += step) {
                         if (timeout_ > 0 && Clock::now() >= deadline) {
                             stop.store(true);
                             break;
                         }
-                        for (int x = rx; x < rx + rw; x += step) {
+                        for (int x = x0; x < x1; x += step) {
                             if (x + sh.bbox.x > iw || x + sh.bbox.br().x < 0 ||
                                 y + sh.bbox.y > ih || y + sh.bbox.br().y < 0)
                                 continue;
-                            if (!roiMask.empty() && roiMask.at<uchar>(y, x) == 0) continue;
+                            if (!roiMask.empty() && x >= 0 && y >= 0 && x < iw && y < ih &&
+                                roiMask.at<uchar>(y, x) == 0)
+                                continue;
                             const float s = scoreTranslated(top, sh, static_cast<float>(x),
                                                             static_cast<float>(y), candThresh, true);
                             if (s >= candThresh) {
@@ -1989,14 +2258,23 @@ __kernel void contour_score(
         return m;
     }
 
-    static ParamDef assetParam(const char* key, const char* label, bool primary) {
+    static ParamDef assetParam(const char* key, const char* label, bool primary,
+                               const char* kind = "template") {
         ParamDef d;
         d.key = key;
         d.label = label;
         d.type = "asset";
         d.control = "asset";
         d.primary = primary;
+        d.assetKind = kind;
         d.def = "";
+        return d;
+    }
+
+    // 内部结构化参数：不在参数面板渲染，由预览画布写入
+    static ParamDef hiddenStrParam(const char* key, const char* label) {
+        ParamDef d = mkStr(key, label, "", false);
+        d.hidden = true;
         return d;
     }
 
@@ -2015,11 +2293,17 @@ __kernel void contour_score(
     int scaleYSteps_ = 1;
     double skewMin_ = 0.0, skewMax_ = 0.0, skewStep_ = 1.0;
     double minScore_ = 0.5, minCoverage_ = 0.0, mmPerPixel_ = 0.0;
-    int maxCount_ = 1, overlap_ = 80, contrast_ = 30, minChain_ = 0;
+    double extendThreshold_ = 0.0;   // 目标在图像边缘被截断时允许的缺失比例（%）
+    int maxCount_ = 1, expectedCount_ = 0, overlap_ = 80, contrast_ = 30, minChain_ = 0;
     bool noise_ = false, calib_ = false, drawPoints_ = false;
     int speed_ = 4, feature_ = 1, timeout_ = 0, modelRev_ = 0;
+    bool autoScale_ = false;
     double modelX_ = 50.0, modelY_ = 50.0;
     int roiX_ = 0, roiY_ = 0, roiW_ = 100, roiH_ = 100;
+    std::vector<RoiShape> roiShapes_;
+    std::string roiShapesRaw_;
+    cv::Mat runtimeRoiMask_;          // 全图搜索区掩膜（图形或资产），白色=允许
+    std::string runtimeRoiMaskKey_;   // 图形串+输入尺寸+掩膜资产
     int lineWidth_ = 0;     // 轮廓框线宽 px，0 = 自适应
     int pointsWidth_ = 2;   // 匹配点连线的线宽 px
     bool subpixel_ = true, draw_ = true, drawCenter_ = true;
@@ -2029,6 +2313,174 @@ __kernel void contour_score(
     // ---------------- 缓存 ----------------
     std::string modelKey_;
     CmModel model_;
+};
+
+// 多模板匹配（全部搜索）：多个模板资产各建一个轮廓模型，逐一匹配后按分数汇总，
+// 每个模板默认取最优结果；输出 merged items（带 template/templateAsset），
+// best 字段为全局最高分，位置修正等下游可直接消费 items[0]。
+class MultiContourMatchOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"multi_contour_match", "多模板匹配", "匹配",
+                        {assetListParam("assets", "模板资产（可多选）", true),
+                         mkFloat("minScore", "最小匹配分数", 0.1, 1.0, 0.5, 0.01, true),
+                         mkInt("maxCountPerTemplate", "每模板取前 N 个", 1, 50, 1, "int", "slider", true),
+                         mkInt("maxResults", "最多输出", 1, 200, 20, "int", "slider"),
+                         mkInt("roiX", "ROI X %", 0, 99, 0),
+                         mkInt("roiY", "ROI Y %", 0, 99, 0),
+                         mkInt("roiW", "ROI 宽 %", 1, 100, 100),
+                         mkInt("roiH", "ROI 高 %", 1, 100, 100),
+                         mkFloat("angleMin", "起始角度", -180.0, 180.0, -45.0, 1.0),
+                         mkFloat("angleMax", "结束角度", -180.0, 180.0, 45.0, 1.0),
+                         mkFloat("angleStep", "角度步长", 0.2, 20.0, 2.0, 0.1),
+                         mkFloat("scaleMin", "最小尺度", 0.1, 10.0, 1.0, 0.01),
+                         mkFloat("scaleMax", "最大尺度", 0.1, 10.0, 1.0, 0.01),
+                         mkInt("scaleSteps", "尺度档数", 1, 64, 1),
+                         mkEnum("thresholdMode", "阈值类型", {"manual", "auto", "template"}, "manual"),
+                         mkInt("contrast", "边缘对比度", 1, 255, 30, "int", "slider", true),
+                         mkInt("speed", "速度尺度", 1, 16, 4),
+                         mkInt("feature", "特征尺度", 1, 8, 1),
+                         mkBool("autoScale", "自动尺度模式", false),
+                         mkFloat("mmPerPixel", "像素尺寸 mm/px", 0.0, 1000.0, 0.0, 0.01),
+                         mkBool("draw", "绘制", true)}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        draw_ = pBool(p, "draw", true);
+        maxResults_ = pInt(p, "maxResults", 20, 1, 200);
+        assetIds_ = splitIds(pStr(p, "assets", ""));
+        json base = p;
+        base.erase("assets");
+        base.erase("model");
+        base.erase("modelRev");
+        base["draw"] = false;
+        base["matchMode"] = "precise";
+        base["sort"] = "score";
+        base["maxCount"] = pInt(p, "maxCountPerTemplate", 1, 1, 50);
+        baseParams_ = base;
+        if (assetIds_ != childAssets_) {
+            children_.clear();
+            childAssets_ = assetIds_;
+            for (const auto& id : assetIds_)
+                children_.push_back(std::make_unique<ContourMatchOp>());
+        }
+        for (size_t i = 0; i < children_.size() && i < assetIds_.size(); ++i) {
+            json cp = baseParams_;
+            cp["asset"] = assetIds_[i];
+            children_[i]->setParams(cp);
+        }
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        if (assetIds_.empty()) {
+            out = in;
+            stats["error"] = "未选择模板资产";
+            return;
+        }
+        json templateResults = json::array();
+        std::vector<json> merged;
+        int matchedTemplates = 0;
+        for (size_t i = 0; i < assetIds_.size(); ++i) {
+            json st;
+            cv::Mat tmp;
+            if (i < children_.size()) children_[i]->apply(in, tmp, st);
+            const std::string name = templateName(assetIds_[i]);
+            json ri = {{"asset", assetIds_[i]}, {"name", name},
+                       {"count", st.value("count", 0)},
+                       {"best", st.value("best", 0.0)}};
+            if (st.contains("error")) ri["error"] = st["error"];
+            else if (st.value("count", 0) > 0) ++matchedTemplates;
+            if (st.contains("items") && st["items"].is_array()) {
+                for (auto it : st["items"]) {
+                    it["templateAsset"] = assetIds_[i];
+                    it["template"] = name;
+                    merged.push_back(std::move(it));
+                }
+            }
+            templateResults.push_back(std::move(ri));
+        }
+        std::sort(merged.begin(), merged.end(), [](const json& a, const json& b) {
+            return a.value("score", 0.0) > b.value("score", 0.0);
+        });
+        if (merged.size() > static_cast<size_t>(maxResults_)) merged.resize(maxResults_);
+        cv::Mat canvas = draw_ ? asBGR(in) : cv::Mat();
+        json items = json::array();
+        for (const auto& it : merged) {
+            items.push_back(it);
+            if (!draw_) continue;
+            const cv::Point2f center(it.value("x", 0.0f), it.value("y", 0.0f));
+            const cv::Size2f size(it.value("w", 1.0f), it.value("h", 1.0f));
+            cv::RotatedRect rr(center, size, it.value("angle", 0.0f));
+            cv::Point2f q[4];
+            rr.points(q);
+            std::vector<cv::Point> poly;
+            for (const auto& pt : q) poly.emplace_back(cvRound(pt.x), cvRound(pt.y));
+            cv::polylines(canvas, poly, true, accentColor(), 2, cv::LINE_AA);
+            std::ostringstream txt;
+            txt << it.value("template", std::string("?")) << " "
+                << cvRound(it.value("score", 0.0) * 100) << "%";
+            drawTag(canvas, cv::Point(cvRound(q[1].x), std::max(14, cvRound(q[1].y) - 4)), txt.str());
+        }
+        stats["count"] = static_cast<int>(items.size());
+        stats["hit"] = !items.empty();
+        stats["best"] = items.empty() ? 0.0 : items[0].value("score", 0.0);
+        if (!items.empty()) {
+            stats["bestAsset"] = items[0].value("templateAsset", "");
+            stats["bestTemplate"] = items[0].value("template", "");
+        }
+        stats["templateCount"] = static_cast<int>(assetIds_.size());
+        stats["templatesMatched"] = matchedTemplates;
+        stats["templates"] = std::move(templateResults);
+        if (!items.empty()) stats["items"] = std::move(items);
+        out = draw_ ? canvas : in;
+    }
+    void applyCtx(const cv::Mat& in, cv::Mat& out, json& stats, json& ctx) override {
+        apply(in, out, stats);
+        if (stats.contains("items") && stats["items"].is_array() && !stats["items"].empty()) {
+            ctx["poses"][nodeId] = stats["items"];
+            ctx["lastPose"] = stats["items"][0];
+            ctx["lastPoseNode"] = nodeId;
+        }
+    }
+private:
+    static ParamDef assetListParam(const char* key, const char* label, bool primary) {
+        ParamDef d;
+        d.key = key;
+        d.label = label;
+        d.type = "assetList";
+        d.control = "asset-multi";
+        d.primary = primary;
+        d.assetKind = "template";
+        d.def = "";
+        return d;
+    }
+    static std::vector<std::string> splitIds(const std::string& raw) {
+        std::vector<std::string> out;
+        std::string cur;
+        auto flush = [&] {
+            size_t b = cur.find_first_not_of(" \t\r\n");
+            size_t e = cur.find_last_not_of(" \t\r\n");
+            if (b != std::string::npos) {
+                const std::string id = cur.substr(b, e - b + 1);
+                if (std::find(out.begin(), out.end(), id) == out.end()) out.push_back(id);
+            }
+            cur.clear();
+        };
+        for (char ch : raw) {
+            if (ch == ',' || ch == ';') flush();
+            else cur.push_back(ch);
+        }
+        flush();
+        return out;
+    }
+    static std::string templateName(const std::string& id) {
+        const json meta = AssetStore::instance().meta(id);
+        return meta.is_object() ? meta.value("name", id) : id;
+    }
+    std::vector<std::string> assetIds_, childAssets_;
+    std::vector<std::unique_ptr<ContourMatchOp>> children_;
+    json baseParams_ = json::object();
+    int maxResults_ = 20;
+    bool draw_ = true;
 };
 
 // VisionMaster 匹配族的快捷入口：共用轮廓匹配内核，只改默认模式/参数。

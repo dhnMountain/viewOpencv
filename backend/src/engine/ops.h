@@ -1,6 +1,8 @@
 #pragma once
 #include "assets.h"
 #include "node.h"
+#include "ops_control.h"
+#include "ops_vision.h"
 #include "param.h"
 
 #include <opencv2/imgproc.hpp>
@@ -484,10 +486,17 @@ inline void registerAll() {
     r.add("template_match", [] { return std::make_unique<TemplateMatchOp>(); });
     r.add("gray_match",     [] { return std::make_unique<GrayMatchOp>(); });
     r.add("contour_match",  [] { return std::make_unique<ContourMatchOp>(); });
+    r.add("multi_contour_match", [] { return std::make_unique<MultiContourMatchOp>(); });
     r.add("fast_match",     [] { return std::make_unique<FastMatchOp>(); });
     r.add("high_precision_match", [] { return std::make_unique<HighPrecisionMatchOp>(); });
     registerPoseOps(r);
     registerCalibOps(r);
+
+    // 测量 / 检测工具（VM 对齐：灰度面积、颜色面积、灰度比对、颜色有无）
+    registerVisionOps(r);
+
+    // 逻辑 / 条件判定（对齐 VM 的条件检测；读取上游结果总线）
+    registerControlOps(r);
 
     // 复合（多算子封装成单节点）
     registerPresetOps(r);

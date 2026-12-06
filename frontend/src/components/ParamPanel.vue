@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { state, nodes } from '../store'
 import { iconOf } from '../opIcons'
@@ -23,19 +23,147 @@ const srcMeta = computed(() => {
   return `${base} · ${s.channels || 3} 通道`
 })
 
-// 参数分组：模板资产 / 常用 / 高级。高级默认收起，避免轮廓匹配这类算子
-// 一打开就是几十行参数；需要时展开即可。
+// 轮廓匹配按 VisionMaster 的信息结构收口：一个特征模型 + 一个搜索区。
+// 模板掩膜/搜索区掩膜属于兼容旧方案的资产，只在节点已引用时出现在折叠组里。
+const CONTOUR_LEGACY_KEYS = new Set(['mask', 'roiMask'])
+const ROI_TOOL_OPS = new Set(['gray_area', 'color_area', 'gray_compare', 'color_presence', 'blob_count'])
+const ROI_PERCENT_KEYS = new Set(['roiX', 'roiY', 'roiW', 'roiH'])
+
 const groups = computed(() => {
   if (!node.value || isSource.value) return []
-  // model 由下方“训练模型”下拉专门渲染，不放进通用参数组
-  const assets = defs.value.filter(p => p.type === 'asset')
-  const primary = defs.value.filter(p => p.type !== 'asset' && p.key !== 'model' && p.primary)
-  const advanced = defs.value.filter(p => p.type !== 'asset' && p.key !== 'model' && !p.primary)
+  const isContour = node.value.data.op === 'contour_match'
+  // 已用画布图形 ROI 时，百分比 ROI 参数不再生效，隐藏避免误解
+  let hasGraphicRois = false
+  if (ROI_TOOL_OPS.has(node.value.data.op)) {
+    try {
+      hasGraphicRois = JSON.parse(node.value.data.params.rois || '[]').length > 0
+    } catch (e) { hasGraphicRois = false }
+  }
+  const useParam = p => p.type !== 'asset' && p.key !== 'model' && !p.hidden &&
+    !(hasGraphicRois && ROI_PERCENT_KEYS.has(p.key))
+  // model 由“特征模型”区专门渲染，不放进通用参数组
+  const assets = defs.value.filter(p =>
+    p.type === 'asset' && !p.hidden &&
+    !(isContour && (p.key === 'asset' || CONTOUR_LEGACY_KEYS.has(p.key))))
+  const primary = defs.value.filter(p => useParam(p) && p.primary)
+  const advanced = defs.value.filter(p => useParam(p) && !p.primary)
   const out = []
-  if (assets.length) out.push({ key: 'assets', title: '模板与资产', items: assets, collapsible: false })
-  if (primary.length) out.push({ key: 'primary', title: '常用参数', items: primary, collapsible: false })
-  if (advanced.length) out.push({ key: 'advanced', title: '高级参数', items: advanced, collapsible: true })
+  if (!isContour && assets.length)
+    out.push({ key: 'assets', title: '模板与资产', items: assets, collapsible: false })
+  if (primary.length)
+    out.push({ key: 'primary', title: isContour ? '匹配参数' : '常用参数', items: primary, collapsible: false })
+  if (advanced.length)
+    out.push({ key: 'advanced', title: '高级参数', items: advanced, collapsible: true })
+  if (isContour) {
+    const legacy = defs.value
+      .filter(p => CONTOUR_LEGACY_KEYS.has(p.key) && node.value.data.params[p.key])
+      .map(p => ({ ...p, label: p.key === 'mask' ? '模板掩膜（兼容）' : '搜索区掩膜（兼容）' }))
+    if (legacy.length)
+      out.push({ key: 'legacy', title: '兼容旧方案', items: legacy, collapsible: true })
+  }
   return out
+})
+
+const isRoiTool = computed(() => !!node.value && ROI_TOOL_OPS.has(node.value.data.op))
+const toolRois = computed(() => {
+  if (!isRoiTool.value) return []
+  try {
+    const a = JSON.parse(node.value.data.params.rois || '[]')
+    return Array.isArray(a) ? a : []
+  } catch (e) {
+    return []
+  }
+})
+const toolRoiCount = computed(() => toolRois.value.filter(r => !r.exclude).length)
+const toolMaskCount = computed(() => toolRois.value.filter(r => r.exclude).length)
+const contourShapes = computed(() => {
+  if (!node.value) return []
+  const op = node.value.data.op
+  if (op === 'contour_match') {
+    try {
+      const a = JSON.parse(node.value.data.params.roiShapes || '[]')
+      return Array.isArray(a) ? a : []
+    } catch (e) { return [] }
+  }
+  if (ROI_TOOL_OPS.has(op)) {
+    try {
+      const a = JSON.parse(node.value.data.params.rois || '[]')
+      return Array.isArray(a) ? a : []
+    } catch (e) { return [] }
+  }
+  return []
+})
+function addToolRoi() {
+  if (state.locked || !node.value) return
+  state.editingRoi = false
+  state.roiSelected = -1
+  state.cropNodeId = node.value.id
+  state.cropMode = 'roi-rect'
+  state.cropping = true
+  state.previewRequest++
+  ElMessage.info('在右侧预览图上拖拽矩形 ROI；可连续添加多个')
+}
+function addToolMask() {
+  if (state.locked || !node.value) return
+  state.editingRoi = false
+  state.roiSelected = -1
+  state.cropNodeId = node.value.id
+  state.cropMode = 'mask-rect'
+  state.cropping = true
+  state.previewRequest++
+  ElMessage.info('在右侧预览图上拖拽屏蔽区；屏蔽区会从所有 ROI 中排除')
+}
+function clearToolRois() {
+  if (state.locked || !node.value) return
+  node.value.data.onParam({ rois: '' })
+  state.editingRoi = false
+  state.roiSelected = -1
+  ElMessage.success('已清除图形 ROI')
+}
+const roiSummary = computed(() => {
+  if (!node.value || node.value.data.op !== 'contour_match') return ''
+  const shapes = contourShapes.value
+  if (shapes.length) {
+    const counts = shapes.reduce((m, s) => {
+      const k = s.type === 'rect' ? '矩形' : s.type === 'circle' ? '圆形' : '多边形'
+      m[k] = (m[k] || 0) + 1
+      return m
+    }, {})
+    return Object.entries(counts).map(([k, n]) => `${k}×${n}`).join(' + ')
+  }
+  const p = node.value.data.params
+  if ((p.searchMode || 'roi') === 'full') return '全图'
+  const x = Number(p.roiX ?? 0), y = Number(p.roiY ?? 0)
+  const w = Number(p.roiW ?? 100), h = Number(p.roiH ?? 100)
+  if (x <= 0 && y <= 0 && w >= 100 && h >= 100) return '全图'
+  return `矩形 ${w}% × ${h}%`
+})
+
+// 资产下拉按参数声明的角色过滤：模板 / 模板掩膜 / 搜索区掩膜
+function assetOptions(p) {
+  const kind = p.assetKind || ''
+  return (state.templates || []).filter(t => !kind || (t.kind || 'template') === kind)
+}
+function assetPlaceholder(p) {
+  if (p.assetKind === 'mask') return '选择掩膜'
+  if (p.assetKind === 'roiMask') return '选择搜索区'
+  return '选择模板'
+}
+function assetListValue(p) {
+  return String(node.value.data.params[p.key] || '')
+    .split(',').map(s => s.trim()).filter(Boolean)
+}
+function setAssetList(p, ids) {
+  set(p.key, (ids || []).join(','))
+}
+const templateOptions = computed(() =>
+  (state.templates || []).filter(t => (t.kind || 'template') === 'template'))
+// 条件判定的数据源下拉：列出画布上除自身外的算子节点
+const conditionSources = computed(() => {
+  if (!node.value || node.value.data.op !== 'condition') return []
+  return nodes.value
+    .filter(n => n.id !== node.value.id && n.type !== 'source')
+    .map(n => ({ id: n.id, title: n.data.title || n.data.op }))
 })
 
 const contourModels = ref([])
@@ -54,7 +182,12 @@ async function loadModels() {
     contourModels.value = []
   }
 }
-onMounted(loadModels)
+function onModelsChanged() { loadModels() }
+onMounted(() => {
+  loadModels()
+  window.addEventListener('vn:models-changed', onModelsChanged)
+})
+onBeforeUnmount(() => window.removeEventListener('vn:models-changed', onModelsChanged))
 watch(() => node.value && node.value.id, () => {
   if (node.value && node.value.data.op === 'contour_match') loadModels()
 })
@@ -166,9 +299,12 @@ const hitState = computed(() => {
   if (s.hit === false) return 'miss'
   return 'run'
 })
-const badgeText = computed(() => ({
-  idle: '待运行', run: '完成', hit: '命中', miss: '未命中', error: '错误'
-}[hitState.value]))
+const badgeText = computed(() => {
+  const s = stats.value
+  if (s && s.judgeEnabled) return s.ok ? 'OK' : 'NG'
+  return { idle: '待运行', run: '完成', hit: '命中', miss: '未命中', error: '错误'
+  }[hitState.value]
+})
 
 const LABELS = {
   count: '目标数', best: '最高分', topScore: '最高候选分', inliers: '内点数',
@@ -185,9 +321,15 @@ const LABELS = {
   calibApplied: '标定已应用', calibError: '标定错误',
   xU: '去畸变 X', yU: '去畸变 Y', index: '目标序号',
   searchMs: '粗搜耗时 ms', refineMs: '精修耗时 ms',
-  nmsMs: 'NMS 耗时 ms', oclUsed: 'OpenCL 粗搜'
+  nmsMs: 'NMS 耗时 ms', oclUsed: 'OpenCL 粗搜',
+  value: '判定值', reason: '判定条件', source: '数据源', field: '字段',
+  op: '判定方式', ok: '结果',
+  judgeValue: '判定值', judgeReason: '判定条件', judgeField: '判定字段',
+  judgeOp: '判定方式', judgeLow: '判定下限', judgeHigh: '判定上限',
+  judgeEnabled: '判定启用', expectedCount: '期望个数', expectedText: '期望文本',
+  textMatch: '文本比较'
 }
-const ORDER = ['count', 'best', 'topScore', 'matched', 'total', 'coverage',
+const ORDER = ['count', 'best', 'judgeValue', 'judgeReason', 'topScore', 'matched', 'total', 'coverage',
   'searchMs', 'refineMs', 'nmsMs', 'oclUsed',
   'inliers', 'hitRatio', 'inlierRatio', 'score', 'psnr', 'ssim', 'hamming',
   'edgePixels', 'whitePixels', 'maxArea', 'levels', 'modelPoints', 'modelLoaded',
@@ -235,16 +377,50 @@ function resetParams() {
   }
   node.value.data.onParam(patch)
 }
-function pickRoi() {
+function toggleRoiEdit() {
   if (state.locked || !node.value) return
+  if (!contourShapes.value.length) {
+    ElMessage.info('当前没有图形搜索区，请先绘制矩形/圆形/多边形')
+    return
+  }
+  state.editingRoi = !state.editingRoi
+  state.roiSelected = -1
+  if (state.editingRoi) {
+    ElMessage.info('拖拽图形移动；选中多边形后拖顶点可改形状；按 Delete 删除，Esc 退出')
+  }
+}
+watch(() => node.value && node.value.id, () => {
+  if (state.editingRoi) { state.editingRoi = false; state.roiSelected = -1 }
+})
+
+function pickRoiMode(mode) {
+  if (state.locked || !node.value) return
+  if (mode === 'clear') {
+    node.value.data.onParam({
+      roiShapes: '',
+      roiMask: '',
+      roiX: 0, roiY: 0, roiW: 100, roiH: 100,
+      searchMode: 'full'
+    })
+    ElMessage.success('搜索区已清除')
+    return
+  }
   const sink = state.stats && state.stats.sink
   if (sink && sink !== node.value.id) {
-    ElMessage.warning('当前预览是最终输出；ROI 按预览尺寸换算，若后续节点改变尺寸请核对百分比')
+    ElMessage.warning('当前预览是最终输出；搜索区按预览尺寸换算，若后续节点改变尺寸请核对')
   }
+  state.editingRoi = false
+  state.roiSelected = -1
   state.cropNodeId = node.value.id
+  state.cropMode = `roi-${mode}`
   state.cropping = true
   state.previewRequest++
-  ElMessage.info('在右侧预览图上拖拽框选搜索区域；按 Esc 取消')
+  if (mode === 'polygon') {
+    ElMessage.info('依次点击顶点，双击/右键闭合；按 Esc 取消')
+  } else {
+    const label = mode === 'circle' ? '圆形' : '矩形'
+    ElMessage.info(`在右侧预览图上拖拽绘制${label}搜索区；按 Esc 取消`)
+  }
 }
 function remove() {
   if (state.locked) return
@@ -267,22 +443,6 @@ function remove() {
         :model-value="!node.data.disabled"
         @update:model-value="v => onDisable(!v)"
       />
-      <el-tooltip
-        v-if="node.data.op === 'contour_match'"
-        content="训练模板特征并保存模型"
-        placement="bottom"
-        :show-after="300"
-      >
-        <button class="pp-train" @click="showTrain = true">训练模板</button>
-      </el-tooltip>
-      <el-tooltip
-        v-if="node.data.op === 'contour_match'"
-        content="在预览图上框选搜索区域"
-        placement="bottom"
-        :show-after="300"
-      >
-        <button class="pp-roi" @click="pickRoi">ROI</button>
-      </el-tooltip>
       <el-tooltip v-if="!isSource" content="恢复默认参数（保留模板资产）" placement="bottom" :show-after="300">
         <button class="pp-reset" @click="resetParams">重置</button>
       </el-tooltip>
@@ -318,11 +478,29 @@ function remove() {
       <template v-else>
         <div v-if="node.data.op === 'contour_match'" class="p-sec">
           <div class="p-sec-hd">
-            <span class="p-sec-t">训练模型</span>
+            <span class="p-sec-t">特征模型</span>
             <span class="p-sec-n">{{ assetModels.length }}</span>
             <button class="p-mini" @click="loadModels">刷新</button>
           </div>
           <div class="p-sec-body">
+            <div class="field">
+              <label>参考模板</label>
+              <el-select
+                :model-value="node.data.params.asset"
+                size="small"
+                filterable
+                :disabled="state.locked"
+                placeholder="选择模板"
+                @update:model-value="v => set('asset', v)"
+              >
+                <el-option
+                  v-for="t in templateOptions"
+                  :key="t.id"
+                  :label="`${t.name}（${t.width}×${t.height}）`"
+                  :value="t.id"
+                />
+              </el-select>
+            </div>
             <div class="field">
               <label>当前模型</label>
               <el-select
@@ -343,10 +521,10 @@ function remove() {
               </el-select>
             </div>
             <div v-if="selectedModel" class="p-model-head">
-              <img :src="`/api/templates/${selectedModel.assetId}/thumb`" alt="" />
+              <img :src="`/api/contour/models/${selectedModel.id}/thumb`" alt="" />
               <div>
                 <b>{{ selectedModel.name }}</b>
-                <span>{{ selectedModel.points }} 点 · {{ selectedModel.levels }} 层</span>
+                <span>{{ selectedModel.points }} 点 · {{ selectedModel.levels }} 层<span v-if="selectedModel.maskApplied"> · 含掩膜</span></span>
               </div>
             </div>
             <div class="p-model-actions">
@@ -357,7 +535,73 @@ function remove() {
               <el-button size="small" text type="danger" :disabled="!selectedModel || state.locked" @click="deleteModel">删除</el-button>
               <input ref="modelFile" type="file" accept=".json" style="display:none" @change="onImportFile" />
             </div>
-            <div class="p-model-hint">保存模型后自动选中；切换模型会立即重载。</div>
+            <el-button
+              size="small"
+              type="primary"
+              style="width: 100%; margin-top: 4px"
+              :disabled="state.locked"
+              @click="showTrain = true"
+            >
+              训练 / 编辑特征模型（掩膜、匹配点）
+            </el-button>
+            <div class="p-model-hint">
+              训练时画的掩膜、匹配点和训练参数会一起固化到模型；不选模型时按参考模板和训练参数自动建模。
+            </div>
+          </div>
+        </div>
+
+        <!-- 一个搜索区：图形 ROI 为主，矩形百分比/搜索模式留在高级参数里兼容 -->
+        <div v-if="node.data.op === 'contour_match'" class="p-sec">
+          <div class="p-sec-hd">
+            <span class="p-sec-t">搜索区</span>
+            <span class="p-sec-n">{{ contourShapes.length ? contourShapes.length + ' 个图形' : '矩形/全图' }}</span>
+          </div>
+          <div class="p-sec-body">
+            <div class="field">
+              <label>当前范围</label>
+              <div class="p-roi-row">
+                <el-dropdown trigger="click" @command="pickRoiMode">
+                  <button class="pp-roi">绘制搜索区 ▾</button>
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item command="rect">矩形搜索区</el-dropdown-item>
+                      <el-dropdown-item command="circle">圆形搜索区</el-dropdown-item>
+                      <el-dropdown-item command="polygon">多边形搜索区</el-dropdown-item>
+                      <el-dropdown-item command="clear" divided>清除搜索区</el-dropdown-item>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
+                <button v-if="contourShapes.length" class="pp-roi" @click="toggleRoiEdit">
+                  {{ state.editingRoi ? '完成编辑' : '编辑搜索区' }}
+                </button>
+                <span class="p-roi-summary">{{ roiSummary }}</span>
+              </div>
+              <div class="p-model-hint">
+                图形搜索区直接在右侧预览上画；设置后忽略矩形百分比。搜索区属于节点配置，不写进模型。
+                <template v-if="state.editingRoi"><br />编辑中：拖拽图形移动，拖多边形顶点改形状，Delete 删除，Esc 退出。</template>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 测量/检测工具的 ROI：多矩形逐个输出 -->
+        <div v-if="isRoiTool" class="p-sec">
+          <div class="p-sec-hd">
+            <span class="p-sec-t">ROI / 屏蔽区</span>
+            <span class="p-sec-n">{{ toolRoiCount }} ROI<span v-if="toolMaskCount"> · {{ toolMaskCount }} 屏蔽</span></span>
+          </div>
+          <div class="p-sec-body">
+            <div class="p-roi-row">
+              <button class="pp-roi" @click="addToolRoi">添加矩形 ROI</button>
+              <button class="pp-roi" @click="addToolMask">添加屏蔽区</button>
+              <button v-if="toolRois.length" class="pp-roi" @click="toggleRoiEdit">
+                {{ state.editingRoi ? '完成编辑' : '编辑 ROI/屏蔽区' }}
+              </button>
+              <button v-if="toolRois.length" class="pp-roi" @click="clearToolRois">清除全部</button>
+            </div>
+            <div class="p-model-hint">
+              多个 ROI 逐个输出；屏蔽区从所有 ROI 中排除（红色虚线）。未添加图形 ROI 时，使用高级参数里的矩形百分比 ROI。
+            </div>
           </div>
         </div>
 
@@ -378,20 +622,53 @@ function remove() {
               <label>{{ p.label }}</label>
 
               <el-select
-                v-if="p.type === 'asset'"
+                v-if="node.data.op === 'condition' && p.key === 'source'"
                 size="small"
-                :model-value="node.data.params[p.key]"
-                placeholder="选择模板"
+                :model-value="node.data.params[p.key] || ''"
+                placeholder="上一节点"
                 @update:model-value="v => set(p.key, v)"
               >
+                <el-option label="上一节点" value="" />
                 <el-option
-                  v-for="t in state.templates"
+                  v-for="s in conditionSources"
+                  :key="s.id"
+                  :label="`${s.id} · ${s.title}`"
+                  :value="s.id"
+                />
+              </el-select>
+
+              <el-select
+                v-else-if="p.type === 'assetList'"
+                size="small"
+                multiple
+                collapse-tags
+                collapse-tags-tooltip
+                :model-value="assetListValue(p)"
+                placeholder="选择一个或多个模板"
+                @update:model-value="v => setAssetList(p, v)"
+              >
+                <el-option
+                  v-for="t in assetOptions(p)"
                   :key="t.id"
                   :label="`${t.name}（${t.width}×${t.height}）`"
                   :value="t.id"
                 />
               </el-select>
-
+              <el-select
+                v-else-if="p.type === 'asset'"
+                size="small"
+                :model-value="node.data.params[p.key]"
+                :placeholder="assetPlaceholder(p)"
+                :disabled="state.locked || (p.key === 'mask' && !!node.data.params.model)"
+                @update:model-value="v => set(p.key, v)"
+              >
+                <el-option
+                  v-for="t in assetOptions(p)"
+                  :key="t.id"
+                  :label="`${t.name}（${t.width}×${t.height}）`"
+                  :value="t.id"
+                />
+              </el-select>
               <el-select
                 v-else-if="p.type === 'enum'"
                 size="small"
@@ -425,6 +702,12 @@ function remove() {
                 :model-value="node.data.params[p.key]"
                 @update:model-value="v => set(p.key, v)"
               />
+              <div v-if="p.key === 'mask' && node.data.params.model" class="p-model-hint">
+                当前使用命名模型，模板掩膜已固化；切回「自动（按训练参数）」后可调整。
+              </div>
+              <div v-else-if="p.type === 'asset' && !assetOptions(p).length" class="p-model-hint">
+                还没有{{ p.assetKind === 'mask' ? '掩膜' : p.assetKind === 'roiMask' ? '搜索区掩膜' : '模板' }}资产，可到左侧「模板库」上传或新建。
+              </div>
             </div>
           </div>
         </div>

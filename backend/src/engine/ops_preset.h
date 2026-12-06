@@ -1,4 +1,6 @@
 #pragma once
+#include "ops_match.h"
+#include "ops_vision.h"
 #include "param.h"
 
 #include <opencv2/geometry/2d.hpp>   // OpenCV 5: contourArea / minAreaRect / minEnclosingCircle
@@ -109,72 +111,272 @@ private:
     bool invert_ = false;
 };
 
-// ---------- 颗粒计数（阈值 → 去噪 → 连通域 → 面积筛选 → 编号） ----------
+// ---------- 斑点计数（ROI → 阈值/双阈值 → 形态学 → 连通域 → 面积/周长/圆形度筛选） ----------
 class BlobCountOp : public Node {
 public:
     const OpInfo& info() const override {
-        static OpInfo i{"blob_count", "颗粒计数", "复合",
-                        {mkInt("minArea", "最小面积", 1, 100000, 50, "int", "slider", true),
-                         mkInt("maxArea", "最大面积", 1, 2000000, 500000, "int", "slider", true),
+        static OpInfo i{"blob_count", "斑点计数", "复合",
+                        {mkInt("roiX", "ROI X %", 0, 99, 0),
+                         mkInt("roiY", "ROI Y %", 0, 99, 0),
+                         mkInt("roiW", "ROI 宽 %", 1, 100, 100),
+                         mkInt("roiH", "ROI 高 %", 1, 100, 100),
+                         mkInt("minArea", "最小面积", 1, 100000, 50, "int", "slider", true),
+                         mkInt("maxArea", "最大面积（0=不限）", 0, 2000000, 500000, "int", "slider", true),
                          mkInt("openSize", "去噪核", 0, 31, 3, "int", "slider", false, true),
-                         mkEnum("method", "阈值方式", {"otsu", "adaptive", "fixed"}, "otsu"),
+                         mkEnum("method", "阈值方式", {"otsu", "adaptive", "fixed", "dual"}, "otsu"),
+                         mkInt("low", "阈值 / 灰度下限", 0, 255, 128),
+                         mkInt("high", "灰度上限（dual）", 0, 255, 255),
                          mkBool("invert", "反相", false),
+                         mkInt("minPerimeter", "最小周长（0=不限）", 0, 100000, 0),
+                         mkInt("maxPerimeter", "最大周长（0=不限）", 0, 100000, 0),
+                         mkFloat("minCircularity", "最小圆形度", 0.0, 1.0, 0.0, 0.01),
+                         mkFloat("maxCircularity", "最大圆形度", 0.0, 1.0, 1.0, 0.01),
                          mkInt("maxCount", "最多标注", 1, 500, 50),
+                         judgeEnableParam(),
+                         judgeFieldParam({"count", "totalArea", "meanArea"}, "count"),
+                         judgeOpParam("eq"),
+                         judgeLowParam(),
+                         judgeHighParam(),
+                         mkBool("draw", "绘制", true),
+                         hiddenRoisParam()}};
+        return i;
+    }
+    void setParams(const json& p) override {
+        roisRaw_ = pStr(p, "rois", "");
+        roiX_ = pInt(p, "roiX", 0, 0, 99);
+        roiY_ = pInt(p, "roiY", 0, 0, 99);
+        roiW_ = pInt(p, "roiW", 100, 1, 100);
+        roiH_ = pInt(p, "roiH", 100, 1, 100);
+        minArea_ = pInt(p, "minArea", 50, 1, 100000);
+        maxArea_ = pInt(p, "maxArea", 500000, 0, 2000000);
+        open_ = oddInt(pInt(p, "openSize", 3, 0, 31), 0, 31);
+        method_ = pStr(p, "method", "otsu");
+        low_ = pInt(p, "low", 128, 0, 255);
+        high_ = pInt(p, "high", 255, 0, 255);
+        invert_ = pBool(p, "invert", false);
+        minPerimeter_ = pInt(p, "minPerimeter", 0, 0, 100000);
+        maxPerimeter_ = pInt(p, "maxPerimeter", 0, 0, 100000);
+        minCircularity_ = pNum(p, "minCircularity", 0.0, 0.0, 1.0);
+        maxCircularity_ = pNum(p, "maxCircularity", 1.0, 0.0, 1.0);
+        maxCount_ = pInt(p, "maxCount", 50, 1, 500);
+        judgeEnable_ = pBool(p, "judgeEnable", false);
+        judgeField_ = pStr(p, "judgeField", "count");
+        judgeOp_ = pStr(p, "judgeOp", "eq");
+        judgeLow_ = pNum(p, "judgeLow", 0.0, -1e9, 1e9);
+        judgeHigh_ = pNum(p, "judgeHigh", 0.0, -1e9, 1e9);
+        draw_ = pBool(p, "draw", true);
+    }
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        const RoiSet set = resolveRoiSet(in, roisRaw_, roiX_, roiY_, roiW_, roiH_);
+        const std::vector<cv::Rect>& boxes = set.boxes;
+        cv::Mat grayFull = asGray(in);
+        cv::Mat canvas = draw_ ? asBGR(in) : cv::Mat();
+        json items = json::array();
+        json roiResults = json::array();
+        int totalKept = 0, totalComponents = 0;
+        double totalArea = 0.0;
+        for (size_t ri = 0; ri < boxes.size(); ++ri) {
+            const cv::Rect& rb = boxes[ri];
+            cv::Mat gray = grayFull(rb).clone();
+            cv::Mat mask;
+            if (method_ == "dual") {
+                cv::inRange(gray, cv::Scalar(std::min(low_, high_)),
+                            cv::Scalar(std::max(low_, high_)), mask);
+            } else if (method_ == "adaptive") {
+                cv::adaptiveThreshold(gray, mask, 255, cv::ADAPTIVE_THRESH_GAUSSIAN_C,
+                                      cv::THRESH_BINARY, 31, 5);
+            } else if (method_ == "fixed") {
+                cv::threshold(gray, mask, low_, 255, cv::THRESH_BINARY);
+            } else {
+                cv::threshold(gray, mask, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
+            }
+            if (invert_) cv::bitwise_not(mask, mask);
+            if (open_ > 1) {
+                cv::morphologyEx(mask, mask, cv::MORPH_OPEN,
+                                 cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(open_, open_)));
+            }
+            excludeFromMask(mask, rb, set.masks);
+
+            std::vector<std::vector<cv::Point>> contours;
+            cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+            int kept = 0;
+            double roiArea = 0.0;
+            for (const auto& c : contours) {
+                const double area = cv::contourArea(c);
+                const double perim = cv::arcLength(c, true);
+                if (area < minArea_ || (maxArea_ > 0 && area > maxArea_)) continue;
+                if (minPerimeter_ > 0 && perim < minPerimeter_) continue;
+                if (maxPerimeter_ > 0 && perim > maxPerimeter_) continue;
+                const double circ = perim > 1e-6 ? 4.0 * CV_PI * area / (perim * perim) : 0.0;
+                if (circ < minCircularity_ || circ > maxCircularity_) continue;
+                const cv::Rect box = cv::boundingRect(c);
+                const cv::Moments mo = cv::moments(c);
+                const double cx = mo.m00 > 1e-9 ? mo.m10 / mo.m00 : box.x + box.width * 0.5;
+                const double cy = mo.m00 > 1e-9 ? mo.m01 / mo.m00 : box.y + box.height * 0.5;
+                ++kept;
+                roiArea += area;
+                if (items.size() < 500) {
+                    items.push_back({{"roi", static_cast<int>(ri)},
+                                     {"area", area}, {"perimeter", perim},
+                                     {"circularity", circ},
+                                     {"cx", cx + rb.x}, {"cy", cy + rb.y},
+                                     {"x", box.x + rb.x}, {"y", box.y + rb.y},
+                                     {"w", box.width}, {"h", box.height}});
+                }
+                if (draw_ && kept <= maxCount_) {
+                    std::vector<cv::Point> shifted;
+                    shifted.reserve(c.size());
+                    for (const auto& p : c) shifted.emplace_back(p.x + rb.x, p.y + rb.y);
+                    cv::polylines(canvas, shifted, true, accentColor(), 2, cv::LINE_AA);
+                    drawTag(canvas, cv::Point(box.x + rb.x, std::max(14, box.y + rb.y - 4)),
+                            std::to_string(kept));
+                }
+            }
+            totalKept += kept;
+            totalComponents += static_cast<int>(contours.size());
+            totalArea += roiArea;
+            roiResults.push_back({{"index", static_cast<int>(ri)},
+                                  {"roiPx", {{"x", rb.x}, {"y", rb.y},
+                                             {"w", rb.width}, {"h", rb.height}}},
+                                  {"count", kept},
+                                  {"components", static_cast<int>(contours.size())},
+                                  {"totalArea", roiArea},
+                                  {"meanArea", kept ? roiArea / kept : 0.0}});
+            if (draw_) {
+                drawRoiRect(canvas, rb, "BLOB n=" + std::to_string(kept));
+            }
+        }
+        if (draw_) drawMaskRects(canvas, set.masks);
+        stats["count"] = totalKept;
+        stats["components"] = totalComponents;
+        stats["totalArea"] = totalArea;
+        stats["meanArea"] = totalKept ? totalArea / totalKept : 0.0;
+        double judgeVal = totalKept;
+        if (judgeField_ == "totalArea") judgeVal = totalArea;
+        else if (judgeField_ == "meanArea")
+            judgeVal = totalKept ? totalArea / totalKept : 0.0;
+        const bool ok = judgeValue(stats, judgeVal, judgeEnable_, judgeField_,
+                                   judgeOp_, judgeLow_, judgeHigh_);
+        stats["hit"] = judgeEnable_ ? ok : (totalKept > 0);
+        stats["roiCount"] = static_cast<int>(boxes.size());
+        stats["maskCount"] = static_cast<int>(set.masks.size());
+        stats["rois"] = std::move(roiResults);
+        stats["roiPx"] = stats["rois"][0]["roiPx"];
+        if (!items.empty()) stats["items"] = items;
+        if (draw_ && judgeEnable_) {
+            drawTag(canvas, cv::Point(8, 16), ok ? "BLOB OK" : "BLOB NG",
+                    ok ? cv::Scalar(60, 200, 80) : cv::Scalar(40, 40, 230));
+        }
+        out = draw_ ? canvas : in;
+    }
+private:
+    std::string roisRaw_;
+    int roiX_ = 0, roiY_ = 0, roiW_ = 100, roiH_ = 100;
+    int minArea_ = 50, maxArea_ = 500000, open_ = 3, maxCount_ = 50;
+    int low_ = 128, high_ = 255, minPerimeter_ = 0, maxPerimeter_ = 0;
+    double minCircularity_ = 0.0, maxCircularity_ = 1.0;
+    double judgeLow_ = 0.0, judgeHigh_ = 0.0;
+    std::string method_ = "otsu", judgeField_ = "count", judgeOp_ = "eq";
+    bool invert_ = false, judgeEnable_ = false, draw_ = true;
+};
+
+// ---------- 特征有无（轮廓匹配 → 命中个数 → present/missing） ----------
+class FeaturePresenceOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"feature_presence", "特征有无", "复合",
+                        {visionAssetParam("asset", "参考模板", true),
+                         mkInt("roiX", "ROI X %", 0, 99, 0),
+                         mkInt("roiY", "ROI Y %", 0, 99, 0),
+                         mkInt("roiW", "ROI 宽 %", 1, 100, 100),
+                         mkInt("roiH", "ROI 高 %", 1, 100, 100),
+                         mkFloat("minScore", "最小匹配分数", 0.1, 1.0, 0.6, 0.01, true),
+                         mkInt("expectedCount", "期望个数", 1, 1000, 1, "int", "slider", true),
+                         mkFloat("angleMin", "起始角度", -180.0, 180.0, -180.0, 1.0),
+                         mkFloat("angleMax", "结束角度", -180.0, 180.0, 180.0, 1.0),
+                         mkFloat("angleStep", "角度步长", 0.2, 20.0, 4.0, 0.1),
+                         mkFloat("scaleMin", "最小尺度", 0.1, 10.0, 1.0, 0.01),
+                         mkFloat("scaleMax", "最大尺度", 0.1, 10.0, 1.0, 0.01),
+                         mkInt("scaleSteps", "尺度档数", 1, 64, 1),
                          mkBool("draw", "绘制", true)}};
         return i;
     }
     void setParams(const json& p) override {
-        minArea_ = pInt(p, "minArea", 50, 1, 100000);
-        maxArea_ = pInt(p, "maxArea", 500000, 1, 2000000);
-        open_ = oddInt(pInt(p, "openSize", 3, 0, 31), 0, 31);
-        method_ = pStr(p, "method", "otsu");
-        invert_ = pBool(p, "invert", false);
-        maxCount_ = pInt(p, "maxCount", 50, 1, 500);
+        assetId_ = pStr(p, "asset", "");
+        roiX_ = pInt(p, "roiX", 0, 0, 99);
+        roiY_ = pInt(p, "roiY", 0, 0, 99);
+        roiW_ = pInt(p, "roiW", 100, 1, 100);
+        roiH_ = pInt(p, "roiH", 100, 1, 100);
+        minScore_ = pNum(p, "minScore", 0.6, 0.1, 1.0);
+        expectedCount_ = pInt(p, "expectedCount", 1, 1, 1000);
+        angleMin_ = pNum(p, "angleMin", -180.0, -180.0, 180.0);
+        angleMax_ = pNum(p, "angleMax", 180.0, -180.0, 180.0);
+        angleStep_ = pNum(p, "angleStep", 4.0, 0.2, 20.0);
+        scaleMin_ = pNum(p, "scaleMin", 1.0, 0.1, 10.0);
+        scaleMax_ = pNum(p, "scaleMax", 1.0, 0.1, 10.0);
+        scaleSteps_ = pInt(p, "scaleSteps", 1, 1, 64);
         draw_ = pBool(p, "draw", true);
     }
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
-        ThresholdOp t;
-        t.setParams({{"mode", method_ == "adaptive" ? "adaptive" : method_ == "otsu" ? "otsu" : "binary"},
-                     {"value", 128}, {"maxval", 255}, {"invert", invert_},
-                     {"blockSize", 31}, {"adaptC", 5}});
-        cv::Mat bin, tmp;
+        ContourMatchOp inner;
+        inner.setParams({
+            {"asset", assetId_},
+            {"angleMin", angleMin_}, {"angleMax", angleMax_}, {"angleStep", angleStep_},
+            {"scaleMode", "uniform"}, {"scaleMin", scaleMin_}, {"scaleMax", scaleMax_},
+            {"scaleSteps", scaleSteps_},
+            {"matchMode", "precise"}, {"minScore", minScore_},
+            {"maxCount", std::max(10, expectedCount_ * 4)}, {"overlap", 80},
+            {"sort", "score"}, {"contrast", 30}, {"thresholdMode", "manual"},
+            {"minChain", 0}, {"chainMode", "min"}, {"polarity", "ignore"},
+            {"searchMode", "roi"}, {"speed", 8}, {"feature", 1},
+            {"modelX", 50}, {"modelY", 50},
+            {"roiX", roiX_}, {"roiY", roiY_}, {"roiW", roiW_}, {"roiH", roiH_},
+            {"draw", draw_}, {"drawCenter", false}, {"drawAngle", false},
+            {"drawIndex", false}
+        });
+        cv::Mat innerOut;
         json sub;
-        t.apply(asGray(in), bin, sub);
-        if (open_ > 0) {
-            MorphOp m;
-            m.setParams({{"mode", "open"}, {"ksize", open_}, {"shape", "ellipse"}, {"iterations", 1}});
-            m.apply(bin, tmp, sub);
-            bin = tmp;
-        }
+        inner.apply(in, innerOut, sub);
+        const int count = sub.value("count", 0);
+        const double best = sub.value("best", 0.0);
+        const bool present = count >= expectedCount_;
+        stats["present"] = present;
+        stats["hit"] = present;
+        stats["ok"] = present;
+        stats["judgeEnabled"] = true;
+        stats["judgeValue"] = count;
+        stats["judgeField"] = "count";
+        stats["judgeOp"] = "ge";
+        stats["judgeLow"] = expectedCount_;
+        stats["judgeReason"] = "count " + std::to_string(count) + " / 期望 ≥ " +
+                               std::to_string(expectedCount_);
+        stats["count"] = count;
+        stats["expectedCount"] = expectedCount_;
+        stats["bestScore"] = best;
+        if (sub.contains("items")) stats["items"] = sub["items"];
+        if (sub.contains("error")) stats["error"] = sub["error"];
 
-        cv::Mat labels, statsMat, centroids;
-        const int n = cv::connectedComponentsWithStats(bin, labels, statsMat, centroids, 8, CV_32S);
-
-        cv::Mat canvas = asBGR(in);
-        int kept = 0;
-        double totalArea = 0;
-        for (int i = 1; i < n; ++i) {
-            const int area = statsMat.at<int>(i, cv::CC_STAT_AREA);
-            if (area < minArea_ || area > maxArea_) continue;
-            totalArea += area;
-            if (kept < maxCount_ && draw_) {
-                const cv::Rect box(statsMat.at<int>(i, cv::CC_STAT_LEFT), statsMat.at<int>(i, cv::CC_STAT_TOP),
-                                   statsMat.at<int>(i, cv::CC_STAT_WIDTH), statsMat.at<int>(i, cv::CC_STAT_HEIGHT));
-                cv::rectangle(canvas, box, accentColor(), 2, cv::LINE_AA);
-                drawTag(canvas, cv::Point(box.x, box.y - 4), std::to_string(kept + 1));
-            }
-            ++kept;
+        out = innerOut;
+        if (draw_ && !innerOut.empty()) {
+            cv::Mat canvas = asBGR(innerOut);
+            const cv::Scalar color = present ? cv::Scalar(60, 200, 80) : cv::Scalar(40, 40, 230);
+            const cv::Rect band(0, 0, std::min(canvas.cols, 260), 26);
+            cv::rectangle(canvas, band, color, cv::FILLED);
+            std::ostringstream txt;
+            txt << (present ? "PRESENT" : "MISSING") << "  " << count
+                << "/" << expectedCount_;
+            cv::putText(canvas, txt.str(), cv::Point(8, 19), cv::FONT_HERSHEY_SIMPLEX,
+                        0.6, cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
+            out = canvas;
         }
-        out = canvas;
-        stats["count"] = kept;
-        stats["components"] = n - 1;
-        stats["totalArea"] = totalArea;
-        stats["meanArea"] = kept ? totalArea / kept : 0.0;
     }
 private:
-    int minArea_ = 50, maxArea_ = 500000, open_ = 3, maxCount_ = 50;
-    std::string method_ = "otsu";
-    bool invert_ = false, draw_ = true;
+    std::string assetId_;
+    int roiX_ = 0, roiY_ = 0, roiW_ = 100, roiH_ = 100, expectedCount_ = 1;
+    double minScore_ = 0.6, angleMin_ = -180.0, angleMax_ = 180.0, angleStep_ = 4.0;
+    double scaleMin_ = 1.0, scaleMax_ = 1.0;
+    int scaleSteps_ = 1;
+    bool draw_ = true;
 };
 
 // ---------- 自动增强（CLAHE → 自动伽马 → 锐化） ----------
@@ -345,6 +547,7 @@ inline void registerPresetOps(Registry& r) {
     r.add("edge_pipeline",  [] { return std::make_unique<EdgePipelineOp>(); });
     r.add("binarize_clean", [] { return std::make_unique<BinarizeCleanOp>(); });
     r.add("blob_count",     [] { return std::make_unique<BlobCountOp>(); });
+    r.add("feature_presence", [] { return std::make_unique<FeaturePresenceOp>(); });
     r.add("enhance_auto",   [] { return std::make_unique<EnhanceAutoOp>(); });
     r.add("shape_locate",   [] { return std::make_unique<ShapeLocateOp>(); });
     r.add("code_scan",      [] { return std::make_unique<CodeScanOp>(); });

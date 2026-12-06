@@ -225,6 +225,14 @@ public:
             if (!o.empty()) s.cache = o;
             else s.cache = a;   // 节点没产出时透传本帧输入——绝不复用上一帧旧数据
 
+            // 通用结果总线（对齐 VM 的模块结果端口/订阅）：
+            // 后续节点可用 ctx.results[nodeId] 读取任意已完成节点的统计结果。
+            if (!ctx.contains("results") || !ctx["results"].is_object())
+                ctx["results"] = json::object();
+            ctx["results"][s.id] = st;
+            ctx["lastResult"] = st;
+            ctx["lastResultNode"] = s.id;
+
             json item = {{"id", s.id}, {"op", s.node->info().op}, {"ms", ms}, {"stats", st}};
             if (s.inCount >= 2) item["inputs"] = s.inCount;
             arr.push_back(std::move(item));

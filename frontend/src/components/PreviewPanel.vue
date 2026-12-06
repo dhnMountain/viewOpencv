@@ -18,6 +18,7 @@ const cropCv = ref(null)     // 屏幕坐标框选矩形
 const hasFrame = ref(false)
 const showEdges = ref(false)   // 手动边缘预览
 const dragging = ref(false)
+const roiPolyPoints = ref([])   // 多边形搜索区绘制中（图像像素坐标）
 const zoom = ref(1)          // 预览缩放倍率（仅显示，不改变画布原始像素）
 const pan = ref({ x: 0, y: 0 })   // 平移偏移（屏幕像素，缩放后）
 const panning = ref(false)
@@ -29,18 +30,92 @@ const live = computed(() => !!(state.source && state.source.playing))
 const edgeActive = computed(() => hasFrame.value && showEdges.value)
 
 // 当前选中的轮廓匹配节点如果设置了矩形搜索 ROI，就在预览上持续画出边界，
-// 放大后仍能看出搜索范围。任意形状 roiMask 不画矩形。
+// 放大后仍能看出搜索范围。测量工具使用 rois（多矩形），轮廓匹配使用 roiShapes。
 const CONTOUR_OPS = new Set(['contour_match', 'fast_match', 'high_precision_match'])
-const roiRect = computed(() => {
+const ROI_TOOL_OPS = new Set(['gray_area', 'color_area', 'gray_compare', 'color_presence', 'blob_count'])
+const selectedRoiNode = computed(() => {
   const n = nodes.value.find(x => x.id === state.selectedId)
   if (!n || n.type === 'source' || !n.data) return null
-  if (!CONTOUR_OPS.has(n.data.op)) return null
+  return (CONTOUR_OPS.has(n.data.op) || ROI_TOOL_OPS.has(n.data.op)) ? n : null
+})
+const roiParamKey = computed(() => {
+  const n = selectedRoiNode.value
+  if (!n) return ''
+  return ROI_TOOL_OPS.has(n.data.op) ? 'rois' : 'roiShapes'
+})
+const roiShapes = computed(() => {
+  const n = selectedRoiNode.value
+  if (!n || !roiParamKey.value) return []
+  try {
+    const arr = JSON.parse((n.data.params || {})[roiParamKey.value] || '[]')
+    return Array.isArray(arr) ? arr : []
+  } catch (e) {
+    return []
+  }
+})
+// 搜索区图形编辑：编辑时用本地副本，拖动结束再回写节点参数，避免每帧触发后端
+const roiEditShapes = ref([])
+const roiDrag = ref(null)
+const displayShapes = computed(() => state.editingRoi ? roiEditShapes.value : roiShapes.value)
+watch(() => state.editingRoi, v => {
+  if (v) {
+    try { roiEditShapes.value = JSON.parse(JSON.stringify(roiShapes.value)) }
+    catch (e) { roiEditShapes.value = [] }
+  } else {
+    roiEditShapes.value = []
+    state.roiSelected = -1
+    roiDrag.value = null
+  }
+  nextTick(drawRoi)
+})
+watch(() => state.selectedId, () => {
+  if (state.editingRoi) state.editingRoi = false
+})
+
+function commitRoiEdit() {
+  const n = nodes.value.find(x => x.id === state.selectedId)
+  if (n && n.data && n.data.onParam && roiParamKey.value)
+    n.data.onParam({ [roiParamKey.value]: JSON.stringify(roiEditShapes.value) })
+}
+
+function shapeHitTest(sh, x, y, c) {
+  if (!sh || !c) return false
+  const W = c.width, H = c.height, S = Math.min(W, H)
+  if (sh.type === 'rect') {
+    const x0 = Number(sh.x || 0) * W, y0 = Number(sh.y || 0) * H
+    const w = Number(sh.w || 0) * W, h = Number(sh.h || 0) * H
+    return x >= x0 && x <= x0 + w && y >= y0 && y <= y0 + h
+  }
+  if (sh.type === 'circle') {
+    const cx = Number(sh.cx || 0) * W, cy = Number(sh.cy || 0) * H
+    const r = Number(sh.r || 0) * S
+    return Math.hypot(x - cx, y - cy) <= r
+  }
+  if (sh.type === 'polygon' && Array.isArray(sh.points) && sh.points.length >= 3) {
+    let inside = false
+    const pts = sh.points.map(([nx, ny]) => [Number(nx) * W, Number(ny) * H])
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const [xi, yi] = pts[i], [xj, yj] = pts[j]
+      if (((yi > y) !== (yj > y)) &&
+          (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) inside = !inside
+    }
+    return inside
+  }
+  return false
+}
+
+const clamp01 = v => Math.max(0, Math.min(1, v))
+
+const roiRect = computed(() => {
+  if (roiShapes.value.length) return null
+  const n = selectedRoiNode.value
+  if (!n || !CONTOUR_OPS.has(n.data.op)) return null
+  const p = n.data.params || {}
   // 预览的是中间节点且尺寸/坐标系和源图不同（如位置修正的摆正图）时，
   // 源图百分比 ROI 不再适用，隐藏边框避免误读
   const st = state.stats
   if (st && st.width && st.height && st.srcWidth && st.srcHeight &&
       (st.width !== st.srcWidth || st.height !== st.srcHeight)) return null
-  const p = n.data.params || {}
   if ((p.searchMode || 'roi') === 'full') return null
   const x = Number(p.roiX ?? 0)
   const y = Number(p.roiY ?? 0)
@@ -179,7 +254,7 @@ function onWheel(e) {
 
 /* ---------- 拖拽平移（框选模式下让位给框选） ---------- */
 function onStageDown(e) {
-  if (state.cropping || !hasFrame.value || e.button !== 0) return
+  if (state.editingRoi || state.cropping || !hasFrame.value || e.button !== 0) return
   panning.value = true
   panStart = { x: e.clientX, y: e.clientY, px: pan.value.x, py: pan.value.y }
   window.addEventListener('mousemove', onStageMove)
@@ -419,51 +494,167 @@ function renderMatchOverlay() {
 function drawRoi() {
   const s = syncScreenCanvas(roiCv.value)
   if (!s) return
-  const roi = roiRect.value
   const c = cv.value
-  if (!roi || !c || !hasFrame.value || state.cropping) return
+  if (!c || !hasFrame.value || state.cropping) return
   const cr = c.getBoundingClientRect()
   const sr = stage.value.getBoundingClientRect()
-  const x = cr.left - sr.left + roi.x * 0.01 * cr.width
-  const y = cr.top - sr.top + roi.y * 0.01 * cr.height
-  const w = roi.w * 0.01 * cr.width
-  const h = roi.h * 0.01 * cr.height
-  if (w < 2 || h < 2) return
   const g = s.g
   g.save()
-  g.fillStyle = 'rgba(255,180,84,.07)'
-  g.fillRect(x, y, w, h)
   g.strokeStyle = '#ffb454'
+  g.fillStyle = 'rgba(255,180,84,.07)'
   g.lineWidth = 1.5
   g.setLineDash([7, 4])
-  g.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1))
+  let minX = Infinity, minY = Infinity
+
+  const shapes = displayShapes.value
+  if (shapes.length) {
+    const S = Math.min(cr.width, cr.height)
+    const X = nx => cr.left - sr.left + nx * cr.width
+    const Y = ny => cr.top - sr.top + ny * cr.height
+    for (let si = 0; si < shapes.length; ++si) {
+      const sh = shapes[si]
+      const selected = state.editingRoi && si === state.roiSelected
+      const isMask = !!sh.exclude
+      g.strokeStyle = selected ? '#4a9eff' : (isMask ? '#ff6464' : '#ffb454')
+      g.fillStyle = selected ? 'rgba(74,158,255,.12)'
+        : (isMask ? 'rgba(255,100,100,.10)' : 'rgba(255,180,84,.07)')
+      g.lineWidth = selected ? 2 : 1.5
+      g.setLineDash(selected ? [] : [7, 4])
+      const handle = (x, y) => {
+        g.fillStyle = '#4a9eff'
+        g.fillRect(x - 3, y - 3, 6, 6)
+      }
+      if (sh.type === 'rect') {
+        const x = X(sh.x), y = Y(sh.y), w = sh.w * cr.width, h = sh.h * cr.height
+        if (w < 2 || h < 2) continue
+        g.fillRect(x, y, w, h)
+        g.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1))
+        if (selected) {
+          handle(x, y); handle(x + w, y); handle(x, y + h); handle(x + w, y + h)
+        }
+        minX = Math.min(minX, x); minY = Math.min(minY, y)
+      } else if (sh.type === 'circle') {
+        const cx = X(sh.cx), cy = Y(sh.cy), r = sh.r * S
+        if (r < 2) continue
+        g.beginPath()
+        g.arc(cx, cy, r, 0, Math.PI * 2)
+        g.fill(); g.stroke()
+        if (selected) { handle(cx, cy); handle(cx + r, cy) }
+        minX = Math.min(minX, cx - r); minY = Math.min(minY, cy - r)
+      } else if (sh.type === 'polygon' && Array.isArray(sh.points) && sh.points.length >= 3) {
+        g.beginPath()
+        sh.points.forEach(([nx, ny], i) => {
+          const x = X(nx), y = Y(ny)
+          if (i === 0) g.moveTo(x, y); else g.lineTo(x, y)
+          minX = Math.min(minX, x); minY = Math.min(minY, y)
+        })
+        g.closePath()
+        g.fill(); g.stroke()
+        if (selected) {
+          g.fillStyle = 'rgba(74,158,255,.12)'
+          for (const [nx, ny] of sh.points) handle(X(nx), Y(ny))
+        }
+      }
+    }
+    g.setLineDash([])
+  } else {
+    const roi = roiRect.value
+    if (!roi) { g.restore(); return }
+    const x = cr.left - sr.left + roi.x * 0.01 * cr.width
+    const y = cr.top - sr.top + roi.y * 0.01 * cr.height
+    const w = roi.w * 0.01 * cr.width
+    const h = roi.h * 0.01 * cr.height
+    if (w < 2 || h < 2) { g.restore(); return }
+    g.fillRect(x, y, w, h)
+    g.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1))
+    minX = x; minY = y
+  }
+
   g.setLineDash([])
-  g.font = '11px Consolas, monospace'
-  const label = 'ROI'
-  const tw = g.measureText(label).width
-  const ly = Math.max(12, y - 6)
-  g.fillStyle = 'rgba(16,20,28,.86)'
-  g.fillRect(x, ly - 11, tw + 10, 15)
-  g.fillStyle = '#ffb454'
-  g.fillText(label, x + 5, ly)
+  if (Number.isFinite(minX) && Number.isFinite(minY)) {
+    g.font = '11px Consolas, monospace'
+    const label = shapes.some(s => s.exclude) ? 'ROI / MASK' : 'ROI'
+    const tw = g.measureText(label).width
+    const ly = Math.max(12, minY - 6)
+    g.fillStyle = 'rgba(16,20,28,.86)'
+    g.fillRect(minX, ly - 11, tw + 10, 15)
+    g.fillStyle = '#ffb454'
+    g.fillText(label, minX + 5, ly)
+  }
   g.restore()
 }
 
-function drawCropRect(a, b) {
+function drawCropShape(a, b) {
   const s = syncScreenCanvas(cropCv.value)
   if (!s) return
   const g = s.g
-  const x = Math.min(a.x, b.x)
-  const y = Math.min(a.y, b.y)
-  const w = Math.abs(b.x - a.x)
-  const h = Math.abs(b.y - a.y)
+  const mode = state.cropMode || 'template-rect'
   g.fillStyle = 'rgba(74,158,255,.12)'
-  g.fillRect(x, y, w, h)
   g.strokeStyle = '#4a9eff'
   g.lineWidth = 1.5
   g.setLineDash([4, 3])
-  g.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1))
+  if (mode === 'roi-circle') {
+    const r = Math.hypot(b.x - a.x, b.y - a.y)
+    g.beginPath()
+    g.arc(a.x, a.y, r, 0, Math.PI * 2)
+    g.fill()
+    g.stroke()
+  } else {
+    const x = Math.min(a.x, b.x)
+    const y = Math.min(a.y, b.y)
+    const w = Math.abs(b.x - a.x)
+    const h = Math.abs(b.y - a.y)
+    g.fillRect(x, y, w, h)
+    g.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1))
+  }
   g.setLineDash([])
+}
+
+function drawCropPolygon() {
+  const s = syncScreenCanvas(cropCv.value)
+  const c = cv.value
+  if (!s || !c) return
+  const cr = c.getBoundingClientRect()
+  const sr = stage.value.getBoundingClientRect()
+  const pts = roiPolyPoints.value.map(p => ({
+    x: cr.left - sr.left + p.x / c.width * cr.width,
+    y: cr.top - sr.top + p.y / c.height * cr.height
+  }))
+  const g = s.g
+  if (!pts.length) return
+  g.fillStyle = 'rgba(74,158,255,.12)'
+  g.strokeStyle = '#4a9eff'
+  g.lineWidth = 1.5
+  g.setLineDash([4, 3])
+  g.beginPath()
+  g.moveTo(pts[0].x, pts[0].y)
+  for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y)
+  if (pts.length >= 3) {
+    g.closePath()
+    g.fill()
+  }
+  g.stroke()
+  g.setLineDash([])
+  g.fillStyle = '#4a9eff'
+  for (const p of pts) {
+    g.beginPath()
+    g.arc(p.x, p.y, 3, 0, Math.PI * 2)
+    g.fill()
+  }
+}
+
+function finishRoiPolygon() {
+  if (!state.cropping || state.cropMode !== 'roi-polygon') return
+  const clean = []
+  for (const p of roiPolyPoints.value) {
+    const last = clean[clean.length - 1]
+    if (last && Math.hypot(p.x - last.x, p.y - last.y) < 1.5) continue
+    clean.push(p)
+  }
+  roiPolyPoints.value = []
+  clearCropOverlay()
+  if (clean.length < 3) return
+  emit('crop', { mode: 'roi-polygon', points: clean })
 }
 
 function clearCropOverlay() {
@@ -475,8 +666,14 @@ function clearCropOverlay() {
   startScreen = null
 }
 
-watch([roiRect, zoom, () => pan.value.x, () => pan.value.y, hasFrame,
-       () => state.cropping], () => {
+watch(() => state.cropping, v => {
+  if (!v) {
+    roiPolyPoints.value = []
+    clearCropOverlay()
+  }
+})
+watch([roiRect, displayShapes, zoom, () => pan.value.x, () => pan.value.y, hasFrame,
+       () => state.cropping, () => state.editingRoi, () => state.roiSelected], () => {
   nextTick(drawRoi)
   setTimeout(drawRoi, 150)   // 等 .pv-frame 的 120ms 缩放过渡结束
 })
@@ -502,17 +699,74 @@ function imagePoint(e) {
 }
 
 function onOverlayMove(e) {
+  if (state.editingRoi) {
+    onMove(e)
+    cursor.value = imagePoint(e)
+    return
+  }
   if (state.cropping) onMove(e)
   cursor.value = imagePoint(e)
 }
 
 function onOverlayLeave(e) {
-  if (dragging.value && start) onUp(e)
+  if (state.editingRoi) {
+    if (roiDrag.value) onUp(e)
+  } else if (dragging.value && start) {
+    onUp(e)
+  }
   cursor.value = null
 }
 
 function onDown(e) {
+  if (state.editingRoi && hasFrame.value) {
+    const p = imagePoint(e)
+    if (!p) return
+    const c = cv.value
+    // 已选中的多边形：优先检查是否拖顶点
+    if (state.roiSelected >= 0 && state.roiSelected < roiEditShapes.value.length) {
+      const sh = roiEditShapes.value[state.roiSelected]
+      if (sh.type === 'polygon' && Array.isArray(sh.points)) {
+        const tol = 10 * (c.width / Math.max(1, c.clientWidth))
+        for (let vi = 0; vi < sh.points.length; ++vi) {
+          const vx = Number(sh.points[vi][0]) * c.width
+          const vy = Number(sh.points[vi][1]) * c.height
+          if (Math.hypot(p.x - vx, p.y - vy) <= tol) {
+            roiDrag.value = { mode: 'vertex', idx: state.roiSelected, vi, start: p,
+                              origin: JSON.parse(JSON.stringify(sh)) }
+            return
+          }
+        }
+      }
+    }
+    for (let i = roiEditShapes.value.length - 1; i >= 0; --i) {
+      if (shapeHitTest(roiEditShapes.value[i], p.x, p.y, c)) {
+        state.roiSelected = i
+        roiDrag.value = { mode: 'move', idx: i, start: p,
+                          origin: JSON.parse(JSON.stringify(roiEditShapes.value[i])) }
+        nextTick(drawRoi)
+        return
+      }
+    }
+    state.roiSelected = -1
+    nextTick(drawRoi)
+    return
+  }
   if (!state.cropping || !hasFrame.value) return
+  if (state.cropMode === 'roi-polygon') {
+    const p = localPoint(e)
+    if (!p) return
+    const c = cv.value
+    // 布局坐标 → 图像像素坐标，后续按原图宽高归一化
+    const ip = {
+      x: Math.max(0, Math.min(c.width - 1, p.x * (c.width / c.clientWidth))),
+      y: Math.max(0, Math.min(c.height - 1, p.y * (c.height / c.clientHeight)))
+    }
+    const last = roiPolyPoints.value[roiPolyPoints.value.length - 1]
+    if (!last || Math.hypot(ip.x - last.x, ip.y - last.y) > 1.5)
+      roiPolyPoints.value.push(ip)
+    drawCropPolygon()
+    return
+  }
   clearCropOverlay()
   const p = localPoint(e)
   start = p
@@ -521,23 +775,73 @@ function onDown(e) {
 }
 
 function onMove(e) {
+  if (state.editingRoi && roiDrag.value) {
+    const p = imagePoint(e)
+    if (!p) return
+    const c = cv.value
+    const W = c.width, H = c.height
+    const d = roiDrag.value
+    const sh = roiEditShapes.value[d.idx]
+    if (!sh) return
+    if (d.mode === 'vertex' && sh.type === 'polygon' &&
+        Array.isArray(sh.points) && d.vi < sh.points.length) {
+      sh.points[d.vi] = [clamp01(p.x / W), clamp01(p.y / H)]
+    } else {
+      const dx = (p.x - d.start.x) / W
+      const dy = (p.y - d.start.y) / H
+      const o = d.origin
+      if (sh.type === 'rect') {
+        const w = Number(o.w || 0), h = Number(o.h || 0)
+        sh.x = Math.max(0, Math.min(1 - w, Number(o.x || 0) + dx))
+        sh.y = Math.max(0, Math.min(1 - h, Number(o.y || 0) + dy))
+      } else if (sh.type === 'circle') {
+        sh.cx = clamp01(Number(o.cx || 0) + dx)
+        sh.cy = clamp01(Number(o.cy || 0) + dy)
+      } else if (sh.type === 'polygon' && Array.isArray(o.points)) {
+        sh.points = o.points.map(([x, y]) => [clamp01(Number(x) + dx), clamp01(Number(y) + dy)])
+      }
+    }
+    nextTick(drawRoi)
+    return
+  }
   if (!dragging.value || !start || !startScreen) return
-  drawCropRect(startScreen, stagePoint(e))
+  drawCropShape(startScreen, stagePoint(e))
 }
 
 function onUp(e) {
+  if (state.editingRoi) {
+    if (roiDrag.value) {
+      roiDrag.value = null
+      commitRoiEdit()
+      nextTick(drawRoi)
+    }
+    return
+  }
+  if (state.cropMode === 'roi-polygon') return
   if (!dragging.value || !start) return
   dragging.value = false
   const p = localPoint(e)
   const c = cv.value
+  if (!p) {
+    start = null
+    clearCropOverlay()
+    return
+  }
   const sx = c.width / c.clientWidth
   const sy = c.height / c.clientHeight
   let x = Math.min(start.x, p.x)
   let y = Math.min(start.y, p.y)
   let w = Math.abs(p.x - start.x)
   let h = Math.abs(p.y - start.y)
+  const from = start
   start = null
   clearCropOverlay()
+  if (state.cropMode === 'roi-circle') {
+    const r = Math.hypot(p.x - from.x, p.y - from.y)
+    if (r < 4) return
+    emit('crop', { mode: 'roi-circle', cx: from.x * sx, cy: from.y * sy, r: r * sx })
+    return
+  }
   if (w * zoom.value < 6 || h * zoom.value < 6) return
   x = Math.round(x * sx)
   y = Math.round(y * sy)
@@ -548,15 +852,39 @@ function onUp(e) {
   w = Math.min(w, c.width - x)
   h = Math.min(h, c.height - y)
   if (w < 4 || h < 4) return
-  emit('crop', { x, y, w, h })
+  emit('crop', {
+    mode: state.cropNodeId ? (state.cropMode || 'roi-rect') : 'template-rect',
+    x, y, w, h
+  })
 }
 
 function onKey(e) {
+  if (state.editingRoi) {
+    if (e.key === 'Escape') {
+      state.editingRoi = false
+      state.roiSelected = -1
+      roiDrag.value = null
+      return
+    }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && state.roiSelected >= 0) {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      roiEditShapes.value.splice(state.roiSelected, 1)
+      state.roiSelected = -1
+      commitRoiEdit()
+      if (!roiEditShapes.value.length) state.editingRoi = false
+      nextTick(drawRoi)
+      return
+    }
+  }
   if (e.key === 'Escape' && state.cropping) {
     state.cropping = false
     dragging.value = false
     start = null
+    roiPolyPoints.value = []
     clearCropOverlay()
+  } else if (e.key === 'Enter' && state.cropping && state.cropMode === 'roi-polygon') {
+    finishRoiPolygon()
   }
 }
 
@@ -643,11 +971,13 @@ onBeforeUnmount(() => {
         <canvas
           ref="ov"
           class="pv-ov"
-          :class="{ cropping: state.cropping }"
+          :class="{ cropping: state.cropping, editing: state.editingRoi }"
           @mousedown="onDown"
           @mousemove="onOverlayMove"
           @mouseup="onUp"
           @mouseleave="onOverlayLeave"
+          @dblclick.prevent="finishRoiPolygon"
+          @contextmenu.prevent="finishRoiPolygon"
         ></canvas>
       </div>
       <canvas ref="roiCv" class="pv-screen-ov pv-roi-ov"></canvas>
@@ -656,9 +986,11 @@ onBeforeUnmount(() => {
       <div v-if="state.cropping && !dragging" class="pv-guide">
         <div class="pv-guide-box">
           <el-icon><Crop /></el-icon>
-          <span v-if="hasFrame">在图像上按住左键拖拽框选{{ state.cropNodeId ? '搜索区域' : '' }}</span>
+          <span v-if="hasFrame && state.cropMode === 'roi-polygon'">依次点击顶点绘制多边形搜索区</span>
+          <span v-else-if="hasFrame">在图像上按住左键拖拽框选{{ state.cropNodeId ? (state.cropMode === 'roi-circle' ? '圆形搜索区' : (state.cropMode === 'mask-rect' ? '屏蔽区' : '搜索区域')) : '' }}</span>
           <span v-else>等待数据源图像…</span>
-          <small v-if="state.cropNodeId">青色为图像边缘 · 松开后应用搜索 ROI · 按 Esc 取消</small>
+          <small v-if="state.cropMode === 'roi-polygon'">双击 / 右键 / Enter 闭合 · 按 Esc 取消</small>
+          <small v-else-if="state.cropNodeId">青色为图像边缘 · 松开后应用搜索区 · 按 Esc 取消</small>
           <small v-else>松开后命名 · 按 Esc 取消</small>
         </div>
       </div>

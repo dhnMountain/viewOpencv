@@ -348,7 +348,15 @@ html.dark {
 /* 模板库 */
 .tpl-actions { display: flex; gap: 6px; margin-bottom: 8px; }
 .tpl-actions .el-button { flex: 1; margin-left: 0; }
+.tpl-kind-tabs { display: flex; width: 100%; margin-bottom: 8px; }
+.tpl-kind-tabs .el-radio-button { flex: 1; }
+.tpl-kind-tabs .el-radio-button__inner { width: 100%; }
 .tpl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.tpl-kind-badge {
+  position: absolute; left: 4px; top: 4px; padding: 0 5px; border-radius: 3px;
+  font-size: 9px; line-height: 15px; color: #9fc6ff; background: rgba(20, 32, 52, .85);
+  border: 1px solid #2f4a70; pointer-events: none;
+}
 .tpl-card {
   position: relative; border: 1px solid #2e3440; border-radius: 8px;
   background: #1b1f28; padding: 6px; cursor: grab; overflow: hidden;
@@ -435,6 +443,8 @@ html.dark {
 }
 .op-node .nd-row .el-slider { flex: 1; min-width: 70px; }
 .op-node .nd-row .el-select { flex: 1; }
+.op-node .nd-row .el-input-number { flex: 1; min-width: 0; width: auto; }
+.op-node .nd-row .el-input-number .el-input__wrapper { padding-left: 8px; padding-right: 4px; }
 .op-node .nd-val { width: 32px; text-align: right; font-size: 11px; color: #9fb0c8; flex: none; font-variant-numeric: tabular-nums; }
 
 /* 节点内滑块：细轨道 + 渐变进度 + 发光圆点 */
@@ -593,6 +603,7 @@ html.dark {
 .nfw-wait { font-size: 11.5px; color: #6f7889; }
 .pv-ov { position: absolute; inset: 0; width: 100%; height: 100%; }
 .pv-ov.cropping { cursor: crosshair; }
+.pv-ov.editing { cursor: move; }
 /* 屏幕坐标叠层：ROI 边框和框选矩形不随 zoom 变粗 */
 .pv-screen-ov {
   position: absolute; inset: 0; width: 100%; height: 100%;
@@ -614,6 +625,7 @@ html.dark {
   position: absolute; left: 10px; bottom: 10px; z-index: 5;
   font-size: 11px; color: #aeb6c6; background: rgba(16,18,24,.85);
   border: 1px solid #2a2f3a; border-radius: 4px; padding: 2px 7px;
+  pointer-events: none;   /* 纯信息条，不能挡住框选/多边形点击 */
 }
 /* 命中结果条：每个算子一条，命中绿 / 未命中红 / 错误红 */
 .pv-hits {

@@ -73,6 +73,27 @@ function startBackend() {
   backend.on('exit', () => { backend = null })
 }
 
+const LAYOUT_MIN_WIDTH = 1180
+
+// 高 DPI / 小屏时 BrowserWindow 的 DIP 宽度可能只有 640 左右，而主界面
+// （算子库 302 + 右侧面板 478 + 画布）至少需要约 1180 CSS px。按窗口宽度
+// 自动缩放页面，让完整布局回到屏幕内；窗口够宽时保持 100%。
+function fitWindowZoom(win) {
+  if (!win || win.isDestroyed()) return
+  // 用渲染进程的 innerWidth 反推“100% 缩放时的 CSS 宽度”：
+  // innerWidth 已包含当前 zoom，乘回去得到 base。高 DPI 下 getContentBounds()
+  // 可能仍返回物理像素，不能直接用来算缩放。
+  win.webContents.executeJavaScript('window.innerWidth').then((innerWidth) => {
+    if (!win || win.isDestroyed()) return
+    try {
+      const cur = win.webContents.getZoomFactor() || 1
+      const base = Math.max(1, Number(innerWidth) * cur)
+      const zoom = Math.max(0.5, Math.min(1, base / LAYOUT_MIN_WIDTH))
+      if (Math.abs(zoom - cur) > 0.01) win.webContents.setZoomFactor(zoom)
+    } catch (e) { /* 页面未就绪时忽略 */ }
+  }).catch(() => {})
+}
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1500,
@@ -98,6 +119,11 @@ function createWindow() {
   }
   win.on('maximize', pushWinState)
   win.on('unmaximize', pushWinState)
+  let zoomTimer = null
+  win.on('resize', () => {
+    clearTimeout(zoomTimer)
+    zoomTimer = setTimeout(() => fitWindowZoom(win), 120)
+  })
 
   win.loadURL(`http://127.0.0.1:${PORT}/`)
 
@@ -109,6 +135,7 @@ function createWindow() {
   })
 
   win.webContents.on('did-finish-load', () => {
+    fitWindowZoom(win)
     if (SMOKE) {
       console.log('[smoke] page loaded')
       // 诊断注入：在渲染进程里直测 localStorage / operators fetch

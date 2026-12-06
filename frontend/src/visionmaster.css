@@ -169,6 +169,11 @@
   font-size: 11px; cursor: pointer; letter-spacing: .02em;
 }
 .pp-roi:hover { border-color: #35527a; color: #cfe0f5; }
+.p-roi-row { display: flex; align-items: center; gap: 8px; }
+.p-roi-summary {
+  flex: 1; min-width: 0; font-size: 11px; color: #aeb6c6;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 
 .p-sec {
   margin-bottom: 8px; border: 1px solid #263140; border-radius: 6px;

@@ -22,6 +22,8 @@ struct ParamDef {
     double max = 0.0;
     double step = 1.0;
     bool odd = false;      // 必须为奇数（高斯核等）
+    bool hidden = false;   // 不渲染到参数面板（内部结构化配置，如 roiShapes）
+    std::string assetKind; // type=asset 时限定资产角色：template / mask / roiMask
     json options = json::array();
     json def = nullptr;
 };
@@ -122,6 +124,8 @@ inline json schemaOf(const OpInfo& info) {
         o["type"] = p.type;
         o["control"] = p.control;
         o["primary"] = p.primary;
+        if (p.hidden) o["hidden"] = true;
+        if (!p.assetKind.empty()) o["assetKind"] = p.assetKind;
         if (p.type == "int" || p.type == "float") {
             o["min"] = p.min;
             o["max"] = p.max;

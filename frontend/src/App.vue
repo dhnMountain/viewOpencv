@@ -114,14 +114,139 @@ async function removeScheme() {
   ElMessage.success('方案已删除')
 }
 
-function exportScheme() {
-  const graph = currentGraph()
-  const blob = new Blob([JSON.stringify(graph, null, 2)], { type: 'application/json' })
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
-  a.download = `${(activeScheme.value && activeScheme.value.name) || 'vision-project'}.json`
-  a.click()
-  URL.revokeObjectURL(a.href)
+/* ---------------- 项目导出：方案 + 引用资产 + 轮廓模型 ---------------- */
+const PROJECT_ASSET_KEYS = ['asset', 'mask', 'reference', 'roiMask', 'template']
+
+function addAssetRefs(set, v) {
+  if (Array.isArray(v)) {
+    for (const x of v) addAssetRefs(set, x)
+  } else if (typeof v === 'string') {
+    v.split(',').map(s => s.trim()).filter(Boolean).forEach(x => set.add(x))
+  }
+}
+function collectProjectRefs(graph) {
+  const assetIds = new Set()
+  const modelIds = new Set()
+  for (const n of graph.nodes || []) {
+    const p = n.params || {}
+    for (const k of PROJECT_ASSET_KEYS) addAssetRefs(assetIds, p[k])
+    addAssetRefs(assetIds, p.assets)
+    if (typeof p.model === 'string' && p.model.trim()) modelIds.add(p.model.trim())
+  }
+  return { assetIds: [...assetIds], modelIds: [...modelIds] }
+}
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader()
+    r.onload = () => {
+      const s = String(r.result || '')
+      resolve(s.includes(',') ? s.slice(s.indexOf(',') + 1) : s)
+    }
+    r.onerror = () => reject(r.error || new Error('读取失败'))
+    r.readAsDataURL(blob)
+  })
+}
+function base64ToBlob(b64, type = 'image/png') {
+  const bin = atob(b64)
+  const arr = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; ++i) arr[i] = bin.charCodeAt(i)
+  return new Blob([arr], { type })
+}
+async function buildProjectBundle(graph) {
+  const { assetIds, modelIds } = collectProjectRefs(graph)
+  let templates = []
+  try { templates = await api.get('/api/templates') } catch (e) { /* 无资产列表时仍导出图 */ }
+  const metaById = new Map(templates.map(t => [t.id, t]))
+  const assets = []
+  for (const id of assetIds) {
+    try {
+      const resp = await fetch(`/api/templates/${encodeURIComponent(id)}/image`, { cache: 'no-store' })
+      if (!resp.ok) continue
+      const meta = metaById.get(id) || {}
+      assets.push({
+        id,
+        name: meta.name || id,
+        group: meta.group || '导入方案',
+        kind: meta.kind || 'template',
+        width: meta.width,
+        height: meta.height,
+        image: await blobToBase64(await resp.blob())
+      })
+    } catch (e) { /* 单个资产失败不阻塞导出 */ }
+  }
+  const models = []
+  for (const id of modelIds) {
+    try {
+      models.push(await api.get(`/api/contour/models/${encodeURIComponent(id)}`))
+    } catch (e) { /* 模型缺失则跳过 */ }
+  }
+  return {
+    format: 'vision-node-project',
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    graph,
+    assets,
+    models
+  }
+}
+async function restoreProjectBundle(bundle) {
+  const assetMap = {}
+  const modelMap = {}
+  for (const a of bundle.assets || []) {
+    if (!a || !a.image) continue
+    try {
+      const q = new URLSearchParams({
+        name: a.name || a.id || '导入资产',
+        group: a.group || '导入方案',
+        kind: a.kind || 'template'
+      })
+      const res = await api.upload(`/api/templates?${q}`, base64ToBlob(a.image, 'image/png'))
+      if (res && res.id) assetMap[a.id] = res.id
+    } catch (e) { /* 资产导入失败时保留旧 id */ }
+  }
+  for (const m of bundle.models || []) {
+    if (!m || !m.levels) continue
+    const copy = JSON.parse(JSON.stringify(m))
+    const oldId = copy.id
+    if (copy.assetId && assetMap[copy.assetId]) copy.assetId = assetMap[copy.assetId]
+    if (copy.maskId && assetMap[copy.maskId]) copy.maskId = assetMap[copy.maskId]
+    try {
+      const res = await api.post('/api/contour/models/import', copy)
+      if (res && res.id && oldId) modelMap[oldId] = res.id
+    } catch (e) { /* 单个模型失败不阻塞方案 */ }
+  }
+  const graph = bundle.graph || { nodes: [], edges: [] }
+  const remapAssetStr = v => {
+    const arr = Array.isArray(v) ? v : String(v || '').split(',').map(s => s.trim()).filter(Boolean)
+    return arr.map(x => assetMap[x] || x).join(',')
+  }
+  for (const n of graph.nodes || []) {
+    const p = n.params
+    if (!p) continue
+    for (const k of PROJECT_ASSET_KEYS) {
+      if (p[k] && assetMap[p[k]]) p[k] = assetMap[p[k]]
+    }
+    if (p.assets) p.assets = remapAssetStr(p.assets)
+    if (p.model && modelMap[p.model]) p.model = modelMap[p.model]
+  }
+  await refreshTemplates()
+  window.dispatchEvent(new Event('vn:models-changed'))
+  return graph
+}
+
+async function exportScheme() {
+  try {
+    const bundle = await buildProjectBundle(currentGraph())
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' })
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = `${(activeScheme.value && activeScheme.value.name) || 'vision-project'}.vision.json`
+    a.click()
+    URL.revokeObjectURL(a.href)
+    ElMessage.success(`已导出方案：${bundle.assets.length} 个资产、${bundle.models.length} 个模型`)
+  } catch (e) {
+    ElMessage.error('方案导出失败: ' + e.message)
+  }
 }
 
 function importScheme() { projInput.value && projInput.value.click() }
@@ -131,10 +256,16 @@ async function onProjectFile(e) {
   e.target.value = ''
   if (!f) return
   try {
-    const graph = JSON.parse(await f.text())
+    const data = JSON.parse(await f.text())
+    let graph = data
+    if (data && data.format === 'vision-node-project') {
+      graph = await restoreProjectBundle(data)
+      ElMessage.success(`方案已导入：${(data.assets || []).length} 个资产、${(data.models || []).length} 个模型`)
+    } else {
+      ElMessage.success('方案已导入')
+    }
     if (canvasApi.loadGraph) canvasApi.loadGraph(graph)
     setTimeout(() => saveScheme(false), 400)
-    ElMessage.success('方案已导入')
   } catch (err) {
     ElMessage.error('方案文件无效: ' + err.message)
   }
@@ -171,9 +302,9 @@ async function toggleRun() {
   }
 }
 
-/* ---------------- 预览框选：搜索 ROI / 建模板 ---------------- */
-async function onCrop(rect) {
-  // 参数面板点「框选 ROI」：框选结果写回该节点的 roiX/Y/W/H（按预览输出尺寸的百分比）
+/* ---------------- 预览框选：图形搜索区 / 建模板 ---------------- */
+async function onCrop(c) {
+  // 参数面板的 ROI 菜单：矩形沿用百分比快速路径；圆形/多边形写 roiShapes（归一化坐标）
   if (state.cropNodeId) {
     const nodeId = state.cropNodeId
     const n = nodes.value.find(x => x.id === nodeId)
@@ -181,18 +312,62 @@ async function onCrop(rect) {
     const H = (state.stats && state.stats.height) || (state.source && state.source.height) || 0
     state.cropNodeId = ''
     state.cropping = false
+    state.cropMode = ''
     if (!n || !W || !H) {
-      ElMessage.error('没有可用的预览图像，无法设置 ROI')
+      ElMessage.error('没有可用的预览图像，无法设置搜索区')
       return
     }
-    let x = Math.max(0, Math.min(99, Math.round(rect.x / W * 100)))
-    let y = Math.max(0, Math.min(99, Math.round(rect.y / H * 100)))
-    let w = Math.max(1, Math.round(rect.w / W * 100))
-    let h = Math.max(1, Math.round(rect.h / H * 100))
-    if (x + w > 100) w = 100 - x
-    if (y + h > 100) h = 100 - y
-    n.data.onParam({ roiX: x, roiY: y, roiW: w, roiH: h, searchMode: 'roi' })
-    ElMessage.success(`搜索 ROI 已更新：X ${x}% Y ${y}% W ${w}% H ${h}%`)
+    const mode = c.mode || 'roi-rect'
+    const norm = v => Math.max(0, Math.min(1, v))
+    const isContour = ['contour_match', 'fast_match', 'high_precision_match'].includes(n.data.op)
+    if (!isContour) {
+      if (mode !== 'roi-rect' && mode !== 'mask-rect') {
+        ElMessage.info('测量工具目前支持矩形 ROI/屏蔽区；圆形/多边形请用轮廓匹配的搜索区')
+        return
+      }
+      let shapes = []
+      try { shapes = JSON.parse(n.data.params.rois || '[]') } catch (e) { shapes = [] }
+      if (!Array.isArray(shapes)) shapes = []
+      const exclude = mode === 'mask-rect'
+      shapes.push({
+        type: 'rect',
+        exclude,
+        x: norm(c.x / W), y: norm(c.y / H),
+        w: norm(c.w / W), h: norm(c.h / H)
+      })
+      n.data.onParam({ rois: JSON.stringify(shapes) })
+      const nRoi = shapes.filter(s => !s.exclude).length
+      const nMask = shapes.filter(s => s.exclude).length
+      ElMessage.success(`已添加${exclude ? '屏蔽区' : '矩形 ROI'}：${nRoi} 个 ROI / ${nMask} 个屏蔽区`)
+      return
+    }
+    if (mode === 'roi-rect') {
+      let x = Math.max(0, Math.min(99, Math.round(c.x / W * 100)))
+      let y = Math.max(0, Math.min(99, Math.round(c.y / H * 100)))
+      let w = Math.max(1, Math.round(c.w / W * 100))
+      let h = Math.max(1, Math.round(c.h / H * 100))
+      if (x + w > 100) w = 100 - x
+      if (y + h > 100) h = 100 - y
+      n.data.onParam({ roiX: x, roiY: y, roiW: w, roiH: h, roiShapes: '', searchMode: 'roi' })
+      ElMessage.success(`矩形搜索区：X ${x}% Y ${y}% W ${w}% H ${h}%`)
+      return
+    }
+    let shapes = []
+    try { shapes = JSON.parse(n.data.params.roiShapes || '[]') } catch (e) { shapes = [] }
+    if (mode === 'roi-circle') {
+      shapes.push({
+        type: 'circle',
+        cx: norm(c.cx / W),
+        cy: norm(c.cy / H),
+        r: norm(c.r / Math.max(1, Math.min(W, H)))
+      })
+    } else if (mode === 'roi-polygon') {
+      const points = (c.points || []).map(p => [norm(p.x / W), norm(p.y / H)])
+      if (points.length < 3) return
+      shapes.push({ type: 'polygon', points })
+    }
+    n.data.onParam({ roiShapes: JSON.stringify(shapes), searchMode: 'roi' })
+    ElMessage.success(`搜索区已添加，共 ${shapes.length} 个图形`)
     return
   }
   try {
@@ -201,23 +376,35 @@ async function onCrop(rect) {
       cancelButtonText: '取消',
       inputValue: `模板${state.templates.length + 1}`
     })
-    await api.post('/api/templates/crop', { name: value || '模板', group: '默认', ...rect })
+    await api.post('/api/templates/crop', {
+      name: value || '模板', group: '默认',
+      x: c.x, y: c.y, w: c.w, h: c.h
+    })
     await refreshTemplates()
     state.cropping = false
+    state.cropMode = ''
     ElMessage.success('模板已创建，可从左侧模板库拖入画布')
   } catch (err) {
     state.cropping = false
+    state.cropMode = ''
     if (err !== 'cancel' && err && err.message) ElMessage.error(err.message)
   }
 }
 
 // Esc / 取消框选时清掉 ROI 目标节点，避免下一次框选误写
-watch(() => state.cropping, (v) => { if (!v) state.cropNodeId = '' })
+watch(() => state.cropping, (v) => {
+  if (!v) { state.cropNodeId = ''; state.cropMode = '' }
+})
 
 /* ---------------- 自动生成示例方案 ---------------- */
 // 每个示例配一套独立样本图（tools/gen_demo_samples.py 生成，随前端分发并入库）。
 // 点击按钮 = 单步触发：上传该例场景图 → 注册该例模板 → 生成完整管线 →
 // 作为一个普通（可编辑）方案追加到方案列表并激活。可反复点击生成不同示例。
+const colorAreaJudge = (source = 'n2') => ({
+  op: 'condition',
+  params: { source, field: 'areaMM2', op: 'between', low: 27, high: 30, draw: true }
+})
+
 const DEMO_SCHEMES = [
   { key: 'template',   name: '模板匹配',   op: 'template_match',
     params: { method: 'ccoeff', threshold: 0.6, maxCount: 5, scaleMin: 0.8, scaleMax: 1.2, scaleSteps: 9, draw: true } },
@@ -230,16 +417,164 @@ const DEMO_SCHEMES = [
   { key: 'contour',    sampleKey: 'contour1280center', name: '轮廓匹配',   op: 'contour_match',
     params: { angleMin: -180, angleMax: 180, angleStep: 2,
               scaleMin: 0.9, scaleMax: 1.1, scaleSteps: 6,
-              minScore: 0.4, maxCount: 20, overlap: 80, sort: 'xy',
+              minScore: 0.4, maxCount: 20, expectedCount: 20, overlap: 80, sort: 'xy',
               contrast: 30, speed: 8, feature: 1,
               draw: true, drawCenter: false, drawAngle: true, drawIndex: true } },
   { key: 'contour_align', sampleKey: 'contour1280center', name: '轮廓匹配 + 位置修正', op: 'contour_match',
     params: { angleMin: -180, angleMax: 180, angleStep: 2,
               scaleMin: 0.9, scaleMax: 1.1, scaleSteps: 6,
-              minScore: 0.4, maxCount: 20, overlap: 80, sort: 'xy',
+              minScore: 0.4, maxCount: 20, expectedCount: 20, overlap: 80, sort: 'xy',
               contrast: 30, speed: 8, feature: 1,
               draw: false, drawCenter: false, drawAngle: true, drawIndex: true },
     chain: [{ op: 'pose_align', params: { count: 1, padding: 8, draw: true } }] },
+  // 测量/检测工具（M2）：不插入灰度节点，工具内部自行转换；无模板的示例 noTemplate=true
+  { key: 'gray_area', sampleKey: 'grayarea', noGray: true, noTemplate: true,
+    name: '灰度面积', op: 'gray_area',
+    params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100,
+              grayMin: 0, grayMax: 100, openSize: 0, minArea: 1000, maxArea: 0,
+              mmPerPixel: 0.1, judgeEnable: true, judgeField: 'areaMM2',
+              judgeOp: 'between', judgeLow: 230, judgeHigh: 250, draw: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'areaMM2',
+              op: 'between', low: 230, high: 250, draw: true } }] },
+  { key: 'multi_roi', sampleKey: 'grayarea', noGray: true, noTemplate: true,
+    name: '多 ROI + 屏蔽区', op: 'gray_area',
+    params: { rois: JSON.stringify([
+                { type: 'rect', x: 0.05, y: 0.05, w: 0.4, h: 0.4 },
+                { type: 'rect', x: 0.5, y: 0.5, w: 0.3, h: 0.3 },
+                { type: 'rect', exclude: true, x: 0.4, y: 0.35, w: 0.05, h: 0.1 }
+              ]),
+              grayMin: 0, grayMax: 100, openSize: 0, minArea: 100, maxArea: 0,
+              mmPerPixel: 0.1, judgeEnable: true, judgeField: 'areaMM2',
+              judgeOp: 'between', judgeLow: 72, judgeHigh: 77, draw: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'areaMM2',
+              op: 'between', low: 72, high: 77, draw: true } }] },
+  { key: 'color_area', sampleKey: 'colorarea', noGray: true, noTemplate: true,
+    name: '颜色面积·红', op: 'color_area',
+    params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100,
+              hMin: 170, hMax: 10, sMin: 120, sMax: 255, vMin: 80, vMax: 255,
+              openSize: 0, minArea: 100, maxArea: 0, mmPerPixel: 0.1,
+              judgeEnable: true, judgeField: 'areaMM2',
+              judgeOp: 'between', judgeLow: 27, judgeHigh: 30, draw: true },
+    chain: [colorAreaJudge()] },
+  { key: 'color_area_green', sampleKey: 'colorarea', noGray: true, noTemplate: true,
+    name: '颜色面积·绿', op: 'color_area',
+    params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100,
+              hMin: 35, hMax: 85, sMin: 80, sMax: 255, vMin: 50, vMax: 255,
+              openSize: 0, minArea: 100, maxArea: 0, mmPerPixel: 0.1,
+              judgeEnable: true, judgeField: 'areaMM2',
+              judgeOp: 'between', judgeLow: 27, judgeHigh: 30, draw: true },
+    chain: [colorAreaJudge()] },
+  { key: 'color_area_blue', sampleKey: 'colorarea', noGray: true, noTemplate: true,
+    name: '颜色面积·蓝', op: 'color_area',
+    params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100,
+              hMin: 100, hMax: 130, sMin: 80, sMax: 255, vMin: 50, vMax: 255,
+              openSize: 0, minArea: 100, maxArea: 0, mmPerPixel: 0.1,
+              judgeEnable: true, judgeField: 'areaMM2',
+              judgeOp: 'between', judgeLow: 27, judgeHigh: 30, draw: true },
+    chain: [colorAreaJudge()] },
+  { key: 'color_area_yellow', sampleKey: 'colorarea', noGray: true, noTemplate: true,
+    name: '颜色面积·黄', op: 'color_area',
+    params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100,
+              hMin: 20, hMax: 35, sMin: 100, sMax: 255, vMin: 100, vMax: 255,
+              openSize: 0, minArea: 100, maxArea: 0, mmPerPixel: 0.1,
+              judgeEnable: true, judgeField: 'areaMM2',
+              judgeOp: 'between', judgeLow: 27, judgeHigh: 30, draw: true },
+    chain: [colorAreaJudge()] },
+  { key: 'color_area_multi', sampleKey: 'colorarea', noGray: true, noTemplate: true,
+    name: '颜色面积·四色', op: 'color_area',
+    params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100,
+              hMin: 170, hMax: 10, sMin: 120, sMax: 255, vMin: 80, vMax: 255,
+              openSize: 0, minArea: 100, maxArea: 0, mmPerPixel: 0.1,
+              judgeEnable: true, judgeField: 'areaMM2',
+              judgeOp: 'between', judgeLow: 27, judgeHigh: 30, draw: false },
+    chain: [
+      { op: 'color_area', params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100,
+              hMin: 35, hMax: 85, sMin: 80, sMax: 255, vMin: 50, vMax: 255,
+              openSize: 0, minArea: 100, maxArea: 0, mmPerPixel: 0.1,
+              judgeEnable: true, judgeField: 'areaMM2',
+              judgeOp: 'between', judgeLow: 27, judgeHigh: 30, draw: false } },
+      { op: 'color_area', params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100,
+              hMin: 100, hMax: 130, sMin: 80, sMax: 255, vMin: 50, vMax: 255,
+              openSize: 0, minArea: 100, maxArea: 0, mmPerPixel: 0.1,
+              judgeEnable: true, judgeField: 'areaMM2',
+              judgeOp: 'between', judgeLow: 27, judgeHigh: 30, draw: false } },
+      { op: 'color_area', params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100,
+              hMin: 20, hMax: 35, sMin: 100, sMax: 255, vMin: 100, vMax: 255,
+              openSize: 0, minArea: 100, maxArea: 0, mmPerPixel: 0.1,
+              judgeEnable: true, judgeField: 'areaMM2',
+              judgeOp: 'between', judgeLow: 27, judgeHigh: 30, draw: true } },
+      colorAreaJudge('n2'),
+      colorAreaJudge('n3'),
+      colorAreaJudge('n4'),
+      colorAreaJudge('n5')
+    ] },
+  { key: 'color_area_black', sampleKey: 'colorarea-bw', noGray: true, noTemplate: true,
+    name: '颜色面积·黑', op: 'color_area',
+    params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100,
+              hMin: 0, hMax: 180, sMin: 0, sMax: 255, vMin: 0, vMax: 50,
+              openSize: 0, minArea: 100, maxArea: 0, mmPerPixel: 0.1,
+              judgeEnable: true, judgeField: 'areaMM2',
+              judgeOp: 'between', judgeLow: 27, judgeHigh: 30, draw: true },
+    chain: [colorAreaJudge()] },
+  { key: 'color_area_white', sampleKey: 'colorarea-bw', noGray: true, noTemplate: true,
+    name: '颜色面积·白', op: 'color_area',
+    params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100,
+              hMin: 0, hMax: 180, sMin: 0, sMax: 40, vMin: 220, vMax: 255,
+              openSize: 0, minArea: 100, maxArea: 0, mmPerPixel: 0.1,
+              judgeEnable: true, judgeField: 'areaMM2',
+              judgeOp: 'between', judgeLow: 27, judgeHigh: 30, draw: true },
+    chain: [colorAreaJudge()] },
+  { key: 'gray_compare', sampleKey: 'graycompare', noGray: true, templateParam: 'reference',
+    name: '灰度比对', op: 'gray_compare',
+    params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100, diffThreshold: 10,
+              judgeEnable: true, judgeField: 'ssim', judgeOp: 'ge',
+              judgeLow: 0.90, judgeHigh: 1.0, draw: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'ssim',
+              op: 'ge', low: 0.90, draw: true } }] },
+  { key: 'color_presence', sampleKey: 'colorpresence', noGray: true, noTemplate: true,
+    name: '颜色有无', op: 'color_presence',
+    params: { roiX: 34, roiY: 25, roiW: 32, roiH: 50,
+              hMin: 35, hMax: 85, sMin: 120, sMax: 255, vMin: 50, vMax: 255,
+              ratioMin: 3.0, openSize: 0, draw: true } },
+  { key: 'blob_count', sampleKey: 'blobcount', noGray: true, noTemplate: true,
+    name: '斑点计数', op: 'blob_count',
+    params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100,
+              method: 'otsu', minArea: 100, maxArea: 2000, openSize: 0,
+              invert: true, minCircularity: 0.7, maxCircularity: 1.0,
+              minPerimeter: 0, maxPerimeter: 0, maxCount: 50,
+              judgeEnable: true, judgeField: 'count', judgeOp: 'eq',
+              judgeLow: 12, judgeHigh: 12, draw: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'count',
+              op: 'expectedCount', low: 12, draw: true } }] },
+  { key: 'feature_presence', sampleKey: 'featurepresence', noGray: true,
+    name: '特征有无', op: 'feature_presence',
+    params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100,
+              minScore: 0.6, expectedCount: 3,
+              angleMin: -180, angleMax: 180, angleStep: 10,
+              scaleMin: 1, scaleMax: 1, scaleSteps: 1, draw: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'present',
+              op: 'equals', low: 1, draw: true } }] },
+  { key: 'width_measure', sampleKey: 'widthmeasure', noGray: true, noTemplate: true,
+    name: '宽度测量', op: 'width_measure',
+    params: { x1Pct: 30, y1Pct: 50, x2Pct: 70, y2Pct: 50, caliperWidth: 5,
+              polarity: 'any', edgeThreshold: 20, subpixel: true,
+              mmPerPixel: 0.1, judgeEnable: true, judgeField: 'widthMM',
+              judgeOp: 'between', judgeLow: 7.9, judgeHigh: 8.1, draw: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'widthMM',
+              op: 'between', low: 7.9, high: 8.1, draw: true } }] },
+  { key: 'code_read', sampleKey: 'coderead', noGray: true, noTemplate: true,
+    name: '读码识别', op: 'code_read',
+    params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100, qr: true, barcode: true,
+              judgeEnable: true, expectedCount: 2, expectedText: '', draw: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'count',
+              op: 'expectedCount', low: 2, draw: true } }] },
+  { key: 'ocr', sampleKey: 'ocr', noGray: true, noTemplate: true,
+    name: '字符识别', op: 'ocr',
+    params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100, polarity: 'darkOnLight',
+              threshold: 0, minConfidence: 0.45, minArea: 10,
+              judgeEnable: true, expectedText: 'A1B2C3', textMatch: 'equals', draw: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'text',
+              op: 'equals', text: 'A1B2C3', draw: true } }] },
   { key: 'compare',    name: '直方图比较', op: 'compare_hist',
     params: { method: 'corr', bins: 64, threshold: 0.5 } },
   { key: 'psnr',       name: 'PSNR 质量',  op: 'psnr',
@@ -380,29 +715,34 @@ async function generateDemo(key) {
       await api.upload('/api/source/upload?name=' + scene.split('/').pop(), blob)
       sourceName = scene.split('/').pop()
     }
-    const tpl = videoAsset
-      ? { id: videoAsset, name: '示例·运动视频轮廓' }
-      : await registerSampleTemplate(sampleKey)
+    const tpl = d.noTemplate
+      ? null
+      : (videoAsset
+          ? { id: videoAsset, name: '示例·运动视频轮廓' }
+          : await registerSampleTemplate(sampleKey))
     await loadSource()
 
-    // 管线：数据源 → 灰度 → 匹配算子（→ 可选后续算子，如位置修正）。
-    // y 按各节点 handle 垂直中心对齐，连线近乎水平。
-    // 边显式带 type: 'bezier'，与画布默认曲线样式一致。
-    const nodes = [
-      { id: 's1', type: 'source', name: sourceName, position: { x: 60, y: 268 } },
-      { id: 'n1', op: 'gray', params: {}, position: { x: 430, y: 300 } },
-      { id: 'n2', op: d.op, params: { ...d.params, asset: tpl.id }, position: { x: 800, y: 210 } }
-    ]
-    const edges = [
-      { source: 's1', target: 'n1', type: 'default' },
-      { source: 'n1', target: 'n2', type: 'default' }
-    ]
-    let prev = 'n2'
+    // 管线：数据源 →（可选灰度）→ 工具算子 →（可选后续算子）。
+    // noGray=true 的工具内部自行做灰度/颜色转换；noTemplate=true 的示例不需要模板资产。
+    const nodes = [{ id: 's1', type: 'source', name: sourceName, position: { x: 60, y: 268 } }]
+    const edges = []
+    let prev = 's1'
+    const opX = d.noGray ? 500 : 800
+    if (!d.noGray) {
+      nodes.push({ id: 'n1', op: 'gray', params: {}, position: { x: 430, y: 300 } })
+      edges.push({ source: 's1', target: 'n1', type: 'default' })
+      prev = 'n1'
+    }
+    const opParams = { ...d.params }
+    if (tpl) opParams[d.templateParam || 'asset'] = tpl.id
+    nodes.push({ id: 'n2', op: d.op, params: opParams, position: { x: opX, y: 210 } })
+    edges.push({ source: prev, target: 'n2', type: 'default' })
+    prev = 'n2'
     ;(d.chain || []).forEach((step, i) => {
       const id = `n${i + 3}`
       nodes.push({
         id, op: step.op, params: { ...(step.params || {}) },
-        position: { x: 800 + (i + 1) * 300, y: 210 }
+        position: { x: opX + (i + 1) * 300, y: 210 }
       })
       edges.push({ source: prev, target: id, type: 'default' })
       prev = id

@@ -35,6 +35,10 @@ export const CATEGORY_ICONS = {
   绘制: Edit,
   修复: FirstAidKit,
   匹配: Search,
+  测量: ScaleToOriginal,
+  识别: Tickets,
+  逻辑: Select,
+  通信: Share,
   序列: List,
   复合: Connection,
   双图: Share
@@ -156,6 +160,7 @@ export const OP_ICONS = {
   template_match: Search,
   gray_match: Search,
   contour_match: Aim,
+  multi_contour_match: Collection,
   fast_match: Lightning,
   high_precision_match: Aim,
   pose_align: Position,
@@ -167,10 +172,24 @@ export const OP_ICONS = {
   ssim: Odometer,
   img_hash: Key,
 
+  // 测量 / 识别
+  gray_area: Histogram,
+  color_area: Brush,
+  gray_compare: DataLine,
+  color_presence: Aim,
+  code_read: PriceTag,
+  ocr: Memo,
+
+  // 逻辑
+  condition: Select,
+  result_output: Connection,
+
   // 复合
   edge_pipeline: TrendCharts,
   binarize_clean: Brush,
   blob_count: Grape,
+  feature_presence: Aim,
+  width_measure: ScaleToOriginal,
   enhance_auto: MagicStick,
   shape_locate: Aim,
   code_scan: Stamp,

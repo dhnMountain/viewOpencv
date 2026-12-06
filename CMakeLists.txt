@@ -124,6 +124,19 @@ set_target_properties(make_test_video PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/bin
 )
 
+# OCR 示例生成器（开发辅助）
+add_executable(gen_ocr_sample tools/gen_ocr_sample.cpp)
+target_include_directories(gen_ocr_sample PRIVATE ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(gen_ocr_sample PRIVATE ${OpenCV_LIBS})
+if(MSVC)
+  target_compile_options(gen_ocr_sample PRIVATE /utf-8 /W3 /wd4996)
+endif()
+set_target_properties(gen_ocr_sample PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+  RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_BINARY_DIR}/bin
+  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/bin
+)
+
 # 图片序列合成视频（开发辅助）
 add_executable(frames_to_video tools/frames_to_video.cpp)
 target_include_directories(frames_to_video PRIVATE ${OpenCV_INCLUDE_DIRS})

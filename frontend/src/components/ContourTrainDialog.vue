@@ -1,8 +1,8 @@
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
-import { state } from '../store'
+import { state, refreshTemplates } from '../store'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -18,16 +18,27 @@ const visible = computed({
 const canvas = ref(null)
 const img = ref(null)
 const selectedAsset = ref('')
-const assetOptions = computed(() => state.templates || [])
+const assetOptions = computed(() =>
+  (state.templates || []).filter(t => (t.kind || 'template') === 'template'))
+const maskOptions = computed(() =>
+  (state.templates || []).filter(t => t.kind === 'mask'))
+const maskAssetId = ref('')
+const maskBase = ref('white')   // white=画排除；black=全部屏蔽后画保留
+const showMask = ref(true)
+const maskImage = ref(null)
+const maskOverlay = ref(null)
+const savingMask = ref(false)
 
 const params = ref({
   thresholdMode: 'manual', contrast: 30, chainMode: 'min', minChain: 0,
-  polarity: 'ignore', speed: 4, feature: 1, modelX: 50, modelY: 50
+  polarity: 'ignore', speed: 4, feature: 1, autoScale: false, modelX: 50, modelY: 50
 })
 const maskRects = ref([])
+const keepRects = ref([])      // 建模 ROI：矩形内保留，自动配合“全部屏蔽”底
 const maskPolygons = ref([])   // [{ points: [{x,y}, ...] }]
 const polygonPoints = ref([])  // 正在绘制的多边形
 const brushStrokes = ref([])   // { erase, width, points: [{x,y}] }
+const pointErases = ref([])    // { x, y, r } 点级擦除（模板像素坐标）
 const brushSize = ref(12)
 const modelName = ref('')
 const previewPoints = ref([])
@@ -38,8 +49,68 @@ const previewing = ref(false)
 const saving = ref(false)
 
 const maskCount = computed(() =>
-  maskRects.value.length + maskPolygons.value.length + brushStrokes.value.length
+  maskRects.value.length + keepRects.value.length + maskPolygons.value.length +
+  brushStrokes.value.length + pointErases.value.length
 )
+const hasMaskContent = computed(() => !!maskAssetId.value || maskCount.value > 0)
+const visiblePreviewPoints = computed(() => {
+  if (!pointErases.value.length) return previewPoints.value
+  return previewPoints.value.filter(([x, y]) => !pointErases.value.some(e =>
+    (x - e.x) * (x - e.x) + (y - e.y) * (y - e.y) <= e.r * e.r))
+})
+
+// 掩膜的撤销/重做：只记录矩形/多边形/画笔笔迹
+const undoStack = ref([])
+const redoStack = ref([])
+function maskSnapshot() {
+  return JSON.parse(JSON.stringify({
+    rects: maskRects.value,
+    keepRects: keepRects.value,
+    polys: maskPolygons.value,
+    strokes: brushStrokes.value,
+    pointErases: pointErases.value
+  }))
+}
+function pushHistory() {
+  undoStack.value.push(maskSnapshot())
+  if (undoStack.value.length > 50) undoStack.value.shift()
+  redoStack.value = []
+}
+function restoreMask(s) {
+  maskRects.value = s.rects || []
+  keepRects.value = s.keepRects || []
+  maskPolygons.value = s.polys || []
+  brushStrokes.value = s.strokes || []
+  pointErases.value = s.pointErases || []
+  polygonPoints.value = []
+  previewPoints.value = []
+  trainStats.value = null
+  redraw()
+}
+function undoMask() {
+  if (!undoStack.value.length) return
+  redoStack.value.push(maskSnapshot())
+  restoreMask(undoStack.value.pop())
+}
+function redoMask() {
+  if (!redoStack.value.length) return
+  undoStack.value.push(maskSnapshot())
+  restoreMask(redoStack.value.pop())
+}
+function onHistoryKey(e) {
+  if (!props.modelValue) return
+  const mod = e.ctrlKey || e.metaKey
+  if (!mod) return
+  if (e.key.toLowerCase() === 'z') {
+    e.preventDefault()
+    if (e.shiftKey) redoMask(); else undoMask()
+  } else if (e.key.toLowerCase() === 'y') {
+    e.preventDefault()
+    redoMask()
+  }
+}
+onMounted(() => window.addEventListener('keydown', onHistoryKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onHistoryKey))
 
 watch(() => props.modelValue, (v) => { if (v) init() })
 watch(selectedAsset, () => {
@@ -47,11 +118,16 @@ watch(selectedAsset, () => {
   trainStats.value = null
   if (props.modelValue) loadImage()
 })
+watch(maskAssetId, () => loadMaskImage())
+watch(showMask, () => redraw())
+watch(maskBase, () => redraw())
 watch(params, () => redraw(), { deep: true })
 watch(maskRects, () => redraw(), { deep: true })
+watch(keepRects, () => redraw(), { deep: true })
 watch(maskPolygons, () => redraw(), { deep: true })
 watch(polygonPoints, () => redraw(), { deep: true })
 watch(brushStrokes, () => redraw(), { deep: true })
+watch(pointErases, () => redraw(), { deep: true })
 
 function init() {
   if (!props.node) return
@@ -64,21 +140,32 @@ function init() {
     polarity: p.polarity || 'ignore',
     speed: Number(p.speed ?? 4),
     feature: Number(p.feature ?? 1),
+    autoScale: !!p.autoScale,
     modelX: Number(p.modelX ?? 50),
     modelY: Number(p.modelY ?? 50)
   }
   maskRects.value = []
+  keepRects.value = []
   maskPolygons.value = []
   polygonPoints.value = []
   brushStrokes.value = []
+  pointErases.value = []
+  brushSize.value = 12
   previewPoints.value = []
   trainStats.value = null
+  undoStack.value = []
+  redoStack.value = []
   tool.value = 'point'
+  const firstTpl = (state.templates || []).find(t => (t.kind || 'template') === 'template')
   selectedAsset.value = (props.node.data.params && props.node.data.params.asset) ||
-    (state.templates[0] && state.templates[0].id) || ''
+    (firstTpl && firstTpl.id) || ''
+  maskAssetId.value = (props.node.data.params && props.node.data.params.mask) || ''
+  maskBase.value = 'white'
+  showMask.value = true
   const tpl = (state.templates || []).find(t => t.id === selectedAsset.value)
   modelName.value = `${tpl ? tpl.name : '轮廓'} 模型`
   loadImage()
+  loadMaskImage()
 }
 
 function loadImage() {
@@ -98,6 +185,48 @@ function loadImage() {
   im.src = `/api/templates/${selectedAsset.value}/image?v=${Date.now()}`
 }
 
+function loadMaskImage() {
+  maskImage.value = null
+  maskOverlay.value = null
+  if (!maskAssetId.value) {
+    redraw()
+    return
+  }
+  const im = new Image()
+  im.onload = () => {
+    maskImage.value = im
+    // 预生成红色半透明覆盖层：黑色=排除，白色=保留
+    const off = document.createElement('canvas')
+    off.width = im.naturalWidth
+    off.height = im.naturalHeight
+    const g = off.getContext('2d')
+    g.drawImage(im, 0, 0)
+    try {
+      const d = g.getImageData(0, 0, off.width, off.height)
+      const px = d.data
+      for (let i = 0; i < px.length; i += 4) {
+        const lum = (px[i] + px[i + 1] + px[i + 2]) / 3
+        if (lum < 128) {
+          px[i] = 245; px[i + 1] = 108; px[i + 2] = 108; px[i + 3] = 110
+        } else {
+          px[i + 3] = 0
+        }
+      }
+      g.putImageData(d, 0, 0)
+      maskOverlay.value = off
+    } catch (e) {
+      maskOverlay.value = null
+    }
+    nextTick(redraw)
+  }
+  im.onerror = () => {
+    maskImage.value = null
+    maskOverlay.value = null
+    redraw()
+  }
+  im.src = `/api/templates/${maskAssetId.value}/image?v=${Date.now()}`
+}
+
 function redraw() {
   const c = canvas.value
   const im = img.value
@@ -110,6 +239,28 @@ function redraw() {
   g.clearRect(0, 0, c.width, c.height)
   g.drawImage(im, 0, 0)
 
+  // 全部屏蔽模式：先提示整张模板都被排除
+  if (maskBase.value === 'black' && !maskAssetId.value) {
+    g.fillStyle = 'rgba(245, 108, 108, .12)'
+    g.fillRect(0, 0, c.width, c.height)
+  }
+
+  // 模板掩膜资产：黑区=排除，叠红色
+  if (showMask.value && maskOverlay.value) {
+    g.drawImage(maskOverlay.value, 0, 0, c.width, c.height)
+  }
+
+  // 建模 ROI：矩形内保留（自动配合“全部屏蔽”底）
+  for (const r of keepRects.value) {
+    g.fillStyle = 'rgba(33, 208, 122, .16)'
+    g.strokeStyle = 'rgba(33, 208, 122, .95)'
+    g.lineWidth = Math.max(1, c.width / 300)
+    g.setLineDash([6, 4])
+    g.fillRect(r.x, r.y, r.w, r.h)
+    g.strokeRect(r.x, r.y, r.w, r.h)
+    g.setLineDash([])
+  }
+
   // 排除区域
   for (const r of maskRects.value) {
     g.fillStyle = 'rgba(245, 108, 108, .28)'
@@ -121,7 +272,7 @@ function redraw() {
   if (drag.value && drag.value.rect) {
     const r = drag.value.rect
     g.setLineDash([4, 3])
-    g.strokeStyle = '#f56c6c'
+    g.strokeStyle = tool.value === 'keepRect' ? '#21d07a' : '#f56c6c'
     g.lineWidth = 2
     g.strokeRect(r.x, r.y, r.w, r.h)
     g.setLineDash([])
@@ -176,15 +327,23 @@ function redraw() {
     }
   }
 
-  // 特征点
-  if (previewPoints.value.length) {
+  // 特征点（点级擦除后实时隐藏）
+  if (visiblePreviewPoints.value.length) {
     g.fillStyle = 'rgba(33, 208, 122, .95)'
     const rad = Math.max(1.2, c.width / 260)
-    for (const p of previewPoints.value) {
+    for (const p of visiblePreviewPoints.value) {
       g.beginPath()
       g.arc(p[0], p[1], rad, 0, Math.PI * 2)
       g.fill()
     }
+  }
+  // 擦除位置：红色圆圈提示
+  for (const e of pointErases.value) {
+    g.strokeStyle = 'rgba(245, 108, 108, .9)'
+    g.lineWidth = Math.max(1, c.width / 400)
+    g.beginPath()
+    g.arc(e.x, e.y, Math.max(2, e.r), 0, Math.PI * 2)
+    g.stroke()
   }
 
   // 匹配点十字
@@ -221,11 +380,31 @@ function onDown(e) {
     params.value.modelY = (p.y / Math.max(1, canvas.value.height - 1)) * 100
     return
   }
+  if (tool.value === 'pointErase') {
+    if (!previewPoints.value.length) {
+      ElMessage.info('请先点「预览特征点」，再擦除不需要的特征点')
+      return
+    }
+    const maxDist = Math.max(8, brushSize.value)
+    let best = null, bestD = Infinity
+    for (const q of visiblePreviewPoints.value) {
+      const d = (q[0] - p.x) * (q[0] - p.x) + (q[1] - p.y) * (q[1] - p.y)
+      if (d < bestD) { bestD = d; best = q }
+    }
+    if (!best || bestD > maxDist * maxDist) return
+    pushHistory()
+    pointErases.value.push({
+      x: best[0], y: best[1],
+      r: Math.max(3, Math.round(brushSize.value / 2))
+    })
+    return
+  }
   if (tool.value === 'polygon') {
     polygonPoints.value.push(p)
     return
   }
   if (tool.value === 'brush' || tool.value === 'erase') {
+    pushHistory()
     const stroke = {
       erase: tool.value === 'erase',
       width: Math.max(1, Math.round(brushSize.value)),
@@ -265,16 +444,24 @@ function onUp() {
   const r = drag.value.rect
   drag.value = null
   if (r && r.w >= 4 && r.h >= 4) {
-    maskRects.value.push({
+    pushHistory()
+    const rr = {
       x: Math.round(r.x), y: Math.round(r.y),
       w: Math.round(r.w), h: Math.round(r.h)
-    })
+    }
+    if (tool.value === 'keepRect') {
+      maskBase.value = 'black'
+      keepRects.value.push(rr)
+    } else {
+      maskRects.value.push(rr)
+    }
   }
   redraw()
 }
 
 function finishPolygon() {
   if (polygonPoints.value.length >= 3) {
+    pushHistory()
     maskPolygons.value.push({ points: polygonPoints.value.slice() })
   }
   polygonPoints.value = []
@@ -282,10 +469,14 @@ function finishPolygon() {
 }
 
 function clearMask() {
+  pushHistory()
   maskRects.value = []
+  keepRects.value = []
   maskPolygons.value = []
   polygonPoints.value = []
   brushStrokes.value = []
+  pointErases.value = []
+  previewPoints.value = []
 }
 
 function trainingParams() {
@@ -297,6 +488,7 @@ function trainingParams() {
     polarity: params.value.polarity,
     speed: Math.round(params.value.speed),
     feature: Math.round(params.value.feature),
+    autoScale: !!params.value.autoScale,
     modelX: params.value.modelX,
     modelY: params.value.modelY
   }
@@ -307,12 +499,16 @@ function requestBody(save) {
     asset: selectedAsset.value,
     params: trainingParams(),
     maskRects: maskRects.value.map(r => [r.x, r.y, r.w, r.h]),
+    maskRectsKeep: keepRects.value.map(r => [r.x, r.y, r.w, r.h]),
     maskPolygons: maskPolygons.value.map(p => p.points.map(pt => [pt.x, pt.y])),
     maskStrokes: brushStrokes.value.map(s => ({
       erase: s.erase,
       width: s.width,
       points: s.points.map(p => [p.x, p.y])
     })),
+    maskPoints: pointErases.value.map(e => [e.x, e.y, e.r]),
+    mask: maskAssetId.value,
+    maskBase: maskBase.value,
     modelName: modelName.value,
     save
   }
@@ -357,6 +553,7 @@ async function saveModel() {
       props.node.data.onParam({
         ...trainingParams(),
         asset: selectedAsset.value,
+        mask: maskAssetId.value,
         model: res.stats.modelId || '',
         modelRev: rev
       })
@@ -368,6 +565,104 @@ async function saveModel() {
     ElMessage.error(e.message)
   } finally {
     saving.value = false
+  }
+}
+
+// 把当前“底图 + 排除区 + 画笔”合成为最终黑白掩膜，保存成 mask 资产。
+// 这样自动模式（不保存命名模型）也能长期复用画出来的掩膜。
+function renderFinalMaskCanvas() {
+  const im = img.value
+  if (!im) return null
+  const c = document.createElement('canvas')
+  c.width = im.naturalWidth
+  c.height = im.naturalHeight
+  const g = c.getContext('2d')
+  g.fillStyle = maskBase.value === 'black' ? '#000000' : '#ffffff'
+  g.fillRect(0, 0, c.width, c.height)
+
+  // 建模 ROI：先涂白保留，再叠加黑色排除区
+  g.fillStyle = '#ffffff'
+  for (const r of keepRects.value) g.fillRect(r.x, r.y, r.w, r.h)
+
+  g.fillStyle = '#000000'
+  for (const r of maskRects.value) g.fillRect(r.x, r.y, r.w, r.h)
+  for (const poly of maskPolygons.value) {
+    if (!poly.points || poly.points.length < 3) continue
+    g.beginPath()
+    g.moveTo(poly.points[0].x, poly.points[0].y)
+    for (let i = 1; i < poly.points.length; i++) g.lineTo(poly.points[i].x, poly.points[i].y)
+    g.closePath()
+    g.fill()
+  }
+  g.lineCap = 'round'
+  g.lineJoin = 'round'
+  for (const s of brushStrokes.value) {
+    if (!s.points || !s.points.length) continue
+    g.strokeStyle = s.erase ? '#ffffff' : '#000000'
+    g.fillStyle = g.strokeStyle
+    g.lineWidth = s.width
+    if (s.points.length === 1) {
+      g.beginPath()
+      g.arc(s.points[0].x, s.points[0].y, Math.max(1, s.width / 2), 0, Math.PI * 2)
+      g.fill()
+    } else {
+      g.beginPath()
+      g.moveTo(s.points[0].x, s.points[0].y)
+      for (let i = 1; i < s.points.length; i++) g.lineTo(s.points[i].x, s.points[i].y)
+      g.stroke()
+    }
+  }
+  // 点级擦除：小黑圆排除单个特征点
+  g.fillStyle = '#000000'
+  for (const e of pointErases.value) {
+    g.beginPath()
+    g.arc(e.x, e.y, Math.max(1, e.r), 0, Math.PI * 2)
+    g.fill()
+  }
+  // 资产掩膜与手绘结果取交集（白=保留）
+  if (maskImage.value) {
+    g.globalCompositeOperation = 'multiply'
+    g.drawImage(maskImage.value, 0, 0, c.width, c.height)
+    g.globalCompositeOperation = 'source-over'
+  }
+  return c
+}
+
+async function saveMaskAsset() {
+  const c = renderFinalMaskCanvas()
+  if (!c) {
+    ElMessage.warning('请先选择参考模板')
+    return
+  }
+  const tpl = (state.templates || []).find(t => t.id === selectedAsset.value)
+  let name
+  try {
+    const r = await ElMessageBox.prompt('保存为可复用的模板掩膜', '保存掩膜', {
+      confirmButtonText: '保存',
+      cancelButtonText: '取消',
+      inputValue: `${tpl ? tpl.name : '轮廓'} 掩膜`
+    })
+    name = (r.value || '').trim()
+  } catch (e) {
+    return
+  }
+  if (!name) return
+  savingMask.value = true
+  try {
+    const blob = await new Promise(resolve => c.toBlob(resolve, 'image/png'))
+    if (!blob) throw new Error('掩膜生成失败')
+    const res = await api.upload(
+      `/api/templates?kind=mask&name=${encodeURIComponent(name)}&group=${encodeURIComponent('掩膜')}`,
+      blob
+    )
+    await refreshTemplates()
+    maskAssetId.value = res.id
+    if (props.node && props.node.data.onParam) props.node.data.onParam({ mask: res.id })
+    ElMessage.success(`掩膜已保存：${res.id}`)
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    savingMask.value = false
   }
 }
 </script>
@@ -398,6 +693,7 @@ async function saveModel() {
         <div class="ct-legend">
           <span><i class="dot pt"></i>特征点</span>
           <span><i class="dot mask"></i>排除区域</span>
+          <span><i class="dot keep"></i>保留区域</span>
           <span><i class="cross"></i>匹配点</span>
         </div>
       </div>
@@ -416,20 +712,64 @@ async function saveModel() {
           </el-select>
         </div>
 
+        <div class="ct-sec">模板掩膜</div>
+        <div class="ct-field">
+          <label>掩膜资产</label>
+          <el-select v-model="maskAssetId" size="small" filterable clearable placeholder="无（仅手绘）">
+            <el-option label="无（仅手绘）" value="" />
+            <el-option
+              v-for="m in maskOptions"
+              :key="m.id"
+              :label="`${m.name}（${m.width}×${m.height}）`"
+              :value="m.id"
+            />
+          </el-select>
+        </div>
+        <div class="ct-field">
+          <label>初始状态</label>
+          <el-select v-model="maskBase" size="small">
+            <el-option label="白底（画笔排除）" value="white" />
+            <el-option label="全部屏蔽（画笔保留）" value="black" />
+          </el-select>
+        </div>
+        <div class="ct-field">
+          <label>显示掩膜</label>
+          <el-switch v-model="showMask" size="small" />
+        </div>
+        <div class="ct-tip">
+          白底模式：用「排除」涂掉不参与建模的区域；<br />
+          全部屏蔽模式：整张模板先排除，用「保留」涂出真正要建模的轮廓。
+        </div>
+        <el-button size="small" text style="width: 100%" :loading="savingMask"
+                   :disabled="!hasMaskContent" @click="saveMaskAsset">
+          兼容：另存为独立掩膜资产
+        </el-button>
+        <div class="ct-tip">
+          常规流程：画好掩膜后直接「保存模型」，掩膜会固化进模型，不需要单独保存掩膜资产。
+        </div>
+
         <div class="ct-sec">工具</div>
         <el-radio-group v-model="tool" size="small" class="ct-tools">
           <el-radio-button value="point">匹配点</el-radio-button>
-          <el-radio-button value="rect">矩形</el-radio-button>
+          <el-radio-button value="keepRect">建模 ROI</el-radio-button>
+          <el-radio-button value="rect">排除矩形</el-radio-button>
           <el-radio-button value="polygon">多边形</el-radio-button>
-          <el-radio-button value="brush">擦除</el-radio-button>
-          <el-radio-button value="erase">恢复</el-radio-button>
+          <el-radio-button value="brush">排除</el-radio-button>
+          <el-radio-button value="erase">保留</el-radio-button>
+          <el-radio-button value="pointErase">点擦除</el-radio-button>
         </el-radio-group>
         <div class="ct-tip">
           <template v-if="tool === 'point'">在模板图上点击，设置输出位姿的匹配点。</template>
+          <template v-else-if="tool === 'keepRect'">拖拽建模 ROI，只有矩形内参与特征提取；自动切换到“全部屏蔽”底。</template>
           <template v-else-if="tool === 'rect'">拖拽矩形，红色区域不参与特征提取。</template>
           <template v-else-if="tool === 'polygon'">依次点击顶点，双击/右键闭合多边形排除区域。</template>
-          <template v-else-if="tool === 'brush'">按住左键涂抹排除；笔刷大小 {{ brushSize }} px。</template>
-          <template v-else>涂抹红色排除区域，把它恢复为有效特征区域。</template>
+          <template v-else-if="tool === 'brush'">按住左键涂黑（排除）；笔刷大小 {{ brushSize }} px。</template>
+          <template v-else-if="tool === 'erase'">按住左键涂白（保留）；笔刷大小 {{ brushSize }} px。</template>
+          <template v-else>先预览特征点，再点击要去掉的点（红色圆圈）；保存时写入掩膜。</template>
+        </div>
+        <div class="ct-actions">
+          <el-button size="small" :disabled="!undoStack.length" @click="undoMask">撤销</el-button>
+          <el-button size="small" :disabled="!redoStack.length" @click="redoMask">重做</el-button>
         </div>
         <el-button
           v-if="tool === 'polygon'"
@@ -437,7 +777,7 @@ async function saveModel() {
           :disabled="polygonPoints.length < 3"
           @click="finishPolygon"
         >闭合当前多边形</el-button>
-        <div v-if="tool === 'brush' || tool === 'erase'" class="ct-field">
+        <div v-if="tool === 'brush' || tool === 'erase' || tool === 'pointErase'" class="ct-field">
           <label>笔刷大小</label>
           <el-input-number v-model="brushSize" :min="1" :max="120" :step="1"
                            size="small" controls-position="right" />
@@ -448,14 +788,15 @@ async function saveModel() {
           <label>阈值类型</label>
           <el-select v-model="params.thresholdMode" size="small">
             <el-option label="手动" value="manual" />
-            <el-option label="自动（Otsu）" value="auto" />
+            <el-option label="自动（每层 Otsu）" value="auto" />
+            <el-option label="模板阈值（固定）" value="template" />
           </el-select>
         </div>
         <div class="ct-field">
           <label>边缘对比度</label>
           <el-input-number v-model="params.contrast" :min="1" :max="255" :step="1"
                            size="small" controls-position="right"
-                           :disabled="params.thresholdMode === 'auto'" />
+                           :disabled="params.thresholdMode !== 'manual'" />
         </div>
         <div class="ct-field">
           <label>链长模式</label>
@@ -477,14 +818,23 @@ async function saveModel() {
           </el-select>
         </div>
         <div class="ct-field">
+          <label>自动尺度</label>
+          <el-switch v-model="params.autoScale" size="small" />
+        </div>
+        <div class="ct-field">
           <label>速度尺度</label>
           <el-input-number v-model="params.speed" :min="1" :max="20" :step="1"
-                           size="small" controls-position="right" />
+                           size="small" controls-position="right"
+                           :disabled="params.autoScale" />
         </div>
         <div class="ct-field">
           <label>特征尺度</label>
           <el-input-number v-model="params.feature" :min="1" :max="20" :step="1"
-                           size="small" controls-position="right" />
+                           size="small" controls-position="right"
+                           :disabled="params.autoScale" />
+        </div>
+        <div v-if="params.autoScale" class="ct-tip">
+          自动尺度：按模板短边自动选择最粗金字塔层，速度/特征尺度暂不生效。
         </div>
         <div class="ct-grid2">
           <div class="ct-field">
@@ -549,6 +899,7 @@ async function saveModel() {
 .ct-legend .dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
 .ct-legend .dot.pt { background: #21d07a; }
 .ct-legend .dot.mask { background: #f56c6c; }
+.ct-legend .dot.keep { background: #21d07a; }
 .ct-legend .cross { width: 9px; height: 9px; border-left: 1px solid #4a9eff; border-top: 1px solid #4a9eff; display: inline-block; }
 .ct-side { display: flex; flex-direction: column; gap: 8px; max-height: 66vh; overflow-y: auto; padding-right: 2px; }
 .ct-sec { font-size: 11.5px; color: #8b97a8; margin-top: 2px; padding-left: 6px; border-left: 2px solid #4a9eff; }

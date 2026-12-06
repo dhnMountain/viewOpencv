@@ -202,3 +202,76 @@ for key, seed, style, sigma in [
     noisy = base + rng.normal(0, sigma, (H, W, 1))
     scene = Image.fromarray(np.clip(noisy, 0, 255).astype(np.uint8), "RGB")
     save_pair(key, scene, mark)
+
+
+# ---------------- 测量/检测工具示例（M2） ----------------
+def save_scene(key, scene):
+    scene.save(OUT / f"ex-{key}-scene.png")
+    print("saved", key)
+
+
+# 灰度面积：白底黑矩形 200×120
+gray_area = Image.new("RGB", (W, H), (255, 255, 255))
+ImageDraw.Draw(gray_area).rectangle([220, 140, 419, 259], fill=(0, 0, 0))
+save_scene("grayarea", gray_area)
+
+# 颜色面积：浅灰底红/绿/蓝/黄四个圆（同一场景配多套 HSV 示例）
+color_area = Image.new("RGB", (W, H), (180, 180, 180))
+color_area_draw = ImageDraw.Draw(color_area)
+for cx, fill in [(120, (255, 0, 0)), (260, (0, 200, 0)),
+                 (400, (0, 80, 255)), (540, (255, 220, 0))]:
+    color_area_draw.ellipse([cx - 30, 170, cx + 30, 230], fill=fill)
+save_scene("colorarea", color_area)
+
+# 颜色面积（黑白）：浅灰底黑/白两个圆
+color_area_bw = Image.new("RGB", (W, H), (180, 180, 180))
+color_area_bw_draw = ImageDraw.Draw(color_area_bw)
+color_area_bw_draw.ellipse([170, 170, 229, 229], fill=(0, 0, 0))
+color_area_bw_draw.ellipse([410, 170, 469, 229], fill=(255, 255, 255))
+save_scene("colorarea-bw", color_area_bw)
+
+# 灰度比对：标准件 + 带暗污的当前件
+golden = Image.new("RGB", (W, H), (128, 128, 128))
+gd = ImageDraw.Draw(golden)
+for x in range(0, W, 40):
+    gd.line([(x, 0), (x, H)], fill=(140, 140, 140), width=2)
+current = golden.copy()
+ImageDraw.Draw(current).rectangle([200, 120, 399, 279], fill=(60, 60, 60))
+save_pair("graycompare", current, golden)
+
+# 颜色有无：灰底绿色端盖
+color_presence = Image.new("RGB", (W, H), (120, 120, 120))
+ImageDraw.Draw(color_presence).ellipse([290, 170, 349, 229], fill=(0, 200, 0))
+save_scene("colorpresence", color_presence)
+
+
+# ---------------- 斑点计数 / 特征有无 / 宽度测量示例（M3） ----------------
+# 斑点计数：白底 12 个黑点 + 1 个噪点
+blob_scene = Image.new("RGB", (W, H), (255, 255, 255))
+bd = ImageDraw.Draw(blob_scene)
+blob_pos = [(80,80),(180,80),(280,80),(380,80),(480,80),
+            (80,200),(180,200),(280,200),(380,200),(480,200),
+            (280,320),(400,320)]
+for i, (x, y) in enumerate(blob_pos):
+    r = 9 + (i % 4)
+    bd.ellipse([x - r, y - r, x + r, y + r], fill=(0, 0, 0))
+bd.ellipse([580, 20, 583, 23], fill=(0, 0, 0))
+save_scene("blobcount", blob_scene)
+
+# 特征有无：3 个白色零件，2 个有 logo，1 个缺失
+fp_mark = Image.new("RGB", (60, 60), (255, 255, 255))
+fmd = ImageDraw.Draw(fp_mark)
+fmd.rectangle([14, 14, 45, 22], fill=(0, 0, 0))
+fmd.rectangle([14, 26, 22, 46], fill=(0, 0, 0))
+fp_scene = Image.new("RGB", (W, H), (80, 80, 80))
+fsd = ImageDraw.Draw(fp_scene)
+for x in (100, 270, 440):
+    fsd.rectangle([x, 150, x + 99, 249], fill=(255, 255, 255))
+fp_scene.paste(fp_mark, (120, 170))
+fp_scene.paste(fp_mark, (290, 170))
+save_pair("featurepresence", fp_scene, fp_mark)
+
+# 宽度测量：深色底，中央 80px 白色竖条
+width_scene = Image.new("RGB", (W, H), (30, 30, 30))
+ImageDraw.Draw(width_scene).rectangle([280, 100, 359, 299], fill=(255, 255, 255))
+save_scene("widthmeasure", width_scene)

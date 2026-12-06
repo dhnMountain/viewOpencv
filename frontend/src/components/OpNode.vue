@@ -12,14 +12,15 @@ const props = defineProps({
 })
 
 const primaries = computed(() =>
-  (props.data.defs || []).filter(p => p.primary && p.type !== 'asset' && p.control !== 'switch')
+  (props.data.defs || []).filter(p =>
+    p.primary && !p.hidden && p.type !== 'asset' && p.control !== 'switch')
 )
 
 // 卡片只放主参数，其余在右侧参数面板；这里给出数量提示，避免误以为参数不全。
 // 模板资产虽然不在主参数里，但卡片上已有缩略图，不重复计数。
 const hiddenCount = computed(() =>
   (props.data.defs || []).filter(p =>
-    !primaries.value.includes(p) && p.type !== 'asset'
+    !p.hidden && !primaries.value.includes(p) && p.type !== 'asset'
   ).length
 )
 
@@ -82,7 +83,16 @@ const hitDetail = computed(() => {
     case 'psnr': return `${f(s.psnr, 1)} dB · 峰值信噪比`
     case 'ssim': return `${f(s.ssim, 4)} · 结构相似度`
     case 'img_hash': return `距离 ${s.hamming}/64 · 汉明距离`
-    default: return ''
+    case 'condition': {
+      if (s.value === undefined || s.value === null) return ''
+      const v = typeof s.value === 'number' ? fmt(s.value, 3) : String(s.value)
+      return `判定值 ${v}`
+    }
+    default: {
+      if (s.judgeValue === undefined || s.judgeValue === null) return ''
+      const v = typeof s.judgeValue === 'number' ? fmt(s.judgeValue, 3) : String(s.judgeValue)
+      return `${s.judgeReason ? s.judgeReason + ' · ' : ''}判定值 ${v}`
+    }
   }
 })
 </script>
@@ -144,6 +154,16 @@ const hitDetail = computed(() => {
         >
           <el-option v-for="o in p.options" :key="o" :label="o" :value="o" />
         </el-select>
+        <el-input-number
+          v-else-if="p.control === 'number'"
+          size="small"
+          :min="p.min"
+          :max="p.max"
+          :step="p.step"
+          controls-position="right"
+          :model-value="Number(data.params[p.key])"
+          @update:model-value="v => set(p.key, v)"
+        />
         <span v-if="p.control === 'slider'" class="nd-val">{{ fmt(data.params[p.key]) }}</span>
       </div>
 
@@ -161,7 +181,8 @@ const hitDetail = computed(() => {
         class="nd-stat"
         :class="{ miss: data.outStats.hit === false }"
       >
-        {{ data.outStats.hit ? '命中' : '未命中' }}
+        {{ data.outStats.judgeEnabled ? (data.outStats.ok ? 'OK' : 'NG')
+                                       : (data.outStats.hit ? '命中' : '未命中') }}
         <span v-if="hitDetail" class="nd-hit-detail">{{ hitDetail }}</span>
       </div>
       <div v-if="data.outStats && data.outStats.error" class="nd-err">{{ data.outStats.error }}</div>

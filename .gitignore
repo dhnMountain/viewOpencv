@@ -1,5 +1,6 @@
 # 构建产物
 build/
+build_verify/
 build_log.txt
 *.exe
 
@@ -27,6 +28,7 @@ data/calib/out/
 data/calib/samples/
 
 # 测试临时文件
+data/output/
 log/
 __pycache__/
 tools/frame_test.jpg

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -800,6 +801,31 @@ http::response<http::string_body> Server::route(const http::request<http::string
                 return makeJson({{"ok", false}, {"error", "模型导入失败"}}, 500);
             return makeJson({{"ok", true}, {"id", id}, {"name", name}});
         }
+        // 模型缩略图：优先使用模型自包含的 thumb，缺失时回退到模板资产
+        const std::string modelPrefix = "/api/contour/models/";
+        if (path.rfind(modelPrefix, 0) == 0 && method == http::verb::get &&
+            path.size() > modelPrefix.size() + 6 &&
+            path.compare(path.size() - 6, 6, "/thumb") == 0) {
+            const std::string id = path.substr(modelPrefix.size(),
+                                               path.size() - modelPrefix.size() - 6);
+            const json model = ops::ContourModelStore::instance().load(id);
+            if (model.is_null())
+                return makeJson({{"ok", false}, {"error", "模型不存在: " + id}}, 404);
+            cv::Mat thumb = ops::decodePngBase64(model.value("thumb", std::string()));
+            if (thumb.empty())
+                thumb = AssetStore::instance().image(model.value("assetId", std::string()));
+            if (thumb.empty())
+                return makeJson({{"ok", false}, {"error", "模型没有缩略图"}}, 404);
+            std::vector<uchar> buf;
+            if (!cv::imencode(".png", thumb, buf) || buf.empty())
+                return makeJson({{"ok", false}, {"error", "缩略图编码失败"}}, 500);
+            http::response<http::string_body> res{http::status::ok, 11};
+            res.set(http::field::content_type, "image/png");
+            res.set(http::field::cache_control, "max-age=60");
+            res.body().assign(reinterpret_cast<const char*>(buf.data()), buf.size());
+            res.keep_alive(false);
+            return res;
+        }
         if (path.rfind("/api/contour/models/", 0) == 0) {
             const std::string id = path.substr(std::string("/api/contour/models/").size());
             if (method == http::verb::get) {
@@ -833,19 +859,47 @@ http::response<http::string_body> Server::route(const http::request<http::string
 
             json params = body.value("params", json::object());
             params["asset"] = asset;
+            const std::string maskAsset = body.value("mask", "");
+            const std::string maskBase = body.value("maskBase", "white");
+            if (!maskAsset.empty()) params["mask"] = maskAsset;
             ops::ContourMatchOp op;
             op.setParams(params);
 
             cv::Mat mask;
             const bool hasRects = body.contains("maskRects") && body["maskRects"].is_array() &&
                                   !body["maskRects"].empty();
+            const bool hasKeepRects = body.contains("maskRectsKeep") &&
+                                      body["maskRectsKeep"].is_array() &&
+                                      !body["maskRectsKeep"].empty();
             const bool hasPolygons = body.contains("maskPolygons") &&
                                      body["maskPolygons"].is_array() &&
                                      !body["maskPolygons"].empty();
             const bool hasStrokes = body.contains("maskStrokes") && body["maskStrokes"].is_array() &&
                                     !body["maskStrokes"].empty();
-            if (hasRects || hasPolygons || hasStrokes) {
-                mask = cv::Mat(tpl.size(), CV_8U, cv::Scalar(255));
+            const bool hasPoints = body.contains("maskPoints") && body["maskPoints"].is_array() &&
+                                   !body["maskPoints"].empty();
+            const cv::Mat assetMask = maskAsset.empty()
+                                          ? cv::Mat()
+                                          : AssetStore::instance().image(maskAsset);
+            const bool needMask = !assetMask.empty() || hasRects || hasKeepRects || hasPolygons ||
+                                  hasStrokes || hasPoints || maskBase == "black";
+            if (needMask) {
+                // 掩膜语义：白色=参与建模，黑色=排除。
+                // 全部屏蔽模式从全黑开始，用“保留”画笔涂白。
+                mask = cv::Mat(tpl.size(), CV_8U,
+                               cv::Scalar(maskBase == "black" ? 0 : 255));
+                // 建模 ROI：矩形内保留（白），配合“全部屏蔽”底形成正向建模区域
+                if (hasKeepRects) {
+                    for (const auto& r : body["maskRectsKeep"]) {
+                        if (!r.is_array() || r.size() < 4) continue;
+                        const int x = r[0].get<int>(), y = r[1].get<int>();
+                        const int w = r[2].get<int>(), h = r[3].get<int>();
+                        cv::Rect rr(x, y, w, h);
+                        rr &= cv::Rect(0, 0, tpl.cols, tpl.rows);
+                        if (rr.width > 0 && rr.height > 0)
+                            cv::rectangle(mask, rr, cv::Scalar(255), cv::FILLED);
+                    }
+                }
                 if (hasRects) {
                     for (const auto& r : body["maskRects"]) {
                         if (!r.is_array() || r.size() < 4) continue;
@@ -892,6 +946,41 @@ http::response<http::string_body> Server::route(const http::request<http::string
                             cv::polylines(mask, pts, false, color, th, cv::LINE_AA);
                     }
                 }
+                // 点级擦除：训练对话框里点掉的单个特征点，以小黑圆排除
+                if (hasPoints) {
+                    for (const auto& p : body["maskPoints"]) {
+                        if (!p.is_array() || p.size() < 2) continue;
+                        const int px = cvRound(p[0].get<float>());
+                        const int py = cvRound(p[1].get<float>());
+                        const int pr = std::clamp(p.size() > 2 ? p[2].get<int>() : 4, 1, 100);
+                        cv::circle(mask, cv::Point(px, py), pr, cv::Scalar(0), cv::FILLED,
+                                   cv::LINE_AA);
+                    }
+                }
+                // 资产模板掩膜与手绘结果取交集（白=保留）
+                if (!assetMask.empty()) {
+                    cv::Mat am = assetMask;
+                    if (am.channels() > 1) cv::cvtColor(am, am, cv::COLOR_BGR2GRAY);
+                    cv::resize(am, am, tpl.size(), 0, 0, cv::INTER_NEAREST);
+                    cv::threshold(am, am, 127, 255, cv::THRESH_BINARY);
+                    cv::bitwise_and(mask, am, mask);
+                }
+            }
+
+            // 最终掩膜指纹：用于判断命名模型与当前模板块是否一致
+            std::string maskDigest;
+            if (!mask.empty()) {
+                uint64_t h = 1469598103934665603ULL;
+                for (int y = 0; y < mask.rows; ++y) {
+                    const uchar* p = mask.ptr<uchar>(y);
+                    for (int x = 0; x < mask.cols; ++x) {
+                        h ^= p[x];
+                        h *= 1099511628211ULL;
+                    }
+                }
+                std::ostringstream oss;
+                oss << std::hex << h;
+                maskDigest = oss.str();
             }
 
             const bool save = body.value("save", false);
@@ -901,6 +990,14 @@ http::response<http::string_body> Server::route(const http::request<http::string
             if (!op.train(tpl, mask, false, model, stats, err)) {
                 return makeJson({{"ok", false}, {"error", err}}, 400);
             }
+            model["maskApplied"] = needMask;
+            model["maskBase"] = maskBase;
+            model["maskDigest"] = maskDigest;
+            if (!maskAsset.empty()) model["maskId"] = maskAsset;
+            stats["maskApplied"] = needMask;
+            stats["maskBase"] = maskBase;
+            stats["maskDigest"] = maskDigest;
+            stats["maskAsset"] = maskAsset;
             if (save) {
                 std::string id = body.value("modelId", "");
                 if (id.empty()) {
@@ -929,19 +1026,22 @@ http::response<http::string_body> Server::route(const http::request<http::string
 
         // ---- 模板库 ----
         if (path == "/api/templates" && method == http::verb::get) {
-            return makeJson(AssetStore::instance().list());
+            return makeJson(AssetStore::instance().list(queryValue(query, "kind")));
         }
 
         if (path == "/api/templates" && method == http::verb::post) {
             std::string name = queryValue(query, "name");
             std::string group = queryValue(query, "group");
+            std::string kind = queryValue(query, "kind");
+            if (kind.empty()) kind = "template";
             cv::Mat img = decodeImage(req.body());
             if (img.empty()) return makeJson({{"ok", false}, {"error", "模板图像无效"}}, 400);
             std::string err, id;
-            if (!AssetStore::instance().add(name, group, img, err, id)) {
+            if (!AssetStore::instance().add(name, group, kind, img, err, id)) {
                 return makeJson({{"ok", false}, {"error", err}}, 400);
             }
-            return makeJson({{"ok", true}, {"id", id}, {"width", img.cols}, {"height", img.rows}});
+            return makeJson({{"ok", true}, {"id", id}, {"kind", kind},
+                             {"width", img.cols}, {"height", img.rows}});
         }
 
         if (path == "/api/templates/crop" && method == http::verb::post) {
@@ -1003,6 +1103,16 @@ http::response<http::string_body> Server::route(const http::request<http::string
                 res.body().assign(reinterpret_cast<const char*>(buf.data()), buf.size());
                 res.keep_alive(false);
                 return res;
+            }
+            if (method == http::verb::patch) {
+                const json body = json::parse(req.body());
+                std::string err;
+                if (!AssetStore::instance().setMeta(rest, body.value("name", ""),
+                                                    body.value("group", ""),
+                                                    body.value("kind", ""), err)) {
+                    return makeJson({{"ok", false}, {"error", err}}, 400);
+                }
+                return makeJson({{"ok", true}, {"asset", AssetStore::instance().meta(rest)}});
             }
             if (method == http::verb::delete_) {
                 std::string err;

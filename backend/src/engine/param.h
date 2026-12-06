@@ -1,9 +1,12 @@
 #pragma once
 #include "node.h"
 
+#include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -11,6 +14,87 @@
 // 算子实现共用的参数构造与通道处理助手。
 // 所有分组算子文件（ops_color.h / ops_filter.h ...）都从这里取工具，避免各自重复定义。
 namespace ops {
+
+// ---------- Base64 / PNG（模型缩略图、项目导出） ----------
+inline std::string base64Encode(const std::vector<uchar>& data) {
+    static const char tbl[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((data.size() + 2) / 3 * 4);
+    size_t i = 0;
+    for (; i + 3 <= data.size(); i += 3) {
+        const uint32_t v = (static_cast<uint32_t>(data[i]) << 16) |
+                           (static_cast<uint32_t>(data[i + 1]) << 8) |
+                           static_cast<uint32_t>(data[i + 2]);
+        out.push_back(tbl[(v >> 18) & 63]);
+        out.push_back(tbl[(v >> 12) & 63]);
+        out.push_back(tbl[(v >> 6) & 63]);
+        out.push_back(tbl[v & 63]);
+    }
+    const size_t rem = data.size() - i;
+    if (rem == 1) {
+        const uint32_t v = static_cast<uint32_t>(data[i]) << 16;
+        out.push_back(tbl[(v >> 18) & 63]);
+        out.push_back(tbl[(v >> 12) & 63]);
+        out.append("==");
+    } else if (rem == 2) {
+        const uint32_t v = (static_cast<uint32_t>(data[i]) << 16) |
+                           (static_cast<uint32_t>(data[i + 1]) << 8);
+        out.push_back(tbl[(v >> 18) & 63]);
+        out.push_back(tbl[(v >> 12) & 63]);
+        out.push_back(tbl[(v >> 6) & 63]);
+        out.push_back('=');
+    }
+    return out;
+}
+
+inline int base64Value(unsigned char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+inline std::vector<uchar> base64Decode(const std::string& s) {
+    std::vector<uchar> out;
+    out.reserve(s.size() * 3 / 4);
+    uint32_t val = 0;
+    int bits = 0;
+    for (unsigned char c : s) {
+        if (c == '=') break;
+        const int d = base64Value(c);
+        if (d < 0) continue;
+        val = (val << 6) | static_cast<uint32_t>(d);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<uchar>((val >> bits) & 0xFF));
+        }
+    }
+    return out;
+}
+
+// PNG 编码为 base64；maxSide>0 时先等比缩放到该边长以内（模型缩略图）。
+inline std::string pngBase64(const cv::Mat& img, int maxSide = 0) {
+    if (img.empty()) return "";
+    cv::Mat m = img;
+    if (maxSide > 0 && std::max(m.cols, m.rows) > maxSide) {
+        const double s = static_cast<double>(maxSide) / std::max(m.cols, m.rows);
+        cv::resize(m, m, cv::Size(), s, s, cv::INTER_AREA);
+    }
+    std::vector<uchar> buf;
+    const std::vector<int> prm = {cv::IMWRITE_PNG_COMPRESSION, 6};
+    if (!cv::imencode(".png", m, buf, prm) || buf.empty()) return "";
+    return base64Encode(buf);
+}
+
+inline cv::Mat decodePngBase64(const std::string& b64) {
+    const std::vector<uchar> buf = base64Decode(b64);
+    if (buf.empty()) return {};
+    return cv::imdecode(buf, cv::IMREAD_COLOR);
+}
 
 // ---------- 参数构造助手 ----------
 inline ParamDef mkInt(const char* key, const char* label, int min, int max, int def,

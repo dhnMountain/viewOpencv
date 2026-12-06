@@ -1698,12 +1698,12 @@ K-means 把图像量化为 K 种主色，用于色板提取与区域粗分割。
 | 实现 | 自研：`Sobel` + `Canny` + 图像金字塔 + 梯度方向评分；顶层候选并行搜索 |
 | 输出 | 三通道 8U（旋转框 + 分数/角度/尺度）；位姿同时写入管线上下文 |
 | 耗时 | 约 200 ms（640×400 场景、150×150 模板、±45°/6 档尺度，Release，模型已缓存） |
-| 结果字段 | `count`、`best`、`topScore`、`hit`、`timedOut`、`levels`、`modelPoints`、`items[]`（score/x/y/angle/scale/scaleX/scaleY/skew/w/h/tplW/tplH/modelX/modelY/matched/total/coverage） |
+| 结果字段 | `count`、`best`、`topScore`、`hit`、`ok`、`judgeValue`、`judgeReason`、`expectedCount`、`timedOut`、`levels`、`modelPoints`、`roiShapeCount`、`roiMaskApplied`、`rejectedOutsideRoi`、`extendThreshold`、`items[]`（score/x/y/angle/scale/scaleX/scaleY/skew/w/h/tplW/tplH/modelX/modelY/matched/total/outside/outsideRatio/truncated/coverage） |
 
 | 参数 | 说明 | 取值 / 范围 | 默认 |
 |---|---|---|---|
 | `asset` | 参考模板资产 id | — | 空 |
-| `mask` | 可选模板掩膜资产：白色参与建模，黑色忽略 | — | 空 |
+| `mask` | 可选模板掩膜资产（kind=mask）：白色参与建模，黑色忽略；训练对话框会读取该资产并与手绘排除区取交集 | — | 空 |
 | `angleMin` / `angleMax` | 角度搜索范围（顺时针为正） | -180 – 180 | -45 / 45 |
 | `angleStep` | 角度搜索步长 | 0.2 – 20 | 1 |
 | `matchMode` | 匹配模式：精确 / 快速 | `precise` / `fast` | `precise` |
@@ -1713,20 +1713,24 @@ K-means 把图像量化为 K 种主色，用于色板提取与区域粗分割。
 | `skewMin` / `skewMax` / `skewStep` | 横切角范围与步长 | -45 – 45 | 0 / 0 / 1 |
 | `minScore` | 最小匹配分数（0~1，越大越严） | 0.1 – 1 | 0.5 |
 | `minCoverage` | 二次校验：最终位姿的最小模板点覆盖率，0 = 关闭 | 0 – 1 | 0 |
+| `extendThreshold` | 延拓阈值 %：目标在图像边缘被截断时允许的缺失比例；>0 时搜索范围按模板包围盒外扩，允许匹配点落在图像外，并跳过图像外中心的 ROI 掩膜检查 | 0 – 100 | 0 |
 | `mmPerPixel` | 物理比例，>0 时结果附加 `xMM/yMM/wMM/hMM` | 0 – 1000 | 0 |
 | `maxCount` | 最大匹配个数 | 1 – 1000 | 1 |
+| `expectedCount` | 期望个数，>0 时启用内置 count 判定并让 `hit` 输出 OK/NG | 0 – 1000 | 0 |
 | `overlap` | 最大重叠率，超过则抑制重复目标 | 0 – 100 | 80 |
 | `contrast` | 手动模式下的边缘对比度阈值（Canny 高阈值） | 1 – 255 | 30 |
-| `thresholdMode` | 阈值类型：手动 / 自动 Otsu | `manual` / `auto` | `manual` |
+| `thresholdMode` | 阈值类型：`manual` 用 `contrast`；`auto` 每层 Otsu；`template` 训练时全分辨率 Otsu 一次、各层复用并存入模型 | `manual` / `auto` / `template` | `manual` |
 | `minChain` | 最小边缘链长，过滤短噪点边 | 0 – 200 | 0 |
 | `chainMode` | 链长模式：绝对长度 / 相对模板比例 | `min` / `ratio` | `min` |
 | `polarity` | 匹配极性：忽略 / 考虑明暗方向 | `ignore` / `consider` | `ignore` |
 | `noise` | 考虑噪点：放宽弱梯度门限 | — | false |
 | `searchMode` | 搜索模式：使用 ROI / 整图搜索 | `roi` / `full` | `roi` |
 | `speed` / `feature` | 速度尺度（金字塔顶层） / 特征尺度（底层） | 1 – 20 | 4 / 1 |
+| `autoScale` | 自动尺度模式：按模板短边自动选最粗金字塔层（短边/24），忽略 speed/feature | — | false |
 | `modelX` / `modelY` | 匹配点在模板中的百分比位置 | 0 – 100 | 50 / 50 |
-| `roiX` / `roiY` / `roiW` / `roiH` | 搜索区（百分比矩形） | 0 – 100 | 全图 |
-| `roiMask` | 任意形状搜索区掩膜资产：白色=允许搜索，黑色=跳过 | — | 空 |
+| `roiX` / `roiY` / `roiW` / `roiH` | 搜索区（百分比矩形）；有 `roiShapes` 时忽略 | 0 – 100 | 全图 |
+| `roiShapes` | 图形搜索区（内部隐藏参数，由预览画布写入）：归一化矩形/圆形/多边形数组，多个图形取并集，白色=允许匹配点 | JSON 字符串 | 空 |
+| `roiMask` | 兼容旧方案的任意形状搜索区掩膜资产：白色=允许搜索，黑色=跳过；有 `roiShapes` 时优先用图形 | — | 空 |
 | `calib` | 使用相机标定对输出坐标去畸变（读取 data/calib/camera.json） | — | false |
 | `sort` | 输出排序：分数 / 角度 / x / y / xy（先行后列） | — | `score` |
 | `timeout` | 超时（0 = 不限） | 0 – 10000 ms | 0 |
@@ -1750,17 +1754,268 @@ K-means 把图像量化为 K 种主色，用于色板提取与区域粗分割。
 
 **训练、模型管理与搜索 ROI**：
 
-- 参数面板“训练模板”打开训练对话框，支持匹配点、矩形/多边形/自由画笔排除、恢复画笔、阈值/链长/极性/速度/特征尺度、特征点预览，并可在对话框内直接切换模板。
-- 保存时填写模型名称，模型写入 `data/models/contour/<modelId>.json`，并出现在参数面板“训练模型”下拉中；支持重命名、复制、导入、导出、删除和模板缩略图。
-- 选中模型后节点直接加载该模型；不选模型时按 `asset + 训练参数` 自动建模。
-- 参数面板“ROI”按钮可在预览图上直接框选搜索区域，自动写入 `roiX/Y/W/H` 并切换 `searchMode=roi`。框选时预览自动叠加青色 Sobel 边缘图，工具栏眼睛按钮可手动开关；放大后边缘图提升到源分辨率，ROI 边框在屏幕坐标系绘制并持续显示，便于在高倍率下核对轮廓与搜索范围。
+- 参数面板按 VisionMaster 收口为「特征模型 / 搜索区 / 匹配参数 / 高级参数」：参考模板、当前模型和训练入口都在“特征模型”；搜索区只保留图形 ROI 入口；模板掩膜、搜索区掩膜仅当旧节点已引用时出现在折叠的“兼容旧方案”组。
+- “特征模型 → 训练 / 编辑特征模型”打开训练对话框，支持匹配点、建模 ROI、矩形/多边形/排除画笔、保留画笔、点级擦除、阈值/链长/极性/速度/特征尺度、特征点预览，并可在对话框内直接切换模板。
+- 训练对话框支持掩膜撤销/重做：按钮或 Ctrl+Z / Ctrl+Y（Ctrl+Shift+Z 也可重做），覆盖矩形、多边形、画笔笔迹、建模 ROI、点擦除和清空操作。
+- “建模 ROI”拖拽矩形后自动切到“全部屏蔽”底，只保留矩形内特征点；“点擦除”需先预览特征点，点击要去掉的点后以红圈标记，保存/预览时通过 `maskPoints` 写入掩膜并排除邻域模型点。
+- 训练对话框新增“自动尺度”：按模板短边自动选择最粗金字塔层；开启后速度尺度/特征尺度置灰，适合模板尺寸变化时快速建模。
+- 训练对话框新增“模板掩膜”区：可选择 `kind=mask` 的掩膜资产；支持白底（画笔排除）与全部屏蔽（画笔保留）两种初始状态、显示/隐藏掩膜、把当前“底图+排除区+画笔”合成为黑白掩膜并保存为新的 mask 资产。后端把资产掩膜与手绘排除区做交集后再建模。
+- 保存模型时填写模型名称，模型（v3）写入 `data/models/contour/<modelId>.json`，记录训练参数快照、`maskId`、`maskBase`、`maskDigest`，并出现在参数面板“训练模型”下拉中；支持重命名、复制、导入、导出、删除和模板缩略图。模型 JSON 内嵌 `thumb` / `maskThumb`（base64 PNG），`GET /api/contour/models/{id}/thumb` 返回缩略图；模板资产被删除时，只要命名模型文件仍在，节点仍可继续匹配（`stats.modelSelfContained`）。
+- 选中命名模型后节点直接加载该模型，模板掩膜已固化：参数面板会把“模板掩膜”置灰并提示，切回“自动（按训练参数）”后才能继续用掩膜重建模型。
+- 参数面板“ROI”按钮改为菜单：矩形 / 圆形 / 多边形 / 清除。矩形继续写 `roiX/Y/W/H`；圆形和多边形写入隐藏参数 `roiShapes`（归一化坐标，多个图形取并集），不再需要上传掩膜图片。框选时预览自动叠加青色 Sobel 边缘图；图形搜索区在屏幕坐标系绘制并持续显示。
+- 搜索区支持图形编辑：点“编辑搜索区”后，拖拽图形移动、拖多边形顶点改形状、Delete 删除选中图形、Esc 退出；编辑结果回写 `roiShapes` 并立即重跑。
+- 最终结果会增加二次硬校验：NMS 后按匹配点位置检查矩形 ROI / `roiShapes` / `roiMask`，漂出搜索区的候选会被剔除并计入 `stats.rejectedOutsideRoi`。图形 ROI 与 `roiMask` 存在时顶层粗搜走 CPU（`stats.oclUsed=false`）。
+- `extendThreshold > 0` 时启用边缘延拓：顶层搜索按模板包围盒向图像外扩展，评分按图像内点数归一化，二次校验限制 `outsideRatio ≤ extendThreshold`；匹配点落在图像外的结果会被保留并标记 `truncated=true`。延拓模式强制 CPU 粗搜。
 - 预览支持最高 3200% 缩放、光标锚定滚轮缩放、1:1 原始像素按钮；放大到 400% 以上自动使用像素化渲染，避免小目标被平滑插值糊化；ROI/框选矩形不会随缩放变粗。
 - `minCoverage > 0` 时执行二次校验：位姿下模板点覆盖率不足的目标会被剔除。
 - `mmPerPixel > 0` 时输出物理尺寸字段；`calib=true` 时先用相机标定对输出点去畸变，再换算物理尺寸。也可在匹配前接 `相机去畸变` 节点（读取 `data/calib/camera.json`）。
 - `lineWidth > 0` 时旋转框固定使用该线宽（`draw=false` 时前端叠加层同样生效）；0 = 按目标大小自适应（小目标 1–2 px，大图随宽度增加）。
-- `drawPoints=true` 时结果附带 `points` 坐标数组，并按模板轮廓顺序把匹配点连成折线显示目标轮廓：同一轮廓内两点间距过大（抽稀或该段未匹配）时自动断开，避免跨目标画直线；线宽由 `pointsWidth` 控制。模型 v2 起每个点带轮廓编号（cid），旧版模型没有分组信息时退回离散小十字标记。
+- `drawPoints=true` 时结果附带 `points` 坐标数组，并按模板轮廓顺序把匹配点连成折线显示目标轮廓：同一轮廓内两点间距过大（抽稀或该段未匹配）时自动断开，避免跨目标画直线；线宽由 `pointsWidth` 控制。模型 v2 起每个点带轮廓编号（cid），v3 在此基础上记录训练参数快照与模板掩膜元数据；旧版模型没有分组信息时退回离散小十字标记。
 - 训练/自动建模改为用 `findContours` 提取模板边缘点，点按轮廓顺序存放；匹配评分逻辑不变。
 - `快速匹配` / `高精度匹配` 是同一个轮廓匹配内核的预设入口（快速默认 speed=8、不亚像素、粗角度/位置步长）；`灰度匹配` 复用模板匹配 NCC。
+
+#### 多模板匹配 `multi_contour_match`
+
+对多个模板资产分别建立轮廓模型并逐一匹配，每个模板默认取最优结果，再按分数汇总。对应 VisionMaster 的“全部搜索/多模板”模式。
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `assets` | 模板资产 id 列表，逗号分隔（参数面板为多选） | 空 |
+| `minScore` | 最小匹配分数 | 0.5 |
+| `maxCountPerTemplate` | 每个模板保留的结果数 | 1 |
+| `maxResults` | 汇总后最多输出条数 | 20 |
+| `roiX/roiY/roiW/roiH` | 搜索区百分比矩形 | 全图 |
+| `angleMin/angleMax/angleStep` | 角度范围/步长 | -45/45/2 |
+| `scaleMin/scaleMax/scaleSteps` | 尺度范围/档数 | 1/1/1 |
+| `thresholdMode/contrast` | 阈值类型与手动阈值 | manual/30 |
+| `speed/feature/autoScale` | 金字塔速度/特征尺度、自动尺度 | 4/1/false |
+| `mmPerPixel` | 物理比例 | 0 |
+| `draw` | 绘制每个模板的最优旋转框与标签 | true |
+
+输出：`count`、`hit`、`best`、`bestAsset`、`bestTemplate`、`templateCount`、`templatesMatched`、`templates[]`（逐模板 asset/name/count/best）、`items[]`（在轮廓匹配字段基础上增加 `templateAsset` / `template`，按分数降序）。位姿总线写入排序后的 `items`，`items[0]` 即全局最优。
+
+示例：同一示例场景选择两个模板资产 → `templateCount=2`、`templatesMatched=2`、`best≈0.999`，`items[]` 分别带 `MultiUI-A` / `MultiUI-B` 标签。
+
+#### 条件判定 `condition`
+
+读取上游节点的结果总线，输出 OK/NG。对应 VisionMaster 的“条件检测/逻辑工具”。
+
+- 输入：上游图像（透传并绘制结果）
+- 结果来源：`ctx.results[nodeId]`，即每个节点本帧的 `stats`
+- `source`：数据源节点 id；留空时读取上一个执行节点
+- `field`：结果字段，支持点路径和数组下标，如 `count`、`areaMM2`、`items[0].score`
+- `op`：`gt/ge/lt/le/between/equals/notEquals/regex/contains/expectedCount`
+- `low/high`：数值阈值；`text`：期望字符串或正则
+- 输出：`ok`、`hit`、`value`、`source`、`field`、`reason`
+- 绘制：左上角 OK/NG 色条与判定条件
+- 节点卡片在命中/未命中后显示“判定值 xxx”；结果面板把 `value` 标为“判定值”、`reason` 标为“判定条件”
+- `low/high` 范围是 ±1e9，节点卡片使用数值输入框而不是滑块，避免手柄压住标签
+
+示例：轮廓匹配节点 `n2` → 条件判定 `source=n2`、`field=count`、`op=ge`、`low=20`，命中 20 个目标时 OK，少于 20 个时 NG。
+
+#### 结果输出 `result_output`
+
+把本帧结果总线写入 JSONL 文件或 POST 到 HTTP 接口，作为产线/上位机对接出口。对应 VisionMaster 流程终点的通信/格式化输出。
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `mode` | `jsonFile` / `httpPost` / `both` | `jsonFile` |
+| `target` | 文件路径或 `http://host:port/path` | `data/output/result.jsonl` |
+| `append` | JSONL 追加写；关闭则覆盖 | true |
+| `intervalMs` | 最小输出间隔，0=每帧输出 | 0 |
+| `draw` | 在结果图左上角绘制 `OUTPUT OK/FAIL` | true |
+
+输出 payload：`timestamp`、`node`、`lastResultNode`、`lastResult`、`results`（所有已完成节点的 `stats`）。统计字段：`ok`、`mode`、`target`、`bytes`、`fileOk`/`httpOk`、`fileError`/`httpError`、`lastResultNode`。HTTP 请求为 `POST application/json`，3 秒超时，2xx 视为成功。
+
+示例：灰度面积 `n1` → 结果输出 `mode=jsonFile`，每帧向 `result.jsonl` 追加一行，`lastResult.areaMM2=240`；改为 `httpPost` 指向 `http://127.0.0.1:8900/ingest` 时本机接收端收到相同 JSON。
+
+#### 灰度面积 `gray_area`
+
+按灰度区间统计 ROI 内面积，输出原始面积/占比/连通域；OK/NG 交给 `condition` 节点。
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `rois` | 画布图形 ROI 数组（归一化矩形；`exclude:true` 为屏蔽区；空=用 roiX/Y/W/H） | 空 |
+| `roiX/roiY/roiW/roiH` | 矩形 ROI 百分比（无图形 ROI 时生效） | 全图 |
+| `grayMin/grayMax` | 灰度区间（白=保留）；`grayMin > grayMax` 时统计补集 `[0,grayMax] ∪ [grayMin,255]`，对齐 VisionMaster 像素统计 | 0 / 100 |
+| `openSize` | 开运算去噪核，0=关闭 | 0 |
+| `minArea/maxArea` | 连通域面积筛选；maxArea=0 不限 | 1 / 0 |
+| `mmPerPixel` | 像素尺寸，>0 时输出 mm² | 0 |
+| `judgeEnable` | 启用内置 OK/NG 判定 | false |
+| `judgeField` | 判定字段：`areaPx` / `areaMM2` / `areaRatio` / `count` | `areaMM2` |
+| `judgeOp` | `ge/le/gt/lt/between/outside/eq` | `between` |
+| `judgeLow/judgeHigh` | 判定下限/上限；`between` 时自动排序 | 0 / 0 |
+| `showArea` | 用实心绿色覆盖所有计入面积的像素，完整显示灰度区域 | true |
+| `draw` | 绘制 ROI/连通域/面积 | true |
+
+输出：`areaPx`、`areaMM2`、`areaRatio`、`count`、`items[]`、`matchX`、`matchY`、`ok`、`judgeValue`、`judgeField`、`judgeOp`、`judgeLow`、`judgeHigh`、`judgeReason`、`roiCount`、`maskCount`、`rois[]`、`roiPx`。多 ROI 时 `areaPx/count` 为汇总值，`rois[].areaPx/count/items` 为逐 ROI 结果；`rois[].matchX/matchY` 是该 ROI 内连通域的面积加权中心，顶层 `matchX/matchY` 为所有 ROI 的加权汇总，`mmPerPixel>0` 时附加 `matchXMM/matchYMM`；结果图不再绘制红点，只显示实心绿色区域覆盖与连通域框。启用 `judgeEnable` 后 `hit` 同步为 OK/NG。
+
+示例：白底 640×400，中央 200×120 黑矩形；灰度 0–100，`mmPerPixel=0.1` → `areaPx=24000`、`areaMM2=240`；接 `condition` 判定 `areaMM2 between 230 250` → OK。多 ROI 变体：两个矩形各含 1 个暗块 → `roiCount=2`，`rois[0].areaPx/rois[1].areaPx` 分别输出。
+
+#### 颜色面积 `color_area`
+
+HSV 颜色范围 → 形态学 → 连通域 → 面积/占比，输出原始值。
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `rois` | 画布图形 ROI 数组（归一化矩形；`exclude:true` 为屏蔽区；空=用 roiX/Y/W/H） | 空 |
+| `roiX/roiY/roiW/roiH` | 矩形 ROI 百分比（无图形 ROI 时生效） | 全图 |
+| `hMin/hMax` | 色相范围 0–180；`hMin>hMax` 时按跨 0° 两段处理（红色） | 0 / 10 |
+| `sMin/sMax`、`vMin/vMax` | 饱和度/明度范围 0–255 | 80–255 / 50–255 |
+| `openSize` | 开运算去噪核 | 0 |
+| `minArea/maxArea` | 连通域面积筛选 | 1 / 0 |
+| `mmPerPixel` | 像素尺寸，>0 时输出 mm² | 0 |
+| `judgeEnable` | 启用内置 OK/NG 判定 | false |
+| `judgeField` | 判定字段：`areaPx` / `areaMM2` / `areaRatio` / `count` | `areaMM2` |
+| `judgeOp` | `ge/le/gt/lt/between/outside/eq` | `between` |
+| `judgeLow/judgeHigh` | 判定下限/上限 | 0 / 0 |
+| `showArea` | 用实心绿色覆盖所有计入面积的像素 | true |
+
+输出：`areaPx`、`areaMM2`、`areaRatio`、`count`、`items[]`、`matchX`、`matchY`、`ok`、`judgeValue`、`judgeField`、`judgeOp`、`judgeLow`、`judgeHigh`、`judgeReason`、`hsv`、`roiCount`、`maskCount`、`rois[]`、`roiPx`。多 ROI 时面积为汇总值，逐 ROI 结果在 `rois[]`；屏蔽区从每个 ROI 的掩膜中排除。`matchX/matchY` 与灰度面积一致，为颜色区域的面积加权中心；结果图不再绘制红点。启用判定后 `hit` 同步为 OK/NG。
+
+示例：浅灰底红/绿/蓝/黄四个直径 60 px 圆；内置 `颜色面积·红/绿/蓝/黄` 四个单色示例，每个后接 `条件判定`（`areaMM2 between 27 30`）；`颜色面积·四色` 用四个 color_area 节点串联，并接四个条件判定节点。每个彩色圆约 2909 px / 29.09 mm²，内置判定和条件判定均 OK。另有 `颜色面积·黑/白`：浅灰底黑圆和白圆，黑用 `H 0–180, S 0–255, V 0–50`，白用 `H 0–180, S 0–40, V 220–255`，各约 2820 px / 28.2 mm²，同样各接条件判定节点。
+
+#### 灰度比对 `gray_compare`
+
+当前图与参考图在 ROI 内做灰度/结构比对。
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `reference` | 参考图资产 id（标准件） | 必填 |
+| `rois` | 画布图形 ROI 数组（归一化矩形；`exclude:true` 为屏蔽区；空=用 roiX/Y/W/H） | 空 |
+| `roiX/roiY/roiW/roiH` | 矩形 ROI 百分比（无图形 ROI 时生效） | 全图 |
+| `diffThreshold` | 像素差二值化阈值 | 10 |
+| `judgeEnable` | 启用内置 OK/NG 判定 | false |
+| `judgeField` | `ssim` / `diffRatio` / `meanAbsDiff` / `histCorr` / `meanDiff` | `ssim` |
+| `judgeOp` | `ge/le/gt/lt/between/outside/eq` | `ge` |
+| `judgeLow/judgeHigh` | 判定下限/上限 | 0 / 0 |
+| `draw` | 绘制 ROI 与指标 | true |
+
+输出：`mean`、`std`、`refMean`、`refStd`、`meanDiff`、`meanAbsDiff`、`histCorr`、`ssim`、`diffRatio`、`ok`、`judgeValue`、`judgeReason`、`roiCount`、`maskCount`、`rois[]`、`roiPx`。多 ROI 时指标按有效面积加权汇总，逐 ROI 指标在 `rois[]`；均值/直方图/SSIM 均按屏蔽区掩膜计算。
+
+示例：标准件灰度 128；当前件 ROI 内有暗污；实测 `meanDiff≈-8.6`、`ssim≈0.952`；内置判定 `ssim ge 0.90` → OK（相似度在公差内），低于阈值则 NG。灰度模板匹配请用 `gray_match`，不要和本工具混用。
+
+#### 颜色有无 `color_presence`
+
+HSV 颜色范围 → 面积占比 → present/absent。
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `rois` | 画布图形 ROI 数组（归一化矩形；`exclude:true` 为屏蔽区；空=用 roiX/Y/W/H） | 空 |
+| `roiX/roiY/roiW/roiH` | 矩形 ROI 百分比（无图形 ROI 时生效） | 全图 |
+| `hMin/hMax`、`sMin/sMax`、`vMin/vMax` | HSV 范围 | 绿色 35–85 |
+| `ratioMin` | 最小颜色占比 % | 3 |
+| `openSize` | 开运算去噪核 | 0 |
+
+输出：`present`、`hit`、`ok`、`judgeValue`、`judgeField`、`judgeOp`、`judgeLow`、`judgeReason`、`ratio`、`areaPx`、`roiCount`、`maskCount`、`rois[]`、`roiPx`。多 ROI 时 `present` 要求每个 ROI 都满足 `ratioMin`，逐 ROI 结果在 `rois[]`；占比以扣除屏蔽区后的有效面积为分母。`ok/hit` 与 `present` 同步。
+
+示例：灰底绿色端盖；ROI 内绿色占比 6.9% → `present=true`、OK；换成红色端盖 → 0% → `present=false`、NG。
+
+#### 斑点计数 `blob_count`
+
+ROI → 单/双阈值/Otsu/自适应 → 形态学 → 轮廓 → 面积/周长/圆形度筛选 → 计数与逐目标结果。
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `rois` | 画布图形 ROI 数组（归一化矩形；`exclude:true` 为屏蔽区；空=用 roiX/Y/W/H） | 空 |
+| `roiX/roiY/roiW/roiH` | 矩形 ROI 百分比（无图形 ROI 时生效） | 全图 |
+| `method` | `otsu` / `adaptive` / `fixed` / `dual` | `otsu` |
+| `low/high` | 固定阈值 / 双阈值上下限 | 128 / 255 |
+| `invert` | 反相（暗目标计数时通常开） | false |
+| `minArea/maxArea` | 面积筛选；maxArea=0 不限 | 50 / 500000 |
+| `minPerimeter/maxPerimeter` | 周长筛选，0=不限 | 0 / 0 |
+| `minCircularity/maxCircularity` | 圆形度筛选 0–1 | 0 / 1 |
+| `openSize` | 开运算去噪核 | 3 |
+| `maxCount` | 最多标注个数 | 50 |
+| `judgeEnable` | 启用内置 OK/NG 判定 | false |
+| `judgeField` | `count` / `totalArea` / `meanArea` | `count` |
+| `judgeOp` | `ge/le/gt/lt/between/outside/eq` | `eq` |
+| `judgeLow/judgeHigh` | 判定下限/上限 | 0 / 0 |
+
+输出：`count`、`components`、`totalArea`、`meanArea`、`items[]`（area/perimeter/circularity/cx/cy/bbox/roi）、`ok`、`judgeValue`、`judgeReason`、`roiCount`、`maskCount`、`rois[]`、`roiPx`。多 ROI 时汇总计数，逐 ROI 结果在 `rois[]`，`items[].roi` 标识所属 ROI。
+
+示例：白底 12 个黑点 + 1 个 3px 噪点；Otsu + 反相 + 面积 100–2000 + 圆形度 >0.7 → count=12；内置判定 `count eq 12` → OK。
+
+#### 特征有无 `feature_presence`
+
+轮廓匹配 → 命中个数 → present/missing，用于判断 logo、连接器、零件特征是否存在。
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `asset` | 参考模板资产 | 必填 |
+| `roiX/roiY/roiW/roiH` | 矩形搜索 ROI | 全图 |
+| `minScore` | 匹配分数阈值 | 0.6 |
+| `expectedCount` | 期望命中个数 | 1 |
+| `angleMin/angleMax/angleStep` | 角度范围/步长 | -180/180/4 |
+| `scaleMin/scaleMax/scaleSteps` | 尺度范围/档数 | 1/1/1 |
+
+输出：`present`、`hit`、`ok`、`judgeValue`、`judgeField`、`judgeOp`、`judgeLow`、`judgeReason`、`count`、`expectedCount`、`bestScore`、`items[]`。
+
+示例：3 个零件，2 个有 logo、1 个缺失；`expectedCount=3` → count=2、present=false、ok=false；`hit` 同步为 NG。
+
+#### 宽度测量 `width_measure`
+
+卡尺线 → 1D 灰度扫描（可多线平均）→ 边缘极性/阈值 → 边缘配对 → 亚像素宽度。
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `x1Pct/y1Pct/x2Pct/y2Pct` | 卡尺起点/终点百分比 | 20/50 → 80/50 |
+| `caliperWidth` | 卡尺宽度（垂直方向平均线数） | 5 |
+| `polarity` | `any` / `darkToLight` / `lightToDark` | any |
+| `edgeThreshold` | 边缘梯度阈值 | 20 |
+| `subpixel` | 抛物线亚像素 | true |
+| `mmPerPixel` | 像素尺寸，>0 时输出 mm | 0 |
+| `judgeEnable` | 启用内置 OK/NG 判定 | false |
+| `judgeField` | `widthMM` / `widthPx` | `widthMM` |
+| `judgeOp` | `ge/le/gt/lt/between/outside/eq` | `between` |
+| `judgeLow/judgeHigh` | 判定下限/上限 | 0 / 0 |
+
+输出：`widthPx`、`widthMM`、`ok`、`judgeValue`、`judgeReason`、`edge1/edge2`、`edges[]`、`centerX/centerY`、`angle`。
+
+示例：深色底中央 80px 白色竖条；卡尺 30%→70% 水平线，`mmPerPixel=0.1` → widthPx≈79.9、widthMM≈7.99；内置判定 `between 7.9 8.1` → OK，`hit` 同步为 OK。
+
+#### 读码识别 `code_read`
+
+QR 多码 + 一维条码读取，输出文本、码型、外接框；支持内置期望个数/文本判定。
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `roiX/roiY/roiW/roiH` | 矩形 ROI 百分比 | 全图 |
+| `qr` | 启用 QR（`QRCodeDetector::detectAndDecodeMulti`，支持多码） | true |
+| `barcode` | 启用一维条码（`barcode::BarcodeDetector`） | true |
+| `judgeEnable` | 启用内置判定 | false |
+| `expectedCount` | 期望码数（0=不限） | 0 |
+| `expectedText` | 期望文本（空=不限） | 空 |
+| `textMatch` | 文本比较：`equals/contains/regex` | contains |
+| `draw` | 绘制码框与文本 | true |
+
+输出：`count`、`hit`、`ok`、`judgeValue`、`judgeReason`、`qr`、`barcode`、`codes[]`（text/type/points/bbox）。
+
+**码型支持**：OpenCV 的 `BarcodeDetector` 支持 EAN-8/EAN-13/UPC-A/UPC-E；Code128/Code39/DataMatrix 当前版本不支持，需要接 ZXing 等外部解码器。
+
+示例：标签上有 QR `SN-0001` 和 EAN-13 `5901234123457` → count=2、qr=1、barcode=1；内置 `judgeEnable=true`、`expectedCount=2` → OK；也可用 `condition` 判定 `codes[0].text equals SN-0001`。
+
+#### 字符识别 `ocr`
+
+固定 Hershey 字库模板 OCR：二值化 → 连通域分割 → 字符归一化 → 模板匹配（Jaccard）。
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `roiX/roiY/roiW/roiH` | 矩形 ROI 百分比 | 全图 |
+| `polarity` | `darkOnLight`（暗字亮底）/ `lightOnDark` | darkOnLight |
+| `threshold` | 二值阈值，0=Otsu | 0 |
+| `minConfidence` | 最小 Jaccard 置信度，低于则输出 `?`；启用判定时也作为置信度门槛 | 0.45 |
+| `minArea` | 最小字符连通面积 | 10 |
+| `judgeEnable` | 启用内置文本/置信度判定 | false |
+| `expectedText` | 期望文本（空=不限） | 空 |
+| `textMatch` | 文本比较：`equals/contains/regex` | equals |
+| `draw` | 绘制字符框与识别文本 | true |
+
+输出：`text`、`count`、`confidence`、`chars[]`（char/confidence/bbox）、`ok`、`judgeValue`、`judgeReason`、`hit`。
+
+**限制**：当前只识别内置 Hershey 字体（0-9、A-Z），适合固定印刷字体的第一版；复杂背景/多字体需要后续接 Tesseract/PaddleOCR 或字符训练。
+
+示例：白底黑字 `A1B2C3` → text=`A1B2C3`、6 个字符、平均置信度约 0.92；内置 `judgeEnable=true`、`expectedText=A1B2C3`、`textMatch=equals` → OK；也可接 `condition` 判定 `text equals A1B2C3`。
 
 #### 灰度匹配 `gray_match`
 
@@ -2118,7 +2373,7 @@ cur = tmp;                       // 串到下一级
 |---|---|---|---|
 | `edge_pipeline` 边缘提取 | 灰度 → 高斯(可选) → Canny → 闭运算(可选) | blur、low、high、close、iterations | 6.7 ms / 12.5 ms(带连接) |
 | `binarize_clean` 二值化清理 | 阈值(Otsu/自适应/固定) → 开运算 → 闭运算 | method、openSize、closeSize、value、blockSize、invert | 10 ms |
-| `blob_count` 颗粒计数 | 阈值 → 开运算 → 连通域 → 面积筛选 → 编号 | minArea、maxArea、openSize、method、invert、maxCount | 61 ms（1566 连通域） |
+| `blob_count` 斑点计数 | ROI（可多个）→ 单/双阈值 → 开运算 → 轮廓 → 面积/周长/圆形度筛选 → 编号 | rois、roiX/Y/W/H、method、low/high、invert、minArea、maxArea、minPerimeter、maxPerimeter、minCircularity、maxCircularity、openSize、maxCount | 61 ms（1566 连通域，旧参数） |
 | `enhance_auto` 自动增强 | CLAHE → 自动伽马 → USM 锐化 | clip、amount、gamma(0=自动)、tile | 58 ms（γ=0.536） |
 | `shape_locate` 形状定位 | 阈值 → 轮廓 → 最小外接矩形/圆 → 面积筛选 | kind(rect/circle)、minArea、maxArea、prep、maxCount | 21 ms |
 | `code_scan` 码识别 | 二维码 + ArUco 双检测 | qr、aruco、dict | 409 ms |
