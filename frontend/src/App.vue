@@ -405,6 +405,15 @@ const colorAreaJudge = (source = 'n2') => ({
   params: { source, field: 'areaMM2', op: 'between', low: 27, high: 30, draw: true }
 })
 
+// 颜色有无示例：同一张多色场景上，用不同 ROI + HSV 范围分别检测六种颜色。
+const colorPresenceDemo = (key, name, roi, hsv, sampleKey = 'colorpresence-multi') => ({
+  key, sampleKey, noGray: true, noTemplate: true,
+  name, op: 'color_presence',
+  params: { ...roi, ...hsv, ratioMin: 3.0, openSize: 0, draw: true },
+  chain: [{ op: 'condition', params: { source: 'n2', field: 'present',
+            op: 'equals', low: 1, draw: true } }]
+})
+
 const DEMO_SCHEMES = [
   { key: 'template',   name: '模板匹配',   op: 'template_match',
     params: { method: 'ccoeff', threshold: 0.6, maxCount: 5, scaleMin: 0.8, scaleMax: 1.2, scaleSteps: 9, draw: true } },
@@ -564,10 +573,32 @@ const DEMO_SCHEMES = [
     chain: [{ op: 'condition', params: { source: 'n2', field: 'diffRatio',
               op: 'le', low: 0.05, draw: true } }] },
   { key: 'color_presence', sampleKey: 'colorpresence', noGray: true, noTemplate: true,
-    name: '颜色有无', op: 'color_presence',
+    name: '颜色有无·绿盖', op: 'color_presence',
     params: { roiX: 34, roiY: 25, roiW: 32, roiH: 50,
               hMin: 35, hMax: 85, sMin: 120, sMax: 255, vMin: 50, vMax: 255,
               ratioMin: 3.0, openSize: 0, draw: true } },
+  colorPresenceDemo('color_presence_red', '颜色有无·红',
+    { roiX: 11, roiY: 18, roiW: 12, roiH: 19 },
+    { hMin: 170, hMax: 10, sMin: 120, sMax: 255, vMin: 80, vMax: 255 }),
+  colorPresenceDemo('color_presence_green', '颜色有无·绿',
+    { roiX: 33, roiY: 18, roiW: 12, roiH: 19 },
+    { hMin: 35, hMax: 85, sMin: 80, sMax: 255, vMin: 50, vMax: 255 }),
+  colorPresenceDemo('color_presence_blue', '颜色有无·蓝',
+    { roiX: 55, roiY: 18, roiW: 12, roiH: 19 },
+    { hMin: 100, hMax: 130, sMin: 80, sMax: 255, vMin: 50, vMax: 255 }),
+  colorPresenceDemo('color_presence_yellow', '颜色有无·黄',
+    { roiX: 77, roiY: 18, roiW: 12, roiH: 19 },
+    { hMin: 20, hMax: 35, sMin: 100, sMax: 255, vMin: 100, vMax: 255 }),
+  colorPresenceDemo('color_presence_black', '颜色有无·黑',
+    { roiX: 22, roiY: 63, roiW: 12, roiH: 19 },
+    { hMin: 0, hMax: 180, sMin: 0, sMax: 255, vMin: 0, vMax: 50 }),
+  colorPresenceDemo('color_presence_white', '颜色有无·白',
+    { roiX: 66, roiY: 63, roiW: 12, roiH: 19 },
+    { hMin: 0, hMax: 180, sMin: 0, sMax: 40, vMin: 220, vMax: 255 }),
+  colorPresenceDemo('color_presence_missing_blue', '颜色有无·缺蓝',
+    { roiX: 55, roiY: 18, roiW: 12, roiH: 19 },
+    { hMin: 100, hMax: 130, sMin: 80, sMax: 255, vMin: 50, vMax: 255 },
+    'colorpresence-missing'),
   { key: 'blob_count', sampleKey: 'blobcount', noGray: true, noTemplate: true,
     name: '斑点计数', op: 'blob_count',
     params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100,

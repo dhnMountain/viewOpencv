@@ -271,6 +271,27 @@ color_presence = Image.new("RGB", (W, H), (120, 120, 120))
 ImageDraw.Draw(color_presence).ellipse([290, 170, 349, 229], fill=(0, 200, 0))
 save_scene("colorpresence", color_presence)
 
+# 颜色有无（多色）：灰底红/绿/蓝/黄/黑/白六个色块
+presence_colors = {
+    "red": (110, 110, (255, 0, 0)),
+    "green": (250, 110, (0, 200, 0)),
+    "blue": (390, 110, (0, 0, 255)),
+    "yellow": (530, 110, (255, 220, 0)),
+    "black": (180, 290, (0, 0, 0)),
+    "white": (460, 290, (255, 255, 255)),
+}
+presence_multi = Image.new("RGB", (W, H), (180, 180, 180))
+pmd = ImageDraw.Draw(presence_multi)
+for cx, cy, color in presence_colors.values():
+    pmd.ellipse([cx - 28, cy - 28, cx + 28, cy + 28], fill=color)
+save_scene("colorpresence-multi", presence_multi)
+
+# 缺蓝色：蓝位只剩灰底，用于 NG 示例
+presence_missing = presence_multi.copy()
+pmd = ImageDraw.Draw(presence_missing)
+pmd.ellipse([390 - 30, 110 - 30, 390 + 30, 110 + 30], fill=(180, 180, 180))
+save_scene("colorpresence-missing", presence_missing)
+
 
 # ---------------- 斑点计数 / 特征有无 / 宽度测量示例（M3） ----------------
 # 斑点计数：白底 12 个黑点 + 1 个噪点

@@ -1922,7 +1922,11 @@ HSV 颜色范围 → 面积占比 → present/absent。
 
 输出：`present`、`hit`、`ok`、`judgeValue`、`judgeField`、`judgeOp`、`judgeLow`、`judgeReason`、`ratio`、`areaPx`、`roiCount`、`maskCount`、`rois[]`、`roiPx`。多 ROI 时 `present` 要求每个 ROI 都满足 `ratioMin`，逐 ROI 结果在 `rois[]`；占比以扣除屏蔽区后的有效面积为分母。`ok/hit` 与 `present` 同步。
 
-示例：灰底绿色端盖；ROI 内绿色占比 6.9% → `present=true`、OK；换成红色端盖 → 0% → `present=false`、NG。
+示例：
+
+- 灰底绿色端盖；ROI 内绿色占比 6.9% → `present=true`、OK；换成红色端盖 → 0% → NG。
+- 多色场景：灰底红/绿/蓝/黄/黑/白六个圆斑；六个示例分别使用对应 ROI + HSV 范围，颜色占比均约 43.6%、`present=true`、OK。
+- 缺蓝场景：蓝色 ROI 内占比 0%、`present=false`、NG；黑/白分别用 `V≤50` 和 `S≤40 && V≥220`。
 
 #### 斑点计数 `blob_count`
 

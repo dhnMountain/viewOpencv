@@ -709,7 +709,15 @@ ROI 边框估计背景 Lab
 
 VM/HALCON 对应语义：HALCON `check_difference` 使用 `DiffLowerBound/DiffUpperBound/GrayOffset` 输出差异区域；`compare_variation_model` 使用 `AbsThreshold/VarThreshold` 输出差异点。本实现采用同类“参考图 + ROI + 差异阈值 + 差异区域/点”的流程，位置修正建议在上游用 `pose_align`/`gray_match` 完成。
 
-### 12.12 后续（P3 剩余）
+### 12.12 颜色有无多色示例（2026-12-06）
+
+- 新增 `ex-colorpresence-multi-scene.png`：灰底红/绿/蓝/黄/黑/白六个圆斑。
+- 新增 6 个单色示例：分别使用对应 ROI + HSV 范围，面积占比约 43.6%，`present=true`，各接条件判定。
+- 新增 `ex-colorpresence-missing-scene.png`：缺蓝色圆斑；「颜色有无·缺蓝」在蓝色 ROI 内占比 0%，NG。
+- 黑/白仍用 S/V 约束：黑 `V≤50`，白 `S≤40 && V≥220`；背景灰色不会误判。
+- 原「颜色有无·绿盖」示例保留，兼容旧样本。
+
+### 12.13 后续（P3 剩余）
 
 - 卡尺/ROI 位置跟随（读取 `ctx.poses` 做坐标变换）。
 - 相机标定接入 mm 当量（当前仍手动 `mmPerPixel`）。
