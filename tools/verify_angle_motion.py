@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""生成并验证角度定位 360° 运动示例（360 帧旋转直角件）。
+"""生成并验证角度定位 360° 运动示例（直边 / 角平分线）。
 
 流程：
-  1. POST /api/examples/angle-motion，后端生成 360 帧 1280x800 PNG + 10fps MP4；
-  2. 用 test_measure.exe 对每帧执行 angle_locate（自动直线 + 360° 有向角）；
+  1. POST /api/examples/{angle|bisector}-motion，后端生成 360 帧 1280x800 PNG + 10fps MP4；
+  2. 用 test_measure.exe 对每帧执行 angle_locate（自动直线/自动双线 + 360° 有向角）；
   3. 与 ground_truth.json 对比，输出最大/平均角度误差（按 360° 循环误差）。
 
 用法（先启动后端，建议用测试端口）：
   python tools/verify_angle_motion.py --url http://127.0.0.1:8899 \
-      --exe build_verify/bin/test_measure.exe
+      --exe build_verify/bin/test_measure.exe --example angle
+  python tools/verify_angle_motion.py --example bisector
 """
 import argparse
 import json
@@ -18,17 +19,26 @@ import sys
 import urllib.request
 from pathlib import Path
 
-PARAMS = {
-    "mode": "single", "searchMode": "auto",
+COMMON = {
+    "searchMode": "auto",
     "autoMinLengthPx": 300, "autoHoughThreshold": 100, "autoMaxGapPx": 20,
     "caliperCount": 24, "caliperLengthPx": 40, "caliperWidth": 3, "filterSize": 3,
     "polarity": "any", "edgeSelect": "nearest",
     "edgeThreshold": 50, "minEdgeScore": 0, "subpixel": True,
     "fitMethod": "robust", "maxResidualPx": 2, "minInliers": 8,
-    "outlierReject": True, "outputMode": "lineA", "angleRange": "360",
-    "angleOffset": 0, "direction": False,
-    "originMode": "lineMidpoint", "frameW": 0, "frameH": 0,
+    "outlierReject": True, "angleRange": "360",
+    "angleOffset": 0, "direction": False, "frameW": 0, "frameH": 0,
     "judgeEnable": False, "draw": False,
+}
+PARAMS = {
+    "angle": dict(COMMON, mode="single", outputMode="lineA",
+                  originMode="lineMidpoint"),
+    "bisector": dict(COMMON, mode="two_line", outputMode="bisector",
+                     bisectorSide="bright", originMode="intersection"),
+}
+ENDPOINTS = {
+    "angle": "/api/examples/angle-motion",
+    "bisector": "/api/examples/bisector-motion",
 }
 
 
@@ -45,8 +55,8 @@ def post_json(url, path, body):
         return json.loads(f.read().decode("utf-8"))
 
 
-def run_one(exe, image):
-    p = subprocess.run([str(exe), str(image), "angle_locate", json.dumps(PARAMS)],
+def run_one(exe, image, params):
+    p = subprocess.run([str(exe), str(image), "angle_locate", json.dumps(params)],
                        capture_output=True, text=True, encoding="utf-8")
     m = re.search(r"\{.*\}", p.stdout, re.S)
     if not m:
@@ -58,6 +68,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://127.0.0.1:8899")
     ap.add_argument("--exe", default="build/bin/test_measure.exe")
+    ap.add_argument("--example", choices=["angle", "bisector"], default="angle")
     ap.add_argument("--max-error", type=float, default=0.2,
                     help="最大允许角度误差（度）")
     args = ap.parse_args()
@@ -71,8 +82,8 @@ def main():
             print(f"找不到 test_measure.exe: {args.exe}", file=sys.stderr)
             return 2
 
-    print("生成 360 帧 + 10fps 视频 …")
-    gen = post_json(args.url, "/api/examples/angle-motion", {})
+    print(f"生成 360 帧 + 10fps 视频（{args.example}）…")
+    gen = post_json(args.url, ENDPOINTS[args.example], {})
     if not gen.get("ok"):
         print("生成失败:", gen, file=sys.stderr)
         return 2
@@ -86,7 +97,7 @@ def main():
 
     rows, fails = [], []
     for fr in truth["frames"]:
-        st, err = run_one(exe, frames_dir / fr["file"])
+        st, err = run_one(exe, frames_dir / fr["file"], PARAMS[args.example])
         if st is None or not st.get("hit"):
             fails.append((fr["file"], fr["angle"],
                           None if st is None else st.get("error", "no hit")))

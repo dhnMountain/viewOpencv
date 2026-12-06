@@ -2264,7 +2264,8 @@ VisionMaster 高精度/特征匹配的简化入口：底层复用 `feature_match
 |---|---|
 | `searchMode=caliper`、`single` | 单条基线拟合一条直线，输出直线角度 |
 | `searchMode=caliper`、`two_line` | 两条基线各拟合一条直线，可输出 A/B 角度、夹角、角平分线 |
-| `searchMode=auto` | 自动找画面中最长直边；用边缘亮侧定向，输出 0~360° 有向角（仅单线） |
+| `searchMode=auto`、`single` | 自动找画面中最长直边；用边缘亮侧定向，输出 0~360° 有向角 |
+| `searchMode=auto`、`two_line` | 自动找两条不同方向的最长直线；配合 `bisector` 输出 0~360° 角平分线 |
 
 | 参数 | 说明 | 默认 |
 |---|---|---|
@@ -2278,6 +2279,7 @@ VisionMaster 高精度/特征匹配的简化入口：底层复用 `feature_match
 | `subpixel` | 亚像素边缘 | true |
 | `fitMethod` / `maxResidualPx` / `minInliers` / `outlierReject` | L2/Huber/鲁棒拟合、最大残差、最少内点、剔除离群点 | `robust` / 1.5 / 6 / true |
 | `outputMode` | 输出角度：`lineA` / `lineB` / `included` / `bisector` | `lineA` |
+| `bisectorSide` | 自动双线的角平分线取侧：`bright` 取亮区内的平分线 / `dark` 取暗区 | `bright` |
 | `angleRange` / `angleOffset` / `direction` | 角度范围 `signed` (-180~180) / `unsigned` (0~180) / `360` (0~360)、补偿角、反向 | `signed` / 0 / false |
 | `originMode` / `originX` / `originY` | 原点：拟合线中点 / 两线交点 / 自定义百分比 | `lineMidpoint` / 50 / 50 |
 | `frameW` / `frameH` | 位姿参考框，0 = 图像尺寸；供位置修正使用 | 0 |
@@ -2290,7 +2292,11 @@ VisionMaster 高精度/特征匹配的简化入口：底层复用 `feature_match
 
 示例：直边 `-18.00°`、RMS `0.09px`、20/20 内点；V 形槽夹角 `79.61°`、角平分线 `-90.00°`、32/32 内点。
 
-运动视频示例：`POST /api/examples/angle-motion` 每次生成 360 帧 1280×800 旋转直角件 PNG（`data/sequences/angle_motion_360`）和 10fps MP4（`data/videos`），并写入逐帧 `ground_truth.json`。内置「角度定位·旋转直角件」使用 `searchMode=auto`，实测 360/360 帧命中，最大误差 `0.0202°`、平均 `0.0058°`、RMS ≤`0.0961px`；`tools/verify_angle_motion.py` 可逐帧运行 `test_measure` 并与真值对比。
+运动视频示例：
+
+- `POST /api/examples/angle-motion`：每次生成 360 帧 1280×800 旋转直角件 PNG（`data/sequences/angle_motion_360`）和 10fps MP4（`data/videos`），逐帧 `ground_truth.json`。内置「角度定位·旋转直角件」使用 `searchMode=auto`、`mode=single`，实测 360/360 帧命中，最大误差 `0.0202°`、平均 `0.0058°`、RMS ≤`0.0961px`。
+- `POST /api/examples/bisector-motion`：每次生成 360 帧 1280×800 的 90° 亮楔形整周旋转 PNG（`data/sequences/bisector_motion_360`）和 10fps MP4。内置「角度定位·旋转角平分线」使用 `searchMode=auto`、`mode=two_line`、`outputMode=bisector`、`bisectorSide=bright`，实测 360/360 帧命中，最大误差 `0.0173°`、平均 `0.0060°`、RMS ≤`0.1132px`、48/48 内点。
+- `tools/verify_angle_motion.py --example angle|bisector` 可逐帧运行 `test_measure` 并与真值对比。
 
 #### 标定转换 `calib_transform`
 

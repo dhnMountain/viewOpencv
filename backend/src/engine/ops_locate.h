@@ -115,6 +115,8 @@ public:
                          mkBool("outlierReject", "剔除离群点", true),
                          mkEnum("outputMode", "输出角度",
                                 {"lineA", "lineB", "included", "bisector"}, "lineA", true),
+                         mkEnum("bisectorSide", "平分线取侧",
+                                {"bright", "dark"}, "bright"),
                          mkEnum("angleRange", "角度范围",
                                 {"signed", "unsigned", "360"}, "signed", true),
                          mkFloat("angleOffset", "角度补偿 °", -180.0, 180.0, 0.0, 1.0),
@@ -164,6 +166,7 @@ public:
         minInliers_ = pInt(p, "minInliers", 6, 3, 256);
         outlierReject_ = pBool(p, "outlierReject", true);
         outputMode_ = pStr(p, "outputMode", "lineA");
+        bisectorSide_ = pStr(p, "bisectorSide", "bright");
         angleRange_ = pStr(p, "angleRange", "signed");
         angleOffset_ = pNum(p, "angleOffset", 0.0, -180.0, 180.0);
         direction_ = pBool(p, "direction", false);
@@ -199,12 +202,14 @@ public:
         FitLine lineA, lineB;
         std::string err;
         const bool autoMode = (searchMode_ == "auto");
+        const bool twoLine = (mode_ == "two_line");
         if (autoMode) {
-            if (mode_ == "two_line") {
-                fail(in, out, stats, "自动搜索暂只支持单线模式");
-                return;
-            }
-            if (!fitAutoLine(gray, lineA, err)) {
+            if (twoLine) {
+                if (!fitAutoTwoLines(gray, lineA, lineB, err)) {
+                    fail(in, out, stats, "自动双线: " + err);
+                    return;
+                }
+            } else if (!fitAutoLine(gray, lineA, err)) {
                 fail(in, out, stats, "自动直线: " + err);
                 return;
             }
@@ -212,17 +217,30 @@ public:
             fail(in, out, stats, "基线 A: " + err);
             return;
         }
-        const bool twoLine = !autoMode && (mode_ == "two_line");
-        if (twoLine && !fitFromBaseline(gray, aB, bB, lineB, err)) {
+        if (!autoMode && twoLine && !fitFromBaseline(gray, aB, bB, lineB, err)) {
             fail(in, out, stats, "基线 B: " + err);
             return;
         }
+
+        cv::Point2f origin;
+        bool hasIntersection = false;
+        cv::Point2f intersection;
+        if (twoLine) hasIntersection = intersectLines(lineA, lineB, intersection);
 
         const double angleA = lineA.angle;
         const double angleB = twoLine ? lineB.angle : angleA;
         const double included = twoLine
             ? std::abs(normalizePoseAngle(angleA - angleB)) : 0.0;
-        const double bisector = twoLine ? bisectorAngle(lineA, lineB) : angleA;
+        double bisector = angleA;
+        if (twoLine) {
+            if (autoMode) {
+                const cv::Point2f vertex = hasIntersection
+                    ? intersection : (lineA.mid + lineB.mid) * 0.5f;
+                bisector = insideBisector(gray, lineA, lineB, vertex);
+            } else {
+                bisector = bisectorAngle(lineA, lineB);
+            }
+        }
 
         std::string outMode = outputMode_;
         if (!twoLine) outMode = "lineA";
@@ -238,17 +256,11 @@ public:
             ? angle360
             : ((angleRange_ == "unsigned") ? normalizeAxisAngle(selected) : selected);
 
-        cv::Point2f origin;
-        bool hasIntersection = false;
-        cv::Point2f intersection;
-        if (twoLine) hasIntersection = intersectLines(lineA, lineB, intersection);
         if (originMode_ == "intersection" && twoLine && hasIntersection) {
             origin = intersection;
         } else if (originMode_ == "custom") {
             origin = cv::Point2f(in.cols * static_cast<float>(originX_ / 100.0),
                                  in.rows * static_cast<float>(originY_ / 100.0));
-        } else if (twoLine && hasIntersection && originMode_ == "intersection") {
-            origin = intersection;
         } else {
             origin = lineA.mid;
         }
@@ -502,31 +514,36 @@ private:
         l.angle = std::atan2(l.dir.y, l.dir.x) * 180.0 / CV_PI;
     }
 
-    bool fitAutoLine(const cv::Mat& gray, FitLine& out, std::string& err) const {
+    bool houghSegments(const cv::Mat& gray, std::vector<cv::Vec4i>& lines,
+                       int threshold, int minLength) const {
         cv::Mat edges;
         const int high = std::clamp(edgeThreshold_, 10, 255);
         cv::Canny(gray, edges, std::max(5, high / 2), high, 3);
-        std::vector<cv::Vec4i> lines;
         cv::HoughLinesP(edges, lines, 1.0, CV_PI / 180.0,
-                        autoHoughThreshold_, autoMinLength_, autoMaxGap_);
-        if (lines.empty()) {
-            err = "未找到直线";
-            return false;
-        }
-        int best = -1;
-        double bestLen = -1.0;
-        for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
-            const double len = std::hypot(lines[i][2] - lines[i][0],
-                                          lines[i][3] - lines[i][1]);
-            if (len > bestLen) { bestLen = len; best = i; }
-        }
-        if (best < 0 || bestLen < 10.0) { err = "直线太短"; return false; }
-        const cv::Point2f a(static_cast<float>(lines[best][0]),
-                            static_cast<float>(lines[best][1]));
-        const cv::Point2f b(static_cast<float>(lines[best][2]),
-                            static_cast<float>(lines[best][3]));
+                        threshold, minLength, autoMaxGap_);
+        return !lines.empty();
+    }
+
+    bool houghSegments(const cv::Mat& gray, std::vector<cv::Vec4i>& lines) const {
+        return houghSegments(gray, lines, autoHoughThreshold_, autoMinLength_);
+    }
+
+    static double segmentLength(const cv::Vec4i& l) {
+        return std::hypot(l[2] - l[0], l[3] - l[1]);
+    }
+
+    static cv::Point2f unitVec(cv::Point2f v) {
+        const float n = std::hypot(v.x, v.y);
+        return n > 1e-6f ? v * (1.0f / n) : cv::Point2f(1.0f, 0.0f);
+    }
+
+    // Hough 直线端点 → 多卡尺精修 → 鲁棒拟合。失败时回退到 Hough 端点。
+    bool refineSegment(const cv::Mat& gray, const cv::Point2f& a,
+                       const cv::Point2f& b, FitLine& out, std::string& err) const {
         const cv::Point2f delta = b - a;
-        const cv::Point2f baseUnit = delta * (1.0f / static_cast<float>(bestLen));
+        const float len = std::hypot(delta.x, delta.y);
+        if (len < 10.0f) { err = "直线太短"; return false; }
+        const cv::Point2f baseUnit = delta * (1.0f / len);
         const cv::Point2f normal(-baseUnit.y, baseUnit.x);
         const float half = static_cast<float>(caliperLength_) * 0.5f;
         const int wantSign = signOfPolarity(polarity_);
@@ -548,7 +565,6 @@ private:
                            outlierReject_, out, err);
         }
         if (!ok) {
-            // Hough 端点回退：仍可用，但精度低于精修结果。
             out.p1 = a;
             out.p2 = b;
             out.dir = baseUnit;
@@ -561,8 +577,116 @@ private:
             out.ok = true;
             err.clear();
         }
+        return true;
+    }
+
+    bool fitAutoLine(const cv::Mat& gray, FitLine& out, std::string& err) const {
+        std::vector<cv::Vec4i> lines;
+        if (!houghSegments(gray, lines)) { err = "未找到直线"; return false; }
+        int best = -1;
+        double bestLen = -1.0;
+        for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
+            const double len = segmentLength(lines[i]);
+            if (len > bestLen) { bestLen = len; best = i; }
+        }
+        if (best < 0 || bestLen < 10.0) { err = "直线太短"; return false; }
+        const cv::Point2f a(static_cast<float>(lines[best][0]),
+                            static_cast<float>(lines[best][1]));
+        const cv::Point2f b(static_cast<float>(lines[best][2]),
+                            static_cast<float>(lines[best][3]));
+        if (!refineSegment(gray, a, b, out, err)) return false;
         orientToBright(gray, out);
         return true;
+    }
+
+    // 自动双线：最长线 + 与其夹角至少 15° 的最长线；用于角平分线场景。
+    bool fitAutoTwoLines(const cv::Mat& gray, FitLine& aLine, FitLine& bLine,
+                         std::string& err) const {
+        std::vector<cv::Vec4i> lines;
+        int ia = -1, ib = -1;
+        auto pickPair = [&]() -> bool {
+            ia = ib = -1;
+            double lenA = -1.0;
+            for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
+                const double len = segmentLength(lines[i]);
+                if (len > lenA) { lenA = len; ia = i; }
+            }
+            if (ia < 0) return false;
+            const double angA = normalizeAxisAngle(
+                std::atan2(lines[ia][3] - lines[ia][1],
+                           lines[ia][2] - lines[ia][0]) * 180.0 / CV_PI);
+            double lenB = -1.0;
+            for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
+                if (i == ia) continue;
+                const double len = segmentLength(lines[i]);
+                if (len < 20.0) continue;
+                const double ang = normalizeAxisAngle(
+                    std::atan2(lines[i][3] - lines[i][1],
+                               lines[i][2] - lines[i][0]) * 180.0 / CV_PI);
+                double diff = std::abs(normalizeAxisAngle(angA - ang));
+                diff = std::min(diff, 180.0 - diff);
+                if (diff < 15.0) continue;
+                if (len > lenB) { lenB = len; ib = i; }
+            }
+            return ib >= 0;
+        };
+
+        if (!houghSegments(gray, lines) || !pickPair()) {
+            // 接近水平/垂直时一条边可能只是弱响应；降低阈值/线长再试一次。
+            lines.clear();
+            if (!houghSegments(gray, lines,
+                               std::max(5, autoHoughThreshold_ * 2 / 3),
+                               std::max(20, autoMinLength_ * 2 / 3)) ||
+                !pickPair()) {
+                err = "未找到第二条不同方向的直线";
+                return false;
+            }
+        }
+        const cv::Point2f a1(static_cast<float>(lines[ia][0]),
+                             static_cast<float>(lines[ia][1]));
+        const cv::Point2f a2(static_cast<float>(lines[ia][2]),
+                             static_cast<float>(lines[ia][3]));
+        const cv::Point2f b1(static_cast<float>(lines[ib][0]),
+                             static_cast<float>(lines[ib][1]));
+        const cv::Point2f b2(static_cast<float>(lines[ib][2]),
+                             static_cast<float>(lines[ib][3]));
+        if (!refineSegment(gray, a1, a2, aLine, err)) return false;
+        if (!refineSegment(gray, b1, b2, bLine, err)) return false;
+        orientToBright(gray, aLine);
+        orientToBright(gray, bLine);
+        return true;
+    }
+
+    // 在两条线的两个角平分线中，选指向亮侧/暗侧的那一条；返回 0~360 有向角。
+    double insideBisector(const cv::Mat& gray, const FitLine& a, const FitLine& b,
+                          const cv::Point2f& vertex) const {
+        const cv::Point2f da = unitVec(a.dir);
+        const cv::Point2f db = unitVec(b.dir);
+        cv::Point2f c1 = unitVec(da + db);
+        cv::Point2f c2 = unitVec(da - db);
+        if (std::hypot(da.x + db.x, da.y + db.y) < 1e-4f ||
+            std::hypot(da.x - db.x, da.y - db.y) < 1e-4f) {
+            c1 = unitVec(cv::Point2f(-da.y, da.x));
+            c2 = cv::Point2f(-c1.x, -c1.y);
+        }
+        // 平分线是一条直线，有 ± 两个方向；四条候选里只有一条真正指向
+        // 亮区/暗区内部。逐条采样，选最亮/最暗的方向，避免 180° 选反。
+        const bool wantDark = (bisectorSide_ == "dark");
+        const std::vector<cv::Point2f> candidates = {
+            c1, cv::Point2f(-c1.x, -c1.y), c2, cv::Point2f(-c2.x, -c2.y)};
+        cv::Point2f best = c1;
+        float bestValue = wantDark ? 1e9f : -1e9f;
+        bool found = false;
+        for (const auto& c : candidates) {
+            float v = 0.0f;
+            if (!bilinearGray(gray, vertex + c * 30.0f, v)) continue;
+            if (!found || (wantDark ? v < bestValue : v > bestValue)) {
+                best = c;
+                bestValue = v;
+                found = true;
+            }
+        }
+        return std::atan2(best.y, best.x) * 180.0 / CV_PI;
     }
 
     bool fitFromBaseline(const cv::Mat& gray, const cv::Point2f& a,
@@ -688,6 +812,7 @@ private:
     int minInliers_ = 6;
     bool outlierReject_ = true;
     std::string outputMode_ = "lineA";
+    std::string bisectorSide_ = "bright";
     std::string angleRange_ = "signed";
     double angleOffset_ = 0.0;
     bool direction_ = false;
