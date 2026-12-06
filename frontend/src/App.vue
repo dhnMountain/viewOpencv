@@ -589,12 +589,15 @@ const DEMO_SCHEMES = [
               judgeLow: 4, judgeHigh: 4,
               draw: true, drawPoints: true, drawCenter: false,
               drawAngle: true, drawIndex: true },
-    hint: '每次生成 360 帧、10fps：每帧 4 个不规则四边形，角度和位置各不相同，期望匹配 4 个',
+    hint: '每次生成 360 帧、10fps：每帧 4 个不规则四边形，期望匹配 4 个；需先在「手动4点标定图」保存 manual_demo，机器人输出第 1 个目标的标定世界坐标',
     chain: [
       { op: 'condition', params: { source: 'n2', field: 'count',
               op: 'expectedCount', low: 4, draw: true } },
+      { op: 'calib_transform', params: {
+              calibId: 'manual_demo', poseSource: 'n2', poseIndex: 0,
+              flipX: false, flipY: false, angleOffset: 0, draw: true } },
       { op: 'robot_output', params: {
-              poseSource: 'n2', gateSource: 'n3', poseIndex: 0,
+              poseSource: 'n4', gateSource: 'n3', poseIndex: 0,
               format: 'json', angleMode: '360', angleOffset: 0,
               requireOk: true, draw: true } }
     ] },
