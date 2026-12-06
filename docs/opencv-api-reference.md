@@ -1679,7 +1679,7 @@ K-means 把图像量化为 K 种主色，用于色板提取与区域粗分割。
 
 | 参数 | 说明 | 取值 / 范围 | 默认 |
 |---|---|---|---|
-| `asset` | 模板资产 id（从模板库选择） | — | 空 |
+| `asset` | 模板资产 id（从样本库·模板选择） | — | 空 |
 | `method` | 匹配方法 | `ccoeff` / `ccorr` / `sqdiff` | `ccoeff` |
 | `threshold` | 相似度阈值 | 0.0 – 1.0 | 0.7 |
 | `maxCount` | 最多命中数 | 1 – 50 | 5 |
@@ -1961,7 +1961,12 @@ ROI → 单/双阈值/Otsu/自适应 → 形态学 → 轮廓 → 面积/周长/
 |---|---|---|
 | `x1Pct/y1Pct/x2Pct/y2Pct` | 卡尺起点/终点百分比 | 20/50 → 80/50 |
 | `caliperWidth` | 卡尺宽度（垂直方向平均线数） | 5 |
-| `polarity` | `any` / `darkToLight` / `lightToDark` | any |
+| `filterSize` | 沿扫描方向的一维高斯滤波尺寸 | 3 |
+| `polarity` | 起始边缘极性 `any` / `darkToLight` / `lightToDark` | any |
+| `pairMode` | `first/last/widest/narrowest/strongest/weakest/nearest` | first |
+| `idealWidthPx` | 理想宽度（nearest 用） | 0 |
+| `widthTolPx` | 允许宽度偏差（>0 时过滤候选对） | 0 |
+| `minEdgeScore` | 最小边缘分数（两条边缘强度的较小值） | 0 |
 | `edgeThreshold` | 边缘梯度阈值 | 20 |
 | `subpixel` | 抛物线亚像素 | true |
 | `mmPerPixel` | 像素尺寸，>0 时输出 mm | 0 |
@@ -1970,9 +1975,166 @@ ROI → 单/双阈值/Otsu/自适应 → 形态学 → 轮廓 → 面积/周长/
 | `judgeOp` | `ge/le/gt/lt/between/outside/eq` | `between` |
 | `judgeLow/judgeHigh` | 判定下限/上限 | 0 / 0 |
 
-输出：`widthPx`、`widthMM`、`ok`、`judgeValue`、`judgeReason`、`edge1/edge2`、`edges[]`、`centerX/centerY`、`angle`。
+输出：`widthPx`、`widthMM`、`ok`、`judgeValue`、`judgeReason`、`edge1/edge2`、`edgeScore`、`candidateCount`、`edges[]`、`pairs[]`、`centerX/centerY`、`angle`。
 
 示例：深色底中央 80px 白色竖条；卡尺 30%→70% 水平线，`mmPerPixel=0.1` → widthPx≈79.9、widthMM≈7.99；内置判定 `between 7.9 8.1` → OK，`hit` 同步为 OK。
+
+#### 间距/节距 `spacing_measure`
+
+一根卡尺跨过整排目标，检测多组边缘对，输出宽度、间隙和中心距（节距）。
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `x1Pct/y1Pct/x2Pct/y2Pct` | 卡尺线端点 | 5/50 → 95/50 |
+| `caliperWidth` | 卡尺宽度 | 5 |
+| `filterSize` | 一维滤波 | 3 |
+| `polarity` | 起始边缘极性 | any |
+| `pairMode` | `all/first/last/widest/narrowest/strongest/weakest/nearest/farthest` | all |
+| `idealWidthPx` / `widthTolPx` | 理想引脚宽度 / 允许偏差 | 0 / 0 |
+| `minEdgeScore` | 最小边缘分数 | 0 |
+| `maxResults` | 最大边缘对数 | 16 |
+| `expectedCount` | 期望数量（0=不检查） | 0 |
+| `edgeThreshold` / `subpixel` | 边缘阈值 / 亚像素 | 20 / true |
+| `mmPerPixel` | 像素当量 | 0 |
+| `judgeField` | `count/pitchMeanMM/pitchMinMM/pitchMaxMM/pitchRangeMM/widthMeanMM/widthMeanPx/gapMeanMM` | pitchMeanMM |
+| `judgeEnable/judgeOp/judgeLow/judgeHigh` | 内置判定 | false |
+
+输出：`count`、`pairs[]/items[]`（每对 width/center/score/gapToPrev/pitchToPrev）、`widthsPx/MM[]`、`gapsPx/MM[]`、`pitchesPx/MM[]`、`pitchMean/Min/Max/Range/Std`、`widthMean/Min/Max`、`gapMean`、`spanPx/MM`、`countOk`、`ok`、`hit`。
+
+节距定义：`pitch = 相邻边缘对中心距`；`gap = 相邻边缘对边到边间隙`。两者同时输出。
+
+示例：8 根白色竖条，宽 24 px、间隙 36 px、节距 60 px，`mmPerPixel=0.1` → count=8、widthMeanMM=2.40、pitchMeanMM=6.00、pitchRangeMM≈0.003、OK；缺第 4 根针时 count=7、pitchMaxMM=12.0、countOk=false、NG。
+
+#### 线序检测 `color_sequence`
+
+ROI 背景估计 → Lab 前景分割 → 连通域 → HSV 颜色分类 → 按 X/Y 排序 → 与期望序列比较。
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `roiX/roiY/roiW/roiH` 或 `rois` | 检测 ROI / 多 ROI + 屏蔽区 | 全图 |
+| `orientation` | `leftToRight/rightToLeft/topToBottom/bottomToTop` | leftToRight |
+| `expectedSequence` | 期望颜色序列，如 `红,绿,蓝,黄,黑,白` | 红,绿,蓝,黄,黑,白 |
+| `minArea` / `maxArea` | 线芯面积范围（maxArea=0 不限） | 100 / 0 |
+| `maxCount` | 最大线芯数 | 16 |
+| `bgTolerance` | 背景 Lab 距离阈值 | 25 |
+| `openSize` | 形态学开闭尺寸（0=关闭） | 3 |
+| `minConfidence` | 颜色置信度下限 | 0.4 |
+| `colorMode` | `preset` 预设色 / `custom` 自定义范围 | preset |
+| `customColors` | 自定义颜色 JSON 数组（code/label/hMin/hMax/sMin/sMax/vMin/vMax） | 示例棕色 |
+| `judgeEnable` | 启用序列 OK/NG 判定 | true |
+
+输出：`sequence`、`sequenceCodes`、`expected`、`count`、`match`、`firstMismatch`、`mismatchCount`、`missingCount`、`extraCount`、`detectedCount`、`items[]`（code/color/center/bbox/confidence/expectedColor/ok）、`ok`、`hit`。
+
+支持颜色：红、橙、黄、绿、青、蓝、紫、黑、白、灰；英文/缩写别名也支持。第一版假设线芯之间有背景间隔；粘连、强反光、复杂背景需要后续加分水岭/颜色训练。
+
+示例：红绿蓝黄黑白 6 根线芯 → match=true、OK；黄/蓝互换 → firstMismatch=2、mismatchCount=2、NG。
+
+#### 线线测量 `line_line_measure`
+
+订阅上游 `fit_line` / `hough_lines` 的结果总线，对两条直线做几何测量。`lineIndex=-1` 表示取最长直线；`lines[]` 按长度降序排列。
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `lineSourceA/lineSourceB` | 直线来源节点 id，需在上游执行 | 空 |
+| `lineIndexA/lineIndexB` | 直线序号，-1=最长 | -1 |
+| `mmPerPixel` | 像素当量 | 0 |
+| `judgeField` | `distanceMM/distancePx/angleDiff` | distanceMM |
+| `judgeEnable/judgeOp/judgeLow/judgeHigh` | 内置判定 | false |
+
+输出：`lineA/lineB`、`angleA/angleB`、`angleDiff`、`distancePx/MM`（四条端点到另一条直线的平均距离）、`minDistancePx/MM`（有限线段最小距离）、`absoluteDistancePx/MM`、`intersectionX/Y`、`parallel`、`centerX/Y`、`ok`、`hit`。
+
+示例：槽的两条边由 `hough_lines` 检出，`lineIndexA=0/lineIndexB=1` → distancePx=80、distanceMM=8.00、angleDiff=0、OK。
+
+#### 平行线测量 `parallel_line_measure`
+
+在 ROI 内 Canny + HoughLinesP 自动找一对平行边，适合槽宽、缝宽、平行边距。
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `roiX/roiY/roiW/roiH` 或 `rois` | 检测 ROI / 多 ROI + 屏蔽区 | 全图 |
+| `angleTolerance` | 两条线允许角度差 ° | 5 |
+| `minLength` | 最短直线 px | 80 |
+| `houghThreshold` / `maxGap` | 霍夫阈值 / 最大间隔 | 60 / 10 |
+| `cannyLow/cannyHigh` | Canny 阈值 | 50 / 150 |
+| `blurSize` | 高斯模糊尺寸（0=关闭） | 3 |
+| `minDistancePx/maxDistancePx` | 线间距范围（max=0 不限） | 2 / 0 |
+| `mmPerPixel` | 像素当量 | 0 |
+| `judgeField` | `distanceMM/distancePx/angleDiff` | distanceMM |
+
+输出：`lineA/lineB`、`angleA/angleB`、`angleDiff`、`distancePx/MM`、`distanceMin/MaxPx/MM`、`parallelismPx/MM`（四端点距离极差）、`centerX/Y`、`houghCount`、`pairCandidateCount`、`ok`、`hit`。
+
+示例：白底黑槽，槽宽 80 px、`mmPerPixel=0.1` → 8.00 mm、angleDiff=0、parallelism≈0、OK；槽宽 84 px → 8.40 mm → NG。
+
+#### 线圆测量 `line_circle_measure`
+
+订阅一条直线和一个圆，输出圆心到直线的垂距与垂足。
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `lineSource/lineIndex` | 直线来源 / 序号（-1=最长） | 空 / -1 |
+| `circleSource/circleIndex` | 圆来源 / 序号（-1=最大） | 空 / -1 |
+| `mmPerPixel` | 像素当量 | 0 |
+| `judgeField` | `distanceMM/distancePx` | distanceMM |
+
+输出：`lineA`、`circle`、`distancePx/MM`、`intersectionX/Y`（垂足）、`centerX/Y`、`radius/diameter`、`ok`、`hit`。
+
+示例：黑底两个白圆 + 一条白线；`hough_lines → min_circle → line_circle_measure`，圆到线距离 13.25 mm、OK。
+
+#### 圆圆测量 `circle_circle_measure`
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `circleSourceA/B` | 两个圆来源节点 | 空 |
+| `circleIndexA/B` | 圆序号（-1=最大） | -1 |
+| `mmPerPixel` | 像素当量 | 0 |
+| `judgeField` | `centerDistanceMM/Px`、`edgeGapMM/Px`、`radiusDiffMM/Px` | centerDistanceMM |
+
+输出：`circleA/circleB`、`centerDistancePx/MM`、`radiusDiffPx/MM`、`edgeGapPx/MM`（圆心距 − 两半径）、`intersect`、`centerX/Y`、`ok`、`hit`。
+
+#### 点线测量 `point_line_measure`
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `pointSource/pointIndex` | 点来源 / 序号 | 空 / 0 |
+| `lineSource/lineIndex` | 直线来源 / 序号（-1=最长） | 空 / -1 |
+| `mmPerPixel` | 像素当量 | 0 |
+| `judgeField` | `distanceMM/distancePx` | distanceMM |
+
+输出：`point`、`lineA`、`distancePx/MM`、`side`（直线侧别）、`intersectionX/Y`（垂足）、`ok`、`hit`。
+
+#### 点点测量 `point_point_measure`
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `pointSourceA/B` | 两个点来源节点 | 空 |
+| `pointIndexA/B` | 点序号 | 0 |
+| `mmPerPixel` | 像素当量 | 0 |
+| `judgeField` | `distanceMM/distancePx` | distanceMM |
+
+输出：`pointA/pointB`、`distancePx/MM`、`dx/dy`、`angle`、`centerX/Y`、`ok`、`hit`。
+
+点来源读取顺序：`points[]` → `items[]`（centerX/Y、cx/cy、x/y）→ `circles[]` → 顶层 `centerX/centerY`。
+
+#### 多卡尺阵列 `caliper_array`
+
+沿一条基线均匀放置 N 个卡尺，每个卡尺按固定角度扫描一个目标。
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `x1Pct/y1Pct/x2Pct/y2Pct` | 阵列基线端点 | 10/50 → 90/50 |
+| `count` | 卡尺数量 | 8 |
+| `caliperAngle` | 卡尺扫描角度 ° | 0 |
+| `caliperLengthPx` | 单个卡尺长度 px | 48 |
+| `caliperWidth/filterSize` | 卡尺宽度 / 一维滤波 | 3 / 1 |
+| `polarity/pairMode` | 起始极性 / 边缘对模式 | any / nearest |
+| `idealWidthPx/widthTolPx/minEdgeScore` | 理想宽度 / 偏差 / 最小边缘分数 | 0 / 0 / 0 |
+| `expectedCount` | 期望有效卡尺数 | 0 |
+| `mmPerPixel` | 像素当量 | 0 |
+| `judgeField` | `count/widthMeanMM/widthMinMM/widthMaxMM/widthRangeMM/pitchMeanMM/...` | widthMeanMM |
+
+输出：`arrayCount`、`count`（有效卡尺数）、`items[]`（逐卡尺宽度/边缘/中心/评分）、`widthsPx/MM[]`、`widthMean/Min/Max/Range`、`pitchMeanPx/MM`、`spanPx/MM`、`countOk`、`ok`、`hit`。
+
+示例：8 根 PIN，基线沿 PIN 中心、卡尺角度 0°，实测 8/8、均宽 2.39 mm、节距 6.00 mm、OK。
 
 #### 读码识别 `code_read`
 

@@ -112,8 +112,31 @@ public:
                          accentColor(), 2, cv::LINE_AA);
             }
         }
+
+        std::vector<json> lineItems;
+        lineItems.reserve(lines.size());
+        for (const auto& l : lines) {
+            const double dx = static_cast<double>(l[2] - l[0]);
+            const double dy = static_cast<double>(l[3] - l[1]);
+            double angle = std::atan2(dy, dx) * 180.0 / CV_PI;
+            if (angle < 0.0) angle += 180.0;
+            if (angle >= 180.0) angle -= 180.0;
+            const double len = std::hypot(dx, dy);
+            lineItems.push_back({{"x1", l[0]}, {"y1", l[1]},
+                                 {"x2", l[2]}, {"y2", l[3]},
+                                 {"angle", angle}, {"length", len},
+                                 {"score", len}});
+        }
+        // 最长优先，便于下游按 index=0/1 选择两条主直线。
+        std::sort(lineItems.begin(), lineItems.end(),
+                  [](const json& a, const json& b) {
+                      return a.value("length", 0.0) > b.value("length", 0.0);
+                  });
+        for (size_t i = 0; i < lineItems.size(); ++i)
+            lineItems[i]["index"] = static_cast<int>(i);
         out = canvas;
         stats["count"] = static_cast<int>(lines.size());
+        stats["lines"] = std::move(lineItems);
     }
 
 private:
@@ -151,18 +174,25 @@ public:
         std::vector<cv::Vec3f> circles;
         cv::HoughCircles(denoised, circles, cv::HOUGH_GRADIENT, 1, minDist_,
                          param1_, param2_, minRadius_, maxRadius_);
+        std::sort(circles.begin(), circles.end(),
+                  [](const cv::Vec3f& a, const cv::Vec3f& b) { return a[2] > b[2]; });
 
         cv::Mat canvas = asBGR(in);
-        if (draw_) {
-            for (const auto& c : circles) {
-                cv::Point center(cvRound(c[0]), cvRound(c[1]));
-                int radius = cvRound(c[2]);
+        json circleItems = json::array();
+        for (size_t i = 0; i < circles.size(); ++i) {
+            const auto& c = circles[i];
+            cv::Point center(cvRound(c[0]), cvRound(c[1]));
+            const int radius = cvRound(c[2]);
+            if (draw_) {
                 cv::circle(canvas, center, radius, accentColor(), 2, cv::LINE_AA);
                 cv::circle(canvas, center, 2, cv::Scalar(0, 0, 255), -1, cv::LINE_AA);
             }
+            circleItems.push_back({{"index", static_cast<int>(i)},
+                                   {"cx", c[0]}, {"cy", c[1]}, {"r", c[2]}});
         }
         out = canvas;
         stats["count"] = static_cast<int>(circles.size());
+        stats["circles"] = std::move(circleItems);
     }
 
 private:

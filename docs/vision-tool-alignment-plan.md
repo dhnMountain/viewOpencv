@@ -86,7 +86,7 @@ VisionMaster 的视觉工具基本都遵循同一套结构：
 |---|---|---|---|---|---|
 | A1 | 延拓阈值 | 目标在图像边缘被截断时，允许缺失一定比例的特征仍匹配 | 缺失 | 增加参数；评分时把投影到图像外的模型点按可缺失处理 | 1 天 |
 | A2 | 搜索区图形编辑 | ROI 可选中、移动、改顶点、删除 | 只能追加/全部清除 | 增加图形选中、拖拽移动、顶点编辑、单个删除 | 2 天 |
-| A3 | 建模 ROI + 模板编辑器 | 源图上画矩形/圆形/多边形建模区域；撤销、擦除轮廓点、清空区域 | 模板库仅矩形框选/上传；无撤销/点擦除 | 已完成矩形建模 ROI、撤销/重做、点级擦除、清空；圆形/多边形可用掩膜工具替代 | ✅ |
+| A3 | 建模 ROI + 模板编辑器 | 源图上画矩形/圆形/多边形建模区域；撤销、擦除轮廓点、清空区域 | 样本库仅矩形框选/上传；无撤销/点擦除 | 已完成矩形建模 ROI、撤销/重做、点级擦除、清空；圆形/多边形可用掩膜工具替代 | ✅ |
 | A4 | 参数对齐 | 尺度模式自动/手动；阈值类型自动/模板/手动；轮廓使能 | 速度/特征尺度手动；阈值 manual/auto；绘制匹配点 | 已完成自动尺度、模板阈值（`template`）、轮廓使能开关 | ✅ |
 | A5 | 全部搜索模式 | 对多个已创建模板逐一匹配，输出最优 | 单模板单模型 | 已完成 `multi_contour_match`：多选模板、逐模板最优、按分数汇总 | ✅ |
 | A6 | 模型自包含/方案导出 | 模型、参数、搜索区随方案保存 | 模型 JSON + 节点参数；缩略图依赖模板资产 | 已完成：模型内嵌 thumb/maskThumb、资产缺失仍可匹配；方案导出 v2 内嵌引用资产与模型，导入自动重建并改写 id | ✅ |
@@ -551,3 +551,123 @@ VisionMaster 的视觉工具基本都遵循同一套结构：
 - CSDN：海康 VisionMaster 快速匹配/测量模块笔记
 - PLCJS：海康 VisionMaster 之模板匹配（轮廓匹配）
 - VisionMaster 常用工具入门（测量/识别/读码）
+
+## 12. 宽度/节距/线序补充（2026-12-06）
+
+### 12.1 工具边界
+
+VM 的“宽度”不是单一工具：单宽度用卡尺边缘对，多引脚宽度/间距/节距用间距检测，槽宽用平行线查找；线序检测属于颜色识别 + 排序，不是宽度测量。本项目按这个边界拆成：
+
+| 节点 | 对应 VM | 职责 |
+|---|---|---|
+| `width_measure` v2 | 卡尺·边缘对 | 单宽度、线宽、间隙 |
+| `spacing_measure` | 间距检测 | 多边缘对、宽度、间隙、节距、数量 |
+| `color_sequence` | 颜色识别 + 排序 | 线序、缺线、错位 |
+| `parallel_line_measure` / `line_line_measure` | 平行线/线线测量 | P2 后续 |
+
+### 12.2 卡尺公共内核
+
+新增 `backend/src/engine/measure_common.h`：
+
+- 沿卡尺线法线平均采样，支持 `caliperWidth`；
+- 一维 `filterSize` 高斯平滑；
+- 梯度局部极大值 + 抛物线亚像素；
+- 候选边缘对（极性相反、宽度约束、最小边缘分数）；
+- 非重叠边缘对选择（加权区间调度）；
+- `first/last/widest/narrowest/strongest/weakest/nearest/farthest/all` 选择；
+- 统一绘制卡尺带、边缘、边缘对和节距箭头。
+
+`width_measure` 新增参数：`filterSize`、`pairMode`、`idealWidthPx`、`widthTolPx`、`minEdgeScore`；原参数和输出保持兼容。
+
+### 12.3 `spacing_measure`
+
+参数：卡尺线端点、`caliperWidth`、`filterSize`、`polarity`、9 种 `pairMode`、`idealWidthPx`、`widthTolPx`、`minEdgeScore`、`maxResults`、`expectedCount`、`edgeThreshold`、`subpixel`、`mmPerPixel`、`judge*`、`draw`。
+
+输出：
+
+- `count`
+- `pairs[]` / `items[]`：`widthPx/MM`、`centerX/Y`、`score`、`gapToPrev`、`pitchToPrev`
+- `widthsPx/MM[]`、`gapsPx/MM[]`、`pitchesPx/MM[]`
+- `pitchMean/Min/Max/Range/Std`
+- `widthMean/Min/Max`、`gapMean`、`spanPx/MM`
+- `countOk`、`ok`、`hit`、`judgeValue`、`judgeReason`
+
+节距定义：`pitch = 相邻边缘对中心距`；同时输出 `gap = 相邻边缘对边到边间隙`，避免混淆。
+
+示例：
+
+- `ex-pitchmeasure-scene.png`：8 根白色竖条，宽 24 px、间隙 36 px、节距 60 px；`mmPerPixel=0.1`。
+- 实测 `count=8`、`widthMeanMM=2.40`、`pitchMeanMM=6.00`、`pitchRangeMM≈0.003`、OK。
+- `ex-pitchmeasure-ng-scene.png`：缺第 4 根针，实测 `count=7`、`pitchMaxMM=12.0`、`countOk=false`、NG。
+
+### 12.4 `color_sequence`
+
+参数：`rois`/矩形 ROI、`orientation`、`expectedSequence`、`minArea`、`maxArea`、`maxCount`、`bgTolerance`、`openSize`、`minConfidence`、`judgeEnable`、`draw`。
+
+流程：
+
+```text
+ROI 边框估计背景 Lab
+  → 逐像素 Lab 距离阈值得到前景
+  → 形态学开闭
+  → 连通域 + 面积过滤
+  → 连通域平均 HSV 分类（红/橙/黄/绿/青/蓝/紫/黑/白/灰）
+  → 按 X/Y 排序
+  → 期望序列比较
+```
+
+输出：`sequence`、`sequenceCodes`、`expected`、`count`、`match`、`firstMismatch`、`mismatchCount`、`missingCount`、`extraCount`、`detectedCount`、`items[]`。
+
+示例：
+
+- `ex-linesequence-scene.png`：红/绿/蓝/黄/黑/白 6 根线芯；实测 `match=true`、OK。
+- `ex-linesequence-ng-scene.png`：黄/蓝互换；实测 `firstMismatch=2`、`mismatchCount=2`、NG。
+
+限制：第一版假设线芯之间有背景间隔；线芯粘连、强反光、复杂背景需要后续加分水岭/实例分割或颜色训练。
+
+### 12.5 前端
+
+- 新增 `spacing_measure` / `color_sequence` 图标。
+- `color_sequence` 复用矩形 ROI/屏蔽区编辑器。
+- `width_measure` / `spacing_measure` 在预览图上叠加卡尺带、边缘刻度和边缘对。
+- 节点卡片显示节距均值/极差、实际颜色序列和错位位置。
+- 新增「间距/节距」「间距/节距·缺针」「线序检测」「线序检测·错位」四个内置示例。
+
+### 12.6 验收
+
+| 项目 | 实测 | 结果 |
+|---|---|---|
+| 宽度测量回归 | 80 px 白条 79.95 px / 7.99 mm | OK |
+| 间距/节距 8 针 | count=8，宽 2.40 mm，节距 6.00 mm，极差 0.003 mm | OK |
+| 间距/节距 缺针 | count=7，pitchMax 12.0 mm，countOk=false | NG |
+| 线序 正常 | 红绿蓝黄黑白，match=true | OK |
+| 线序 错位 | 第 3 位不匹配，mismatch=2 | NG |
+
+### 12.7 P2 几何测量（2026-12-06 完成）
+
+- `fit_line` / `hough_lines` 统一输出按长度降序的 `lines[]`，包含 `x1/y1/x2/y2/angle/length`；`fit_line` 额外输出 `residual`。
+- `hough_circles` 输出 `circles[]`。
+- `line_line_measure`：订阅 `lineSourceA/B`，按 `lineIndex`（-1=最长）取两条直线，输出平均距离、有限线段最小距离、夹角、交点、平行标志。
+- `parallel_line_measure`：ROI 内 Canny + HoughLinesP 自动配对平行边，输出槽宽、角度差、四端点距离极差（平行度）。
+- 前端 `line_line_measure` 的直线来源改为节点下拉；`parallel_line_measure` 复用矩形 ROI/屏蔽区编辑器。
+- 示例：平行线测量 80 px/8.00 mm OK、84 px/8.40 mm NG；线线测量用 `hough_lines → line_line_measure` 验证结果总线，80 px/8.00 mm OK。
+
+### 12.8 P3 几何测量族与多卡尺（2026-12-06 完成）
+
+- `min_circle` / `hough_circles` 输出按半径降序的 `circles[]`。
+- `line_circle_measure`：圆心到直线垂距、垂足、半径/直径。
+- `circle_circle_measure`：圆心距、半径差、边缘间隙、相交标志。
+- `point_line_measure`：点到线距离、垂足、侧别。
+- `point_point_measure`：两点距离、ΔX/ΔY、角度。
+- 点来源支持 `points[]`、`items[]`、`circles[]` 和顶层中心字段。
+- `caliper_array`：沿基线均匀放置 N 个卡尺，输出逐卡尺宽度、均宽/极差、阵列节距、数量判定；实测 8 针均宽 2.39 mm、节距 6.00 mm、OK。
+- 示例：「线圆测量」「多卡尺阵列」；`line_circle_measure` 用 `hough_lines → min_circle → line_circle_measure` 验证结果总线。
+- 新增 `tools/test_measure.cpp` 和 `test_measure` CMake 目标，用于单图测量算子回归。
+
+### 12.9 后续（P3 剩余）
+
+- 卡尺/ROI 位置跟随（读取 `ctx.poses` 做坐标变换）。
+- 相机标定接入 mm 当量（当前仍手动 `mmPerPixel`）。
+- 线芯粘连分割（分水岭/实例分割）。
+- 颜色训练/DL 颜色分类（本轮已完成 `colorMode=custom + customColors` 自定义 HSV 范围和标签，未做学习型颜色模型）。
+- 更完整的自动回归测试。

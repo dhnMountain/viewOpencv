@@ -26,7 +26,14 @@ const srcMeta = computed(() => {
 // 轮廓匹配按 VisionMaster 的信息结构收口：一个特征模型 + 一个搜索区。
 // 模板掩膜/搜索区掩膜属于兼容旧方案的资产，只在节点已引用时出现在折叠组里。
 const CONTOUR_LEGACY_KEYS = new Set(['mask', 'roiMask'])
-const ROI_TOOL_OPS = new Set(['gray_area', 'color_area', 'gray_compare', 'color_presence', 'blob_count'])
+const ROI_TOOL_OPS = new Set(['gray_area', 'color_area', 'gray_compare', 'color_presence', 'blob_count', 'color_sequence', 'parallel_line_measure'])
+const LINE_SOURCE_OPS = new Set(['fit_line', 'hough_lines'])
+const CIRCLE_SOURCE_OPS = new Set(['hough_circles', 'min_circle'])
+const POINT_SOURCE_OPS = new Set([
+  'blob_count', 'min_area_rect', 'min_circle', 'hough_circles',
+  'contour_match', 'fast_match', 'high_precision_match', 'template_match',
+  'shape_match', 'feature_presence'
+])
 const ROI_PERCENT_KEYS = new Set(['roiX', 'roiY', 'roiW', 'roiH'])
 
 const groups = computed(() => {
@@ -165,6 +172,27 @@ const conditionSources = computed(() => {
     .filter(n => n.id !== node.value.id && n.type !== 'source')
     .map(n => ({ id: n.id, title: n.data.title || n.data.op }))
 })
+
+// 几何测量的来源下拉：按字段前缀区分直线/圆/点，并按算子能力过滤。
+function geometrySourceKind(p) {
+  if (!p || !p.key) return ''
+  if (p.key.startsWith('lineSource')) return 'line'
+  if (p.key.startsWith('circleSource')) return 'circle'
+  if (p.key.startsWith('pointSource')) return 'point'
+  return ''
+}
+function isGeometrySourceField(p) {
+  return !!node.value && !!geometrySourceKind(p)
+}
+function geometrySources(kind) {
+  if (!node.value) return []
+  const allowed = kind === 'line' ? LINE_SOURCE_OPS
+    : kind === 'circle' ? CIRCLE_SOURCE_OPS : POINT_SOURCE_OPS
+  return nodes.value
+    .filter(n => n.id !== node.value.id && n.type !== 'source' &&
+                 allowed.has(n.data.op))
+    .map(n => ({ id: n.id, title: n.data.title || n.data.op }))
+}
 
 const contourModels = ref([])
 const modelFile = ref(null)
@@ -327,9 +355,35 @@ const LABELS = {
   judgeValue: '判定值', judgeReason: '判定条件', judgeField: '判定字段',
   judgeOp: '判定方式', judgeLow: '判定下限', judgeHigh: '判定上限',
   judgeEnabled: '判定启用', expectedCount: '期望个数', expectedText: '期望文本',
-  textMatch: '文本比较'
+  textMatch: '文本比较',
+  widthPx: '宽度 px', widthMM: '宽度 mm', edgeScore: '边缘分数',
+  pitchMeanMM: '节距均值 mm', pitchMinMM: '节距最小 mm', pitchMaxMM: '节距最大 mm',
+  pitchRangeMM: '节距极差 mm', widthMeanMM: '宽度均值 mm', gapMeanMM: '间隙均值 mm',
+  pitchMeanPx: '节距均值 px', pitchRangePx: '节距极差 px',
+  countOk: '数量判定', sequence: '实际序列', expected: '期望序列',
+  match: '序列一致', firstMismatch: '首个错位', mismatchCount: '错位数量',
+  missingCount: '缺失数量', extraCount: '多余数量', detectedCount: '检出线芯数',
+  orientation: '排序方向', confidence: '置信度',
+  distancePx: '距离 px', distanceMM: '距离 mm', minDistancePx: '最小距离 px',
+  minDistanceMM: '最小距离 mm', absoluteDistancePx: '绝对距离 px',
+  absoluteDistanceMM: '绝对距离 mm', angleDiff: '夹角 °', parallel: '平行',
+  intersectionX: '交点 X', intersectionY: '交点 Y',
+  parallelismPx: '平行度偏差 px', parallelismMM: '平行度偏差 mm',
+  houghCount: '候选直线数', pairCandidateCount: '平行线候选数',
+  centerDistancePx: '圆心距 px', centerDistanceMM: '圆心距 mm',
+  edgeGapPx: '边缘间隙 px', edgeGapMM: '边缘间隙 mm',
+  radiusDiffPx: '半径差 px', radiusDiffMM: '半径差 mm',
+  radius: '半径 px', diameter: '直径 px', radiusMM: '半径 mm', diameterMM: '直径 mm',
+  dx: 'ΔX px', dy: 'ΔY px', dxMM: 'ΔX mm', dyMM: 'ΔY mm',
+  side: '直线侧别', intersect: '相交',
+  arrayCount: '卡尺数量', caliperAngle: '卡尺角度 °',
+  spanPx: '跨度 px', spanMM: '跨度 mm'
 }
 const ORDER = ['count', 'best', 'judgeValue', 'judgeReason', 'topScore', 'matched', 'total', 'coverage',
+  'widthMM', 'pitchMeanMM', 'pitchRangeMM', 'sequence', 'expected', 'match',
+  'firstMismatch', 'mismatchCount', 'missingCount', 'extraCount', 'countOk',
+  'distanceMM', 'angleDiff', 'parallelismMM', 'minDistanceMM',
+  'centerDistanceMM', 'edgeGapMM', 'radiusDiffMM', 'radiusMM', 'diameterMM',
   'searchMs', 'refineMs', 'nmsMs', 'oclUsed',
   'inliers', 'hitRatio', 'inlierRatio', 'score', 'psnr', 'ssim', 'hamming',
   'edgePixels', 'whitePixels', 'maxArea', 'levels', 'modelPoints', 'modelLoaded',
@@ -638,6 +692,23 @@ function remove() {
               </el-select>
 
               <el-select
+                v-else-if="isGeometrySourceField(p)"
+                size="small"
+                :model-value="node.data.params[p.key] || ''"
+                :placeholder="geometrySourceKind(p) === 'line' ? '选择直线来源节点'
+                  : geometrySourceKind(p) === 'circle' ? '选择圆来源节点' : '选择点来源节点'"
+                @update:model-value="v => set(p.key, v)"
+              >
+                <el-option label="请选择来源节点" value="" />
+                <el-option
+                  v-for="s in geometrySources(geometrySourceKind(p))"
+                  :key="s.id"
+                  :label="`${s.id} · ${s.title}`"
+                  :value="s.id"
+                />
+              </el-select>
+
+              <el-select
                 v-else-if="p.type === 'assetList'"
                 size="small"
                 multiple
@@ -706,7 +777,7 @@ function remove() {
                 当前使用命名模型，模板掩膜已固化；切回「自动（按训练参数）」后可调整。
               </div>
               <div v-else-if="p.type === 'asset' && !assetOptions(p).length" class="p-model-hint">
-                还没有{{ p.assetKind === 'mask' ? '掩膜' : p.assetKind === 'roiMask' ? '搜索区掩膜' : '模板' }}资产，可到左侧「模板库」上传或新建。
+                还没有{{ p.assetKind === 'mask' ? '掩膜' : '模板' }}资产，可到左侧「样本库」上传或新建。
               </div>
             </div>
           </div>

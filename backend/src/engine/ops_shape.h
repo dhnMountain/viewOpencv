@@ -76,6 +76,7 @@ public:
         cv::Mat canvas = asBGR(in);
         int drawn = 0;
         double maxR = 0;
+        std::vector<json> circleItems;
         for (const auto& c : contours) {
             if (cv::contourArea(c) < minArea_) continue;
             if (drawn >= maxCount_) break;
@@ -87,11 +88,19 @@ public:
             cv::circle(canvas, center, 2, cv::Scalar(0, 0, 255), -1, cv::LINE_AA);
             drawTag(canvas, cv::Point(static_cast<int>(center.x), static_cast<int>(center.y) - 6),
                     fmtNum(radius, 1));
+            circleItems.push_back({{"cx", center.x}, {"cy", center.y}, {"r", radius}});
             ++drawn;
         }
+        std::sort(circleItems.begin(), circleItems.end(),
+                  [](const json& a, const json& b) {
+                      return a.value("r", 0.0) > b.value("r", 0.0);
+                  });
+        for (size_t i = 0; i < circleItems.size(); ++i)
+            circleItems[i]["index"] = static_cast<int>(i);
         out = canvas;
         stats["count"] = drawn;
         stats["maxRadius"] = maxR;
+        stats["circles"] = std::move(circleItems);
     }
 private:
     std::string prep_ = "otsu";
@@ -538,6 +547,7 @@ public:
         cv::Mat canvas = asBGR(in);
         int n = 0;
         double lastAngle = 0;
+        std::vector<json> lineItems;
         for (const auto& c : contours) {
             if (c.size() < 2) continue;
             if (cv::contourArea(c) < minArea_) continue;
@@ -551,12 +561,38 @@ public:
             cv::clipLine(in.size(), p1, p2);
             cv::line(canvas, p1, p2, accentColor(), 2, cv::LINE_AA);
             lastAngle = std::atan2(d.y, d.x) * 180.0 / CV_PI;
-            drawTag(canvas, cv::Point(p1.x, p1.y - 6), fmtNum(lastAngle, 1) + "deg");
+            double normAngle = lastAngle;
+            if (normAngle < 0.0) normAngle += 180.0;
+            if (normAngle >= 180.0) normAngle -= 180.0;
+            drawTag(canvas, cv::Point(p1.x, p1.y - 6), fmtNum(normAngle, 1) + "deg");
+
+            double maxDist = 0.0;
+            for (const auto& p : c) {
+                const cv::Point2f q(static_cast<float>(p.x), static_cast<float>(p.y));
+                maxDist = std::max(maxDist,
+                                   static_cast<double>(std::abs((q.x - p0.x) * d.y -
+                                                                (q.y - p0.y) * d.x)));
+            }
+            const double lineLen = std::hypot(p2.x - p1.x, p2.y - p1.y);
+            lineItems.push_back({{"index", n},
+                                 {"x1", p1.x}, {"y1", p1.y},
+                                 {"x2", p2.x}, {"y2", p2.y},
+                                 {"angle", normAngle},
+                                 {"length", lineLen},
+                                 {"residual", maxDist},
+                                 {"score", lineLen}});
             ++n;
         }
+        std::sort(lineItems.begin(), lineItems.end(),
+                  [](const json& a, const json& b) {
+                      return a.value("length", 0.0) > b.value("length", 0.0);
+                  });
+        for (size_t i = 0; i < lineItems.size(); ++i)
+            lineItems[i]["index"] = static_cast<int>(i);
         out = canvas;
         stats["count"] = n;
         stats["lastAngle"] = lastAngle;
+        stats["lines"] = std::move(lineItems);
     }
 private:
     std::string prep_ = "canny";

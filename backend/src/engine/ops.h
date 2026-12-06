@@ -2,6 +2,8 @@
 #include "assets.h"
 #include "node.h"
 #include "ops_control.h"
+#include "ops_measure.h"
+#include "ops_recognition.h"
 #include "ops_vision.h"
 #include "param.h"
 
@@ -494,6 +496,12 @@ inline void registerAll() {
 
     // 测量 / 检测工具（VM 对齐：灰度面积、颜色面积、灰度比对、颜色有无）
     registerVisionOps(r);
+
+    // 测量扩展（对齐 VM 间距检测：多边缘对、间距、节距）
+    registerMeasureOps(r);
+
+    // 识别扩展（线序检测：颜色分割 + 排序 + 序列判定）
+    registerRecognitionOps(r);
 
     // 逻辑 / 条件判定（对齐 VM 的条件检测；读取上游结果总线）
     registerControlOps(r);

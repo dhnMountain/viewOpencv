@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { Handle, Position } from '@vue-flow/core'
 import { ElMessage } from 'element-plus'
 import { Camera, Picture, VideoCamera } from '@element-plus/icons-vue'
-import { state } from '../store'
+import { state, refreshSources } from '../store'
 import { api } from '../api'
 
 const props = defineProps({
@@ -45,6 +45,7 @@ async function onFile(e) {
     state.source = res
     props.data.name = f.name
     props.data.error = false
+    await refreshSources()
     ElMessage.success(`已加载 ${f.name}`)
   } catch (err) {
     props.data.error = true

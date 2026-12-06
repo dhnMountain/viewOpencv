@@ -9,7 +9,7 @@
 - 从左侧算子库**拖拽或双击**添加节点，自动接到链尾；连线可手改（单入单出校验）
 - 节点卡片上**直接调参**（滑块），右侧面板调全部参数；改参 70ms 去抖后热更新
 - 每个节点显示**单帧耗时**，模板节点显示命中数与最高分
-- **模板库**：从预览区框选建模板、上传模板、删除；拖模板到画布即生成匹配节点
+- **样本库**：数据源 / 模板 / 掩膜三个子页；从预览区框选建模板、上传模板/掩膜、删除；示例生成的图片与视频自动加入数据源，点击即可重新载入；拖模板到画布即生成匹配节点
 - **方案管理**：新建 / 切换 / 删除，本地持久化；导出 `vision-node-project` v2 包（图 + 引用资产 + 轮廓模型，模型内嵌缩略图），导入时自动重建资产/模型并改写节点 id；仍兼容旧版纯图 JSON
 - **运行 / 暂停**：视频源播放控制，图片源重新执行整条链路
 - 两侧面板**悬浮 / 固定两种形态**：默认收起为图标条，鼠标移入展开并覆盖画布；点「📌 固定」后占据布局宽度，画布自动让出空间
@@ -20,7 +20,7 @@
 
 ## 算子库
 
-166 个算子，按 22 个分类注册（含 7 个复合、4 个双图、2 个序列算子和 1 个逻辑、1 个通信算子）。`GET /api/operators` 返回全部定义（含参数 schema、默认值、取值范围、控件类型），前端算子库据此自动分组渲染，新增算子无需改前端。
+175 个算子，按 22 个分类注册（含 7 个复合、4 个双图、2 个序列算子和 1 个逻辑、1 个通信算子）。`GET /api/operators` 返回全部定义（含参数 schema、默认值、取值范围、控件类型），前端算子库据此自动分组渲染，新增算子无需改前端。
 
 | 分类 | 算子 |
 |---|---|
@@ -34,8 +34,8 @@
 | 形状 (16) | 凸包、最小外接圆、拟合椭圆、最小外接矩形、多边形逼近、矩特征、点在轮廓内、凸缺陷、轮廓填充、直线拟合、最小外接三角形、轮廓筛选、顶点数逼近、凸包相交、旋转矩形相交、最小凸多边形 |
 | 几何 (12) | 缩放、旋转、翻转、裁剪、边框填充、透视校正、极坐标展开、金字塔采样、转置/旋90、重映射、亚像素取块、相机去畸变 |
 | 检测 (22) | 轮廓检测、直线检测、圆检测、二维码、Harris 角点、Shi-Tomasi 角点、FAST 角点、斑点检测、MSER 区域、ORB 特征点、SIFT 特征点、亚像素角点、棋盘格角点、ArUco 标记、霍夫直线（标准）、角点响应图、圆点标定板、生成 ArUco 标记、点集霍夫、棋盘格校验、棋盘清晰度、颜色有无 |
-| 测量 (4) | 灰度面积、颜色面积、灰度比对、宽度测量 |
-| 识别 (2) | 字符识别（固定字库 OCR）、读码识别（QR + EAN/UPC） |
+| 测量 (12) | 灰度面积、颜色面积、灰度比对、宽度测量、间距/节距、线线测量、平行线测量、线圆测量、圆圆测量、点线测量、点点测量、多卡尺阵列 |
+| 识别 (3) | 字符识别（固定字库 OCR）、读码识别（QR + EAN/UPC）、线序检测 |
 | 匹配 (15) | 特征匹配、模板匹配、灰度匹配、轮廓匹配、多模板匹配、快速匹配、高精度匹配、位置修正、目标切片、形状匹配、颜色反投影、直方图比较、PSNR 质量、结构相似性、图像哈希 |
 | 视频 (11) | 帧差、背景建模 MOG2、背景建模 KNN、稠密光流、LK 稀疏光流、CamShift 跟踪、均值漂移跟踪、运动平均、相位相关位移、ECC 配准、多帧累积 |
 | 分析 (11) | 直方图、图像统计、颜色聚类、频谱、积分图、投影曲线、DCT 低频、频域滤波、相位谱、DCT 压缩、极值位置 |
@@ -49,7 +49,10 @@
 
 > 视频类算子（帧差 / 背景建模 / 光流 / 跟踪 / 运动平均 / 相位相关 / ECC 配准 / 多帧累积）依赖跨帧状态，按帧顺序执行才有效；单张图片上仅首帧结果。
 > 重算子：`TV-L1 去噪`（约 730 ms）、`SIFT`（约 430 ms）、`特征匹配`（约 340 ms）、`轮廓匹配`（约 200 ms，640×400 / ±45° / 6 档尺度，模型已缓存）、`GrabCut`（约 0.5 s）、`DFT`（约 200 ms）。内置轮廓示例为 **20 个 100px 圆角阶梯物体（左 50×100 + 右 50×50 垂直居中，中心 40px 白色实心圆）/ 1280×1024 白底 / ±180°，5×4 布局**，默认 `minScore=0.4` 约 0.15 s，0.9 严格路径约 0.25–0.3 s；示例关闭红色中心点。 `minScore > 0.4` 会自动启用严格搜索（顶层角度 5°、位置 2px，候选更多），0.45–0.9 各档阈值下示例 20 个目标均能全部召回。大图或高计算量场景的顶层粗搜可交给 OpenCL：3900×3500 / 360 目标测试中 GPU 粗搜约 0.15 s、整帧约 0.34 s，纯 CPU 20 线程约 0.97 s / 1.16 s（首次 kernel 编译另计 1–2 s）。
-> 视觉工具链：灰度面积 / 颜色面积 / 灰度比对 / 颜色有无 / 斑点计数 / 特征有无 / 宽度测量 / 读码识别 / 字符识别统一输出原始值，并把每个节点的 `stats` 写入结果总线；各测量/识别工具支持内置判定（`judgeEnable + judgeField/judgeOp/judgeLow/judgeHigh`，OCR/读码用 `expectedText/expectedCount`），启用时节点直接显示 OK/NG；`条件判定` 节点继续用于跨工具/多字段复杂逻辑，按 `source + field` 读取并输出 OK/NG；`结果输出` 节点把本帧结果总线写入 JSONL 文件或 POST 到 HTTP 接口（可设最小间隔），作为产线对接的出口。前五个测量/检测工具支持在预览上连续框选多个矩形 ROI 和屏蔽区，逐 ROI 输出 `rois[]`（屏蔽区 `exclude:true` 从统计中排除）；内置「多 ROI + 屏蔽区」示例可一键复现。颜色面积提供「红/绿/蓝/黄」四个单色示例（每个后接条件判定节点）、「颜色面积·四色」（四个 color_area + 四个条件判定节点，一次输出四色 OK/NG），以及「颜色面积·黑/白」两个示例（独立黑白圆场景，各接条件判定节点；黑用低 V、白用低 S 高 V）。
+> 视觉工具链：灰度面积 / 颜色面积 / 灰度比对 / 颜色有无 / 斑点计数 / 特征有无 / 宽度测量 / 间距节距 / 线序检测 / 读码识别 / 字符识别统一输出原始值，并把每个节点的 `stats` 写入结果总线；各测量/识别工具支持内置判定（`judgeEnable + judgeField/judgeOp/judgeLow/judgeHigh`，OCR/读码用 `expectedText/expectedCount`），启用时节点直接显示 OK/NG；`条件判定` 节点继续用于跨工具/多字段复杂逻辑，按 `source + field` 读取并输出 OK/NG；`结果输出` 节点把本帧结果总线写入 JSONL 文件或 POST 到 HTTP 接口（可设最小间隔），作为产线对接的出口。前五个测量/检测工具支持在预览上连续框选多个矩形 ROI 和屏蔽区，逐 ROI 输出 `rois[]`（屏蔽区 `exclude:true` 从统计中排除）；内置「多 ROI + 屏蔽区」示例可一键复现。颜色面积提供「红/绿/蓝/黄」四个单色示例（每个后接条件判定节点）、「颜色面积·四色」（四个 color_area + 四个条件判定节点，一次输出四色 OK/NG），以及「颜色面积·黑/白」两个示例（独立黑白圆场景，各接条件判定节点；黑用低 V、白用低 S 高 V）。
+> 宽度/节距/线序（2026-12-06 新增）：`width_measure` 增加一维滤波、7 种单结果边缘对模式（first/last/widest/narrowest/strongest/weakest/nearest）、理想宽度与宽度偏差、最小边缘分数，仍输出 `widthPx/widthMM/edge1/edge2/edgeScore`；`spacing_measure` 用一根卡尺跨过整排目标，按非重叠边缘对输出 `widths/gaps/pitches` 及 `pitchMean/Min/Max/Range/Std`，支持 9 种 pairMode、`expectedCount` 数量判定和节距判定，内置「间距/节距」8 针示例（2.40 mm 宽 / 6.00 mm 节距）与「缺针」NG 示例；`color_sequence` 通过 ROI 背景估计、Lab 前景分割、HSV 颜色分类和按 X/Y 排序检测线序，输出 `sequence/sequenceCodes/expected/match/firstMismatch/items[]`，支持预设颜色和 `colorMode=custom + customColors` 自定义 HSV 范围/标签；内置「线序检测」红绿蓝黄黑白示例与黄蓝互换 NG 示例。宽度/间距节点的卡尺线、检测边缘和边缘对会叠加在预览图上，卡尺端点仍用百分比参数编辑。
+> 几何测量（P2，2026-12-06）：`fit_line` / `hough_lines` 统一输出按长度降序的 `lines[]`（端点、角度、长度、残差/分数），`hough_circles` 输出 `circles[]`；`line_line_measure` 通过 `lineSourceA/B + lineIndexA/B` 订阅上游直线，输出 `distancePx/MM`、`minDistance`、`angleDiff`、`intersectionX/Y`、`parallel`；`parallel_line_measure` 在 ROI 内用 Canny + HoughLinesP 自动找一对平行边，输出槽宽、角度差、`parallelismPx/MM`，适合槽宽/缝宽/平行边距。内置「平行线测量」「平行线测量·超差」「线线测量」三个示例：槽宽 80 px/8.00 mm 时 OK，84 px/8.40 mm 时 NG；线线测量示例用 `hough_lines → line_line_measure` 验证结果总线订阅。
+> 几何测量族（P3，2026-12-06）：`min_circle` / `hough_circles` 统一输出按半径降序的 `circles[]`；`line_circle_measure` 输出圆心到直线垂距/垂足，`circle_circle_measure` 输出圆心距/半径差/边缘间隙/相交标志，`point_line_measure` 输出点到线距离/垂足/侧别，`point_point_measure` 输出距离/ΔX/ΔY/角度。点来源可读取 `points[]`、`items[]`（centerX/Y、cx/cy）或 `circles[]`。`caliper_array` 沿一条基线均匀放置 N 个卡尺，每个卡尺按固定角度扫描一个目标，输出逐卡尺宽度、均宽/极差、阵列节距和数量判定；内置「多卡尺阵列」示例（8 针，2.39 mm / 节距 6.00 mm）。内置「线圆测量」示例用 `hough_lines → min_circle → line_circle_measure` 验证几何结果总线。
 > 匹配族现在包含 灰度匹配 / 轮廓匹配 / 多模板匹配 / 快速匹配 / 高精度匹配 / 位置修正 / 目标切片；多模板匹配支持参数面板多选模板资产，为每个模板缓存独立轮廓模型，逐模板取最优并按分数汇总，输出 `bestAsset`/`bestTemplate` 与带模板标签的 `items[]`；后三者共用轮廓匹配内核。轮廓匹配支持「训练模板」对话框（匹配点、建模 ROI、矩形/自由画笔/多边形掩膜、点级擦除、阈值/链长/极性/速度/特征尺度、特征点预览；阈值支持手动/每层自动/模板固定）、命名模型列表与导入导出（`data/models/contour`，模型内嵌缩略图/掩膜预览，模板资产删除后仍可匹配）、预览框选/任意掩膜搜索 ROI、最小覆盖率二次校验、`drawPoints` 诊断点、`drawAngle` ROI 角度标注、`drawIndex` 序号标注和 `mm/px` 物理尺寸输出。框选搜索 ROI 时预览自动叠加青色 Sobel 边缘图，工具栏眼睛按钮可随时开关。结果预览支持最高 **3200%** 缩放、以光标为锚点的滚轮缩放和 **1:1 原始像素**；放大后边缘图自动提升到源分辨率，并在 400% 以上切换为像素化显示，避免浏览器插值把小目标放大成一团糊；ROI 边框用屏幕坐标绘制并持续显示，不会被 zoom 拉粗。结果预览新增「查看输出」下拉，可切换查看任意中间节点；预览 `draw=false` 的轮廓匹配节点时，前端会叠加识别框、序号和相对模板角度，不影响下游位置修正的干净输出。最右侧图标条在结果预览固定按钮下方为每个处理节点提供图标按钮（鼠标悬浮显示节点名），点击图标弹出可拖动、可关闭的实时图像窗口，多个节点可同时查看。轮廓匹配结果按 `sort` 排序并带 `#1..#N` 序号，`drawIndex=false` 可关闭序号；位置修正新增「修正个数」参数（0=自动，沿用旧布局），设置 >0 时从序号 #1 开始修正前 N 个目标，1 输出单张摆正图，>1 输出带 #序号 的网格，可直接核对修正的是哪几个目标。顶层粗搜可在 OpenCL 设备上并行评分，精修走 CPU 多线程；结果会返回 `searchMs / refineMs / nmsMs / oclUsed` 便于核对。训练后的位姿可通过 `位置修正` 摆正；`layout=tile` 输出多目标网格，再接 `目标切片` 逐个测量。`相机去畸变` 节点读取几何面板保存的标定参数。
 
 完整的作用说明、参数表、OpenCV API 对照与实测耗时见 **[docs/opencv-api-reference.md](docs/opencv-api-reference.md)**；
@@ -86,6 +89,10 @@ vision-app/
 │     ├─ ops_analysis.h     分析（直方图、统计、聚类）
 │     ├─ ops_draw.h         绘制标注
 │     ├─ ops_photo.h        图像修复
+│     ├─ ops_vision.h       VM 对齐测量/识别工具（面积、颜色、宽度、OCR、读码）
+│     ├─ measure_common.h   卡尺扫描/边缘配对公共内核
+│     ├─ ops_measure.h      间距/节距测量
+│     ├─ ops_recognition.h  线序检测（颜色分割 + 排序 + 序列判定）
 │     ├─ pipeline.h         DAG 拓扑排序、编译、逐帧执行
 │     ├─ assets.h           模板资产库（PNG + index.json）
 │     └─ video_source.h     视频读取线程 + 播放控制
@@ -105,7 +112,7 @@ vision-app/
 │     ├─ components/
 │     │  ├─ SystemPanel.vue 系统设置抽屉（性能 / 关于 / 诊断）
 │     │  ├─ GeometryPanel.vue 相机几何抽屉（标定 / 位姿 / 立体 / 矩阵）
-│     │  ├─ OpPalette.vue   算子库 + 模板库（拖拽源）
+│     │  ├─ OpPalette.vue   算子库 + 样本库（数据源/模板/掩膜）
 │     │  ├─ FlowCanvas.vue  Vue Flow 画布（store API 驱动）
 │     │  ├─ OpNode.vue      节点卡片（内联滑块 / 模板缩略图 / 耗时）
 │     │  ├─ ParamPanel.vue  全参数表单
@@ -114,7 +121,7 @@ vision-app/
 │     └─ styles.css
 ├─ web/                     前端构建产物（后端托管）
 ├─ data/
-│  ├─ templates/            模板库（tN.png + index.json）
+│  ├─ templates/            样本库模板资产（tN.png + index.json）
 │  ├─ uploads/              上传的图片
 │  ├─ videos/               上传的视频（ASCII 文件名）
 │  ├─ sequences/            图片序列（含连续运动测试帧）
@@ -124,6 +131,9 @@ vision-app/
    ├─ make_test_video.cpp   测试视频生成器
    ├─ frames_to_video.cpp   图片序列合成视频（OpenCV VideoWriter）
    ├─ gen_contour_motion_frames.py 生成 1280×1024 / 20 目标连续运动帧
+   ├─ gen_demo_samples.py   生成内置示例场景图（含宽度/节距/线序/平行线/几何）
+   ├─ test_contour_match.cpp 轮廓匹配开发测试
+   ├─ test_measure.cpp      测量算子开发测试（单图算子）
    └─ make_icon.py          生成应用图标（PIL，ICO + PNG）
 ```
 
@@ -255,6 +265,10 @@ npm run build          # 输出到 ../web
 | POST | `/api/source/open` | `{path}` 按本机路径打开（视频中文路径自动复制规避） |
 | GET | `/api/source/state` | 源类型 / 分辨率 / 播放状态 / 帧号 / fps |
 | POST | `/api/source/control` | `play` `pause` `toggle` `seek` `step` `loop` `reprocess` |
+| GET | `/api/sources` | 数据源库：`data/uploads` 图片 + `data/videos` 视频 |
+| GET | `/api/sources/thumb?type=&name=` | 数据源缩略图（视频取首帧） |
+| POST | `/api/sources/open` | `{name,type}` 重新载入数据源库文件 |
+| DELETE | `/api/sources?type=&name=` | 删除数据源库文件 |
 | GET | `/api/templates` | 模板列表 |
 | POST | `/api/templates?name=&group=` | 上传新建模板 |
 | POST | `/api/templates/crop` | `{name,x,y,w,h}` 从当前帧框选建模板 |
@@ -286,7 +300,7 @@ npm run build          # 输出到 ../web
 - [x] 双击算子自动加节点并接链尾：3 节点 → 4 节点，边 2 → 3，后端同步
 - [x] 点击模板卡片：新增 `template_match` 节点并绑定 `asset=t1`，自动连线
 - [x] Electron 主进程自检：拉起后端 → 页面加载成功 → 退出时回收后端
-- [x] 模板库持久化（重启后 index.json 恢复）
+- [x] 样本库持久化（重启后 index.json 恢复）
 
 自动化冒烟：`frontend/electron/smoke.cjs`（页面结构）、`smoke2/3`（图同步）、`smoke4`（改参与模板）。
 运行需去掉环境变量：`env -u ELECTRON_RUN_AS_NODE electron electron/smoke.cjs`。

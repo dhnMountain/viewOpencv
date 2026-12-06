@@ -97,6 +97,13 @@ static bool isVideoExt(const std::string& path) {
            ext == ".ts" || ext == ".mpg" || ext == ".mpeg";
 }
 
+static bool isImageExt(const std::string& path) {
+    std::string ext = fs::u8path(path).extension().string();
+    for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" ||
+           ext == ".tif" || ext == ".tiff" || ext == ".webp";
+}
+
 static bool hasNonAscii(const std::string& s) {
     for (unsigned char c : s)
         if (c >= 0x80) return true;
@@ -615,6 +622,129 @@ http::response<http::string_body> Server::route(const http::request<http::string
             pushFrame();
             return makeJson({{"ok", true}, {"type", "image"}, {"width", img.cols},
                              {"height", img.rows}, {"channels", img.channels()}, {"name", name}});
+        }
+
+        // ---- 数据源库：自动收录 data/uploads 图片与 data/videos 视频 ----
+        if (path == "/api/sources" && method == http::verb::get) {
+            struct SrcItem { json item; long long mtime = 0; };
+            std::vector<SrcItem> items;
+            auto scan = [&](const std::string& dir, const char* type) {
+                std::error_code ec;
+                const fs::path d = fs::u8path(dir);
+                if (!fs::exists(d, ec)) return;
+                for (const auto& e : fs::directory_iterator(d, ec)) {
+                    if (ec) break;
+                    if (!e.is_regular_file(ec)) continue;
+                    const std::string p = e.path().u8string();
+                    const std::string t(type);
+                    if (t == "image" ? !isImageExt(p) : !isVideoExt(p)) continue;
+                    json j = {{"name", e.path().filename().u8string()},
+                              {"type", t},
+                              {"size", static_cast<long long>(fs::file_size(e.path(), ec))}};
+                    if (t == "image") {
+                        std::ifstream ifs(e.path(), std::ios::binary);
+                        std::string bytes((std::istreambuf_iterator<char>(ifs)),
+                                          std::istreambuf_iterator<char>());
+                        const cv::Mat img = decodeImage(bytes);
+                        if (!img.empty()) {
+                            j["width"] = img.cols;
+                            j["height"] = img.rows;
+                        }
+                    }
+                    const auto ft = fs::last_write_time(e.path(), ec);
+                    const long long mt = ec ? 0LL
+                        : std::chrono::duration_cast<std::chrono::milliseconds>(
+                              ft.time_since_epoch()).count();
+                    j["mtime"] = mt;
+                    items.push_back({std::move(j), mt});
+                }
+            };
+            scan(dataRoot_ + "/uploads", "image");
+            scan(dataRoot_ + "/videos", "video");
+            std::sort(items.begin(), items.end(),
+                      [](const SrcItem& a, const SrcItem& b) { return a.mtime > b.mtime; });
+            json arr = json::array();
+            for (auto& it : items) arr.push_back(std::move(it.item));
+            return makeJson(arr);
+        }
+
+        if (path == "/api/sources/thumb" && method == http::verb::get) {
+            const std::string name = sanitizeName(queryValue(query, "name"));
+            std::string type = queryValue(query, "type");
+            if (type != "video") type = "image";
+            const std::string dir = dataRoot_ + (type == "video" ? "/videos" : "/uploads");
+            const fs::path file = fs::u8path(dir) / fs::u8path(name);
+            std::error_code ec;
+            if (!fs::exists(file, ec) || !fs::is_regular_file(file, ec))
+                return makeJson({{"ok", false}, {"error", "数据源不存在: " + name}}, 404);
+            cv::Mat img;
+            if (type == "video") {
+                cv::VideoCapture cap(file.u8string());
+                if (cap.isOpened()) cap >> img;
+            } else {
+                std::ifstream ifs(file, std::ios::binary);
+                std::string bytes((std::istreambuf_iterator<char>(ifs)),
+                                  std::istreambuf_iterator<char>());
+                img = decodeImage(bytes);
+            }
+            if (img.empty()) return makeJson({{"ok", false}, {"error", "缩略图读取失败"}}, 404);
+            const double s = std::min(1.0, 180.0 / std::max(img.cols, img.rows));
+            if (s < 1.0) cv::resize(img, img, cv::Size(), s, s, cv::INTER_AREA);
+            std::vector<uchar> buf;
+            const std::vector<int> prm = {cv::IMWRITE_JPEG_QUALITY, 82};
+            if (!cv::imencode(".jpg", img, buf, prm) || buf.empty())
+                return makeJson({{"ok", false}, {"error", "缩略图编码失败"}}, 500);
+            http::response<http::string_body> res{http::status::ok, 11};
+            res.set(http::field::content_type, "image/jpeg");
+            res.set(http::field::cache_control, "max-age=30");
+            res.body().assign(reinterpret_cast<const char*>(buf.data()), buf.size());
+            res.keep_alive(false);
+            return res;
+        }
+
+        if (path == "/api/sources/open" && method == http::verb::post) {
+            const auto body = json::parse(req.body());
+            const std::string name = sanitizeName(body.value("name", ""));
+            std::string type = body.value("type", "image");
+            if (type != "video") type = "image";
+            const std::string dir = dataRoot_ + (type == "video" ? "/videos" : "/uploads");
+            const fs::path file = fs::u8path(dir) / fs::u8path(name);
+            std::error_code ec;
+            if (!fs::exists(file, ec) || !fs::is_regular_file(file, ec))
+                return makeJson({{"ok", false}, {"error", "数据源不存在: " + name}}, 404);
+            if (type == "video") {
+                std::string verr;
+                if (!session_.openVideo(file.u8string(), verr))
+                    return makeJson({{"ok", false}, {"error", verr}}, 400);
+                pushFrame();
+                json st = session_.sourceState();
+                st["ok"] = true;
+                st["name"] = name;
+                return makeJson(st);
+            }
+            std::ifstream ifs(file, std::ios::binary);
+            std::string bytes((std::istreambuf_iterator<char>(ifs)),
+                              std::istreambuf_iterator<char>());
+            const cv::Mat img = decodeImage(bytes);
+            if (img.empty()) return makeJson({{"ok", false}, {"error", "图片读取失败"}}, 400);
+            session_.setImage(img, name);
+            pushFrame();
+            return makeJson({{"ok", true}, {"type", "image"}, {"width", img.cols},
+                             {"height", img.rows}, {"channels", img.channels()}, {"name", name}});
+        }
+
+        if (path == "/api/sources" && method == http::verb::delete_) {
+            const std::string name = sanitizeName(queryValue(query, "name"));
+            std::string type = queryValue(query, "type");
+            if (type != "video") type = "image";
+            const std::string dir = dataRoot_ + (type == "video" ? "/videos" : "/uploads");
+            const fs::path file = fs::u8path(dir) / fs::u8path(name);
+            std::error_code ec;
+            if (!fs::exists(file, ec))
+                return makeJson({{"ok", false}, {"error", "数据源不存在: " + name}}, 404);
+            if (!fs::remove(file, ec) || ec)
+                return makeJson({{"ok", false}, {"error", "删除失败: " + name}}, 500);
+            return makeJson({{"ok", true}});
         }
 
         if (path == "/api/source/open" && method == http::verb::post) {

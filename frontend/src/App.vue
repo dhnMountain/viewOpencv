@@ -13,7 +13,7 @@ import NodeFloatWindow from './components/NodeFloatWindow.vue'
 import { api } from './api'
 import { iconOf } from './opIcons'
 import {
-  state, nodes, canvasApi, refreshTemplates, nodeWindows,
+  state, nodes, canvasApi, refreshTemplates, refreshSources, nodeWindows,
   isNodeWindowOpen, toggleNodeWindow
 } from './store'
 
@@ -383,7 +383,7 @@ async function onCrop(c) {
     await refreshTemplates()
     state.cropping = false
     state.cropMode = ''
-    ElMessage.success('模板已创建，可从左侧模板库拖入画布')
+    ElMessage.success('模板已创建，可从左侧样本库拖入画布')
   } catch (err) {
     state.cropping = false
     state.cropMode = ''
@@ -557,11 +557,100 @@ const DEMO_SCHEMES = [
   { key: 'width_measure', sampleKey: 'widthmeasure', noGray: true, noTemplate: true,
     name: '宽度测量', op: 'width_measure',
     params: { x1Pct: 30, y1Pct: 50, x2Pct: 70, y2Pct: 50, caliperWidth: 5,
-              polarity: 'any', edgeThreshold: 20, subpixel: true,
+              filterSize: 3, polarity: 'any', pairMode: 'first',
+              edgeThreshold: 20, subpixel: true,
               mmPerPixel: 0.1, judgeEnable: true, judgeField: 'widthMM',
               judgeOp: 'between', judgeLow: 7.9, judgeHigh: 8.1, draw: true },
     chain: [{ op: 'condition', params: { source: 'n2', field: 'widthMM',
               op: 'between', low: 7.9, high: 8.1, draw: true } }] },
+  { key: 'spacing_measure', sampleKey: 'pitchmeasure', noGray: true, noTemplate: true,
+    name: '间距/节距', op: 'spacing_measure',
+    params: { x1Pct: 5, y1Pct: 50, x2Pct: 95, y2Pct: 50, caliperWidth: 5,
+              filterSize: 3, polarity: 'darkToLight', pairMode: 'all',
+              idealWidthPx: 24, widthTolPx: 8, maxResults: 16, expectedCount: 8,
+              edgeThreshold: 20, subpixel: true, mmPerPixel: 0.1,
+              judgeEnable: true, judgeField: 'pitchMeanMM', judgeOp: 'between',
+              judgeLow: 5.9, judgeHigh: 6.1, draw: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'pitchMeanMM',
+              op: 'between', low: 5.9, high: 6.1, draw: true } }] },
+  { key: 'spacing_measure_ng', sampleKey: 'pitchmeasure-ng', noGray: true, noTemplate: true,
+    name: '间距/节距·缺针', op: 'spacing_measure',
+    params: { x1Pct: 5, y1Pct: 50, x2Pct: 95, y2Pct: 50, caliperWidth: 5,
+              filterSize: 3, polarity: 'darkToLight', pairMode: 'all',
+              idealWidthPx: 24, widthTolPx: 8, maxResults: 16, expectedCount: 8,
+              edgeThreshold: 20, subpixel: true, mmPerPixel: 0.1,
+              judgeEnable: true, judgeField: 'pitchMeanMM', judgeOp: 'between',
+              judgeLow: 5.9, judgeHigh: 6.1, draw: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'pitchMeanMM',
+              op: 'between', low: 5.9, high: 6.1, draw: true } }] },
+  { key: 'color_sequence', sampleKey: 'linesequence', noGray: true, noTemplate: true,
+    name: '线序检测', op: 'color_sequence',
+    params: { orientation: 'leftToRight', expectedSequence: '红,绿,蓝,黄,黑,白',
+              minArea: 100, maxArea: 0, maxCount: 16, bgTolerance: 25,
+              openSize: 3, minConfidence: 0.4, judgeEnable: true, draw: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'match',
+              op: 'equals', low: 1, draw: true } }] },
+  { key: 'color_sequence_ng', sampleKey: 'linesequence-ng', noGray: true, noTemplate: true,
+    name: '线序检测·错位', op: 'color_sequence',
+    params: { orientation: 'leftToRight', expectedSequence: '红,绿,蓝,黄,黑,白',
+              minArea: 100, maxArea: 0, maxCount: 16, bgTolerance: 25,
+              openSize: 3, minConfidence: 0.4, judgeEnable: true, draw: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'match',
+              op: 'equals', low: 1, draw: true } }] },
+  { key: 'parallel_line_measure', sampleKey: 'parallel', noGray: true, noTemplate: true,
+    name: '平行线测量', op: 'parallel_line_measure',
+    params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100,
+              angleTolerance: 5, minLength: 80, houghThreshold: 60, maxGap: 10,
+              cannyLow: 50, cannyHigh: 150, blurSize: 3,
+              minDistancePx: 2, maxDistancePx: 0, mmPerPixel: 0.1,
+              judgeEnable: true, judgeField: 'distanceMM', judgeOp: 'between',
+              judgeLow: 7.8, judgeHigh: 8.2, draw: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'distanceMM',
+              op: 'between', low: 7.8, high: 8.2, draw: true } }] },
+  { key: 'parallel_line_measure_ng', sampleKey: 'parallel-ng', noGray: true, noTemplate: true,
+    name: '平行线测量·超差', op: 'parallel_line_measure',
+    params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100,
+              angleTolerance: 5, minLength: 80, houghThreshold: 60, maxGap: 10,
+              cannyLow: 50, cannyHigh: 150, blurSize: 3,
+              minDistancePx: 2, maxDistancePx: 0, mmPerPixel: 0.1,
+              judgeEnable: true, judgeField: 'distanceMM', judgeOp: 'between',
+              judgeLow: 7.8, judgeHigh: 8.2, draw: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'distanceMM',
+              op: 'between', low: 7.8, high: 8.2, draw: true } }] },
+  { key: 'line_line_measure', sampleKey: 'parallel', noGray: true, noTemplate: true,
+    name: '线线测量', op: 'hough_lines',
+    params: { threshold: 60, minLength: 80, maxGap: 10, draw: true },
+    chain: [
+      { op: 'line_line_measure', params: { lineSourceA: 'n2', lineSourceB: 'n2',
+              lineIndexA: 0, lineIndexB: 1, mmPerPixel: 0.1,
+              judgeEnable: true, judgeField: 'distanceMM', judgeOp: 'between',
+              judgeLow: 7.8, judgeHigh: 8.2, draw: true } },
+      { op: 'condition', params: { source: 'n3', field: 'distanceMM',
+              op: 'between', low: 7.8, high: 8.2, draw: true } }
+    ] },
+  { key: 'line_circle_measure', sampleKey: 'geometry', noGray: true, noTemplate: true,
+    name: '线圆测量', op: 'hough_lines',
+    params: { threshold: 50, minLength: 100, maxGap: 10, draw: true },
+    chain: [
+      { op: 'min_circle', params: { prep: 'otsu', minArea: 4000, maxCount: 10 } },
+      { op: 'line_circle_measure', params: { lineSource: 'n2', lineIndex: 0,
+              circleSource: 'n3', circleIndex: -1, mmPerPixel: 0.1,
+              judgeEnable: true, judgeField: 'distanceMM', judgeOp: 'between',
+              judgeLow: 13.0, judgeHigh: 13.5, draw: true } },
+      { op: 'condition', params: { source: 'n4', field: 'distanceMM',
+              op: 'between', low: 13.0, high: 13.5, draw: true } }
+    ] },
+  { key: 'caliper_array', sampleKey: 'pitchmeasure', noGray: true, noTemplate: true,
+    name: '多卡尺阵列', op: 'caliper_array',
+    params: { x1Pct: 14.3, y1Pct: 50, x2Pct: 79.9, y2Pct: 50, count: 8,
+              caliperAngle: 0, caliperLengthPx: 48, caliperWidth: 3, filterSize: 1,
+              polarity: 'darkToLight', pairMode: 'nearest', idealWidthPx: 24,
+              widthTolPx: 8, minEdgeScore: 0, expectedCount: 8,
+              edgeThreshold: 20, subpixel: true, mmPerPixel: 0.1,
+              judgeEnable: true, judgeField: 'widthMeanMM', judgeOp: 'between',
+              judgeLow: 2.3, judgeHigh: 2.5, draw: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'widthMeanMM',
+              op: 'between', low: 2.3, high: 2.5, draw: true } }] },
   { key: 'code_read', sampleKey: 'coderead', noGray: true, noTemplate: true,
     name: '读码识别', op: 'code_read',
     params: { roiX: 0, roiY: 0, roiW: 100, roiH: 100, qr: true, barcode: true,
@@ -706,6 +795,7 @@ async function generateDemo(key) {
       videoGenPercent.value = Math.max(videoGenPercent.value, 98)
       videoGenStage.value = '视频已生成，正在加载…'
       await refreshTemplates()
+      await refreshSources()
     } else {
       const scene = `/samples/ex-${sampleKey}-scene.png`
       const blob = await fetch(scene).then(r => {
@@ -713,6 +803,7 @@ async function generateDemo(key) {
         return r.blob()
       })
       await api.upload('/api/source/upload?name=' + scene.split('/').pop(), blob)
+      await refreshSources()
       sourceName = scene.split('/').pop()
     }
     const tpl = d.noTemplate
@@ -808,7 +899,7 @@ onMounted(async () => {
   try {
     await refreshTemplates()
   } catch (err) {
-    ElMessage.error('模板库加载失败: ' + err.message)
+    ElMessage.error('样本库加载失败: ' + err.message)
   }
   try {
     await loadSource()

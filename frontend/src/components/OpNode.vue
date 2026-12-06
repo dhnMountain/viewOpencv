@@ -36,7 +36,8 @@ const CAT_COLORS = {
   形态学: '#34d399', 阈值: '#fbbf24', 分割: '#f472b6', 形状: '#fb923c',
   几何: '#60a5fa', 检测: '#c084fc', 视频: '#2dd4bf', 分析: '#818cf8',
   绘制: '#f87171', 修复: '#facc15', 匹配: '#2f8cff', 复合: '#10b981',
-  双图: '#e879f9', 序列: '#94a3b8', 数据源: '#21d07a'
+  双图: '#e879f9', 序列: '#94a3b8', 测量: '#f97316', 识别: '#eab308',
+  逻辑: '#c084fc', 通信: '#38bdf8', 数据源: '#21d07a'
 }
 const catColor = computed(() => CAT_COLORS[props.data.category] || '#4a9eff')
 
@@ -83,6 +84,34 @@ const hitDetail = computed(() => {
     case 'psnr': return `${f(s.psnr, 1)} dB · 峰值信噪比`
     case 'ssim': return `${f(s.ssim, 4)} · 结构相似度`
     case 'img_hash': return `距离 ${s.hamming}/64 · 汉明距离`
+    case 'width_measure':
+      if (s.widthPx === undefined) return s.judgeReason || ''
+      return `${f(s.widthPx, 1)} px${s.widthMM !== undefined ? ' · ' + f(s.widthMM, 2) + ' mm' : ''}${s.edgeScore !== undefined ? ' · 边缘 ' + f(s.edgeScore, 0) : ''}`
+    case 'spacing_measure':
+      if (s.count === undefined) return s.judgeReason || ''
+      return `${s.count} 个${s.pitchMeanMM !== undefined ? ' · 节距 ' + f(s.pitchMeanMM, 2) + ' mm' : ''}${s.pitchRangeMM !== undefined ? ' · 极差 ' + f(s.pitchRangeMM, 2) + ' mm' : ''}${s.countOk === false ? ' · 数量 NG' : ''}`
+    case 'color_sequence':
+      if (!s.sequence) return s.judgeReason || ''
+      return `${s.sequence}${s.match ? ' · 序列一致' : ' · 第 ' + (Number(s.firstMismatch) + 1) + ' 位错位'}`
+    case 'line_line_measure':
+      if (s.distancePx === undefined) return s.judgeReason || ''
+      return `${f(s.distancePx, 1)} px${s.distanceMM !== undefined ? ' · ' + f(s.distanceMM, 2) + ' mm' : ''} · 夹角 ${f(s.angleDiff, 2)}°`
+    case 'parallel_line_measure':
+      if (s.distancePx === undefined) return s.judgeReason || ''
+      return `${f(s.distancePx, 1)} px${s.distanceMM !== undefined ? ' · ' + f(s.distanceMM, 2) + ' mm' : ''} · 平行度 ${f(s.parallelismPx, 2)} px`
+    case 'line_circle_measure':
+    case 'point_line_measure':
+      if (s.distancePx === undefined) return s.judgeReason || ''
+      return `${f(s.distancePx, 1)} px${s.distanceMM !== undefined ? ' · ' + f(s.distanceMM, 2) + ' mm' : ''}`
+    case 'circle_circle_measure':
+      if (s.centerDistancePx === undefined) return s.judgeReason || ''
+      return `圆心距 ${f(s.centerDistancePx, 1)} px${s.centerDistanceMM !== undefined ? ' · ' + f(s.centerDistanceMM, 2) + ' mm' : ''} · 间隙 ${f(s.edgeGapPx, 1)} px`
+    case 'point_point_measure':
+      if (s.distancePx === undefined) return s.judgeReason || ''
+      return `${f(s.distancePx, 1)} px${s.distanceMM !== undefined ? ' · ' + f(s.distanceMM, 2) + ' mm' : ''} · Δ(${f(s.dx, 1)}, ${f(s.dy, 1)})`
+    case 'caliper_array':
+      if (s.count === undefined) return s.judgeReason || ''
+      return `${s.count}/${s.arrayCount ?? s.count} 个${s.widthMeanMM !== undefined ? ' · 均宽 ' + f(s.widthMeanMM, 2) + ' mm' : ''}${s.pitchMeanMM !== undefined ? ' · 节距 ' + f(s.pitchMeanMM, 2) + ' mm' : ''}`
     case 'condition': {
       if (s.value === undefined || s.value === null) return ''
       const v = typeof s.value === 'number' ? fmt(s.value, 3) : String(s.value)

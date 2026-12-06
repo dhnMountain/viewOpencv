@@ -1,20 +1,22 @@
 <script setup>
-import { computed, nextTick, ref, watchEffect } from 'vue'
+import { computed, nextTick, onMounted, ref, watch, watchEffect } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Grid, Files, Star, StarFilled, Camera, Search, Delete, ArrowRight } from '@element-plus/icons-vue'
-import { state, canvasApi, refreshTemplates, selectedNode } from '../store'
+import { state, nodes, canvasApi, refreshTemplates, refreshSources, selectedNode } from '../store'
 import { api } from '../api'
 import { iconOf, CATEGORY_ICONS } from '../opIcons'
 
 const tab = ref('ops')
-const TPL_KINDS = [
+const LIB_TABS = [
+  { value: 'source', label: '数据源' },
   { value: 'template', label: '模板' },
-  { value: 'mask', label: '掩膜' },
-  { value: 'roiMask', label: '搜索区' }
+  { value: 'mask', label: '掩膜' }
 ]
-const tplKind = ref('template')
+const libTab = ref('source')
 const filteredTemplates = computed(() =>
-  (state.templates || []).filter(t => (t.kind || 'template') === tplKind.value))
+  (state.templates || []).filter(t => (t.kind || 'template') === libTab.value))
+const libCount = computed(() => (state.templates || []).length + (state.sources || []).length)
+const sourceInput = ref(null)
 // 首次使用默认展开工具树（VisionMaster 风格）；用户手动收起后记住选择
 const storedPin = localStorage.getItem('vn.palettePin')
 const pinned = ref(storedPin === null ? true : storedPin === '1')
@@ -95,7 +97,7 @@ function dragSource(e) {
 function dragTpl(e, t) {
   if ((t.kind || 'template') !== 'template') {
     e.preventDefault()
-    ElMessage.info('掩膜/搜索区资产请在节点参数的「模板与资产」中选择')
+    ElMessage.info('掩膜资产请在节点参数的「模板与资产」中选择')
     return
   }
   e.dataTransfer.setData('application/x-template', JSON.stringify(t))
@@ -112,7 +114,7 @@ function addSource() {
 
 function useTemplate(t) {
   if ((t.kind || 'template') !== 'template') {
-    ElMessage.info('掩膜/搜索区资产请在节点参数的「模板与资产」中选择')
+    ElMessage.info('掩膜资产请在节点参数的「模板与资产」中选择')
     return
   }
   const node = selectedNode()
@@ -126,7 +128,7 @@ function useTemplate(t) {
 }
 
 function startCrop() {
-  if (tplKind.value !== 'template') {
+  if (libTab.value !== 'template') {
     ElMessage.info('框选建模板只用于「模板」类型；掩膜请在训练对话框里绘制')
     return
   }
@@ -149,9 +151,10 @@ async function onUpload(e) {
   e.target.value = ''
   if (!f) return
   try {
-    const kindLabel = (TPL_KINDS.find(k => k.value === tplKind.value) || {}).label || '模板'
+    const kind = libTab.value === 'mask' ? 'mask' : 'template'
+    const kindLabel = kind === 'mask' ? '掩膜' : '模板'
     await api.upload(
-      `/api/templates?name=${encodeURIComponent(f.name)}&group=${encodeURIComponent(kindLabel)}&kind=${encodeURIComponent(tplKind.value)}`,
+      `/api/templates?name=${encodeURIComponent(f.name)}&group=${encodeURIComponent(kindLabel)}&kind=${encodeURIComponent(kind)}`,
       f
     )
     await refreshTemplates()
@@ -170,6 +173,72 @@ async function removeTpl(t) {
     ElMessage.error(err.message)
   }
 }
+
+/* ---------------- 数据源库 ---------------- */
+async function ensureSourceNode(name) {
+  let node = nodes.value.find(n => n.type === 'source')
+  if (!node && canvasApi.addSourceNode) {
+    canvasApi.addSourceNode()
+    await nextTick()
+    node = nodes.value.find(n => n.type === 'source')
+  }
+  if (node) {
+    node.data.name = name
+    node.data.error = false
+  }
+}
+
+async function useSource(s) {
+  try {
+    const res = await api.post('/api/sources/open', { name: s.name, type: s.type })
+    state.source = res
+    await ensureSourceNode(s.name)
+    state.previewRequest++
+    ElMessage.success(`已加载数据源 ${s.name}`)
+  } catch (err) {
+    ElMessage.error(err.message)
+  }
+}
+
+async function removeSource(s) {
+  try {
+    await api.del(`/api/sources?name=${encodeURIComponent(s.name)}&type=${encodeURIComponent(s.type)}`)
+    await refreshSources()
+    ElMessage.success('数据源已删除')
+  } catch (err) {
+    ElMessage.error(err.message)
+  }
+}
+
+function pickSource() { sourceInput.value && sourceInput.value.click() }
+
+function sourceMeta(s) {
+  const type = s.type === 'video' ? '视频' : '图片'
+  const dim = s.width ? ` · ${s.width}×${s.height}` : ''
+  const size = s.size ? ` · ${(s.size / 1048576).toFixed(1)} MB` : ''
+  return `${s.name} · ${type}${dim}${size}`
+}
+
+async function onSourceUpload(e) {
+  const f = e.target.files && e.target.files[0]
+  e.target.value = ''
+  if (!f) return
+  try {
+    const res = await api.upload(`/api/source/upload?name=${encodeURIComponent(f.name)}`, f)
+    state.source = res
+    await ensureSourceNode(f.name)
+    await refreshSources()
+    state.previewRequest++
+    ElMessage.success(`数据源已添加：${f.name}`)
+  } catch (err) {
+    ElMessage.error(err.message)
+  }
+}
+
+watch(libTab, v => {
+  if (v === 'source') refreshSources().catch(() => {})
+})
+onMounted(() => { refreshSources().catch(() => {}) })
 </script>
 
 <template>
@@ -201,10 +270,10 @@ async function removeTpl(t) {
 
       <div class="rail-spacer"></div>
 
-      <el-tooltip :content="`模板库 · ${state.templates.length} 个`" placement="right" :show-after="260" :offset="10">
+      <el-tooltip :content="`样本库 · ${libCount} 个`" placement="right" :show-after="260" :offset="10">
         <button class="rail-btn" :class="{ active: tab === 'tpl' }" @click="tab = 'tpl'">
           <el-icon><Files /></el-icon>
-          <span v-if="state.templates.length" class="rail-badge">{{ state.templates.length }}</span>
+          <span v-if="libCount" class="rail-badge">{{ libCount }}</span>
         </button>
       </el-tooltip>
       <el-tooltip :content="pinned ? '取消固定' : '固定展开'" placement="right" :show-after="260" :offset="10">
@@ -217,8 +286,10 @@ async function removeTpl(t) {
     <!-- 悬浮 / 固定时展开的面板 -->
     <div class="panel">
       <div class="panel-hd">
-        <span>{{ tab === 'ops' ? '算子库' : '模板库' }}</span>
-        <span class="hd-sub">{{ tab === 'ops' ? (query ? `${total} / ${state.operators.length} 个` : `${state.operators.length} 个`) : `${filteredTemplates.length} 个` }}</span>
+        <span>{{ tab === 'ops' ? '算子库' : '样本库' }}</span>
+        <span class="hd-sub">{{ tab === 'ops'
+          ? (query ? `${total} / ${state.operators.length} 个` : `${state.operators.length} 个`)
+          : (libTab === 'source' ? `${state.sources.length} 个` : `${filteredTemplates.length} 个`) }}</span>
         <el-tooltip :content="pinned ? '点击切换为悬浮显示' : '点击切换为固定显示'" placement="bottom" :show-after="300">
           <button
             class="pin-toggle"
@@ -308,46 +379,78 @@ async function removeTpl(t) {
       </div>
 
       <div v-else class="panel-body">
-        <el-radio-group v-model="tplKind" size="small" class="tpl-kind-tabs">
-          <el-radio-button v-for="k in TPL_KINDS" :key="k.value" :value="k.value">
+        <el-radio-group v-model="libTab" size="small" class="tpl-kind-tabs">
+          <el-radio-button v-for="k in LIB_TABS" :key="k.value" :value="k.value">
             {{ k.label }}
           </el-radio-button>
         </el-radio-group>
-        <div class="tpl-actions">
-          <el-button v-if="tplKind === 'template'" size="small" @click="startCrop">框选建模板</el-button>
-          <el-button size="small" @click="pickUpload">上传{{ TPL_KINDS.find(k => k.value === tplKind)?.label }}</el-button>
-          <input ref="uploadInput" type="file" accept="image/*" style="display:none" @change="onUpload" />
-        </div>
-        <div v-if="filteredTemplates.length" class="tpl-grid">
-          <el-tooltip
-            v-for="t in filteredTemplates"
-            :key="t.id"
-            :content="`${t.name} · ${t.width}×${t.height}`"
-            placement="right"
-            :show-after="500"
-            :offset="12"
-          >
-            <div
-              class="tpl-card"
-              :draggable="(t.kind || 'template') === 'template'"
-              @dragstart="dragTpl($event, t)"
-              @click="useTemplate(t)"
+
+        <template v-if="libTab === 'source'">
+          <div class="tpl-actions">
+            <el-button size="small" @click="pickSource">上传数据源</el-button>
+            <input ref="sourceInput" type="file" accept="image/*,video/*" style="display:none" @change="onSourceUpload" />
+          </div>
+          <div v-if="state.sources.length" class="tpl-grid">
+            <el-tooltip
+              v-for="s in state.sources"
+              :key="s.type + ':' + s.name"
+              :content="sourceMeta(s)"
+              placement="right"
+              :show-after="500"
+              :offset="12"
             >
-              <img :src="`/api/templates/${t.id}/thumb`" alt="" />
-              <div class="name">{{ t.name }}</div>
-              <span class="tpl-kind-badge">{{ (TPL_KINDS.find(k => k.value === (t.kind || 'template')) || {}).label }}</span>
-              <el-tooltip content="删除资产（内置示例删除后可重新生成）" placement="top" :show-after="400">
-                <el-button class="del" size="small" text :icon="Delete" @click.stop="removeTpl(t)" />
-              </el-tooltip>
-            </div>
-          </el-tooltip>
-        </div>
-        <div v-else class="tpl-empty">
-          还没有{{ TPL_KINDS.find(k => k.value === tplKind)?.label }}。<br />
-          <template v-if="tplKind === 'template'">先在预览区框选一块区域，或上传一张图片作为模板。</template>
-          <template v-else-if="tplKind === 'mask'">在轮廓匹配的「训练模板」对话框里绘制后点「保存当前掩膜为资产」，或直接上传黑白掩膜图。</template>
-          <template v-else>上传一张和输入图同比例的黑白图，或在后续版本里直接画图形搜索区。</template>
-        </div>
+              <div class="tpl-card" @click="useSource(s)">
+                <img :src="`/api/sources/thumb?type=${s.type}&name=${encodeURIComponent(s.name)}`" alt="" />
+                <div class="name">{{ s.name }}</div>
+                <span class="tpl-kind-badge">{{ s.type === 'video' ? '视频' : '图片' }}</span>
+                <el-tooltip content="删除数据源" placement="top" :show-after="400">
+                  <el-button class="del" size="small" text :icon="Delete" @click.stop="removeSource(s)" />
+                </el-tooltip>
+              </div>
+            </el-tooltip>
+          </div>
+          <div v-else class="tpl-empty">
+            还没有数据源。<br />
+            生成示例或上传图片/视频后会自动加入数据源库；点击卡片即可重新载入。
+          </div>
+        </template>
+
+        <template v-else>
+          <div class="tpl-actions">
+            <el-button v-if="libTab === 'template'" size="small" @click="startCrop">框选建模板</el-button>
+            <el-button size="small" @click="pickUpload">上传{{ libTab === 'mask' ? '掩膜' : '模板' }}</el-button>
+            <input ref="uploadInput" type="file" accept="image/*" style="display:none" @change="onUpload" />
+          </div>
+          <div v-if="filteredTemplates.length" class="tpl-grid">
+            <el-tooltip
+              v-for="t in filteredTemplates"
+              :key="t.id"
+              :content="`${t.name} · ${t.width}×${t.height}`"
+              placement="right"
+              :show-after="500"
+              :offset="12"
+            >
+              <div
+                class="tpl-card"
+                :draggable="(t.kind || 'template') === 'template'"
+                @dragstart="dragTpl($event, t)"
+                @click="useTemplate(t)"
+              >
+                <img :src="`/api/templates/${t.id}/thumb`" alt="" />
+                <div class="name">{{ t.name }}</div>
+                <span class="tpl-kind-badge">{{ (t.kind || 'template') === 'mask' ? '掩膜' : '模板' }}</span>
+                <el-tooltip content="删除资产（内置示例删除后可重新生成）" placement="top" :show-after="400">
+                  <el-button class="del" size="small" text :icon="Delete" @click.stop="removeTpl(t)" />
+                </el-tooltip>
+              </div>
+            </el-tooltip>
+          </div>
+          <div v-else class="tpl-empty">
+            还没有{{ libTab === 'mask' ? '掩膜' : '模板' }}。<br />
+            <template v-if="libTab === 'template'">先在预览区框选一块区域，或上传一张图片作为模板。</template>
+            <template v-else>在轮廓匹配的「训练模板」对话框里绘制后点「保存当前掩膜为资产」，或直接上传黑白掩膜图。</template>
+          </div>
+        </template>
       </div>
     </div>
   </aside>

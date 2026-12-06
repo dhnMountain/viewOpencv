@@ -166,3 +166,20 @@ set_target_properties(test_contour_match PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_BINARY_DIR}/bin
   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/bin
 )
+
+# 测量算子开发辅助测试（宽度/节距/线序/平行线/多卡尺阵列等单图算子）
+add_executable(test_measure tools/test_measure.cpp)
+target_include_directories(test_measure PRIVATE
+  backend/src
+  third_party
+  ${OpenCV_INCLUDE_DIRS}
+)
+target_link_libraries(test_measure PRIVATE ${OpenCV_LIBS})
+if(MSVC)
+  target_compile_options(test_measure PRIVATE /utf-8 /W3 /wd4996)
+endif()
+set_target_properties(test_measure PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+  RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_BINARY_DIR}/bin
+  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/bin
+)

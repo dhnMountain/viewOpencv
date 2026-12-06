@@ -32,7 +32,8 @@ const edgeActive = computed(() => hasFrame.value && showEdges.value)
 // 当前选中的轮廓匹配节点如果设置了矩形搜索 ROI，就在预览上持续画出边界，
 // 放大后仍能看出搜索范围。测量工具使用 rois（多矩形），轮廓匹配使用 roiShapes。
 const CONTOUR_OPS = new Set(['contour_match', 'fast_match', 'high_precision_match'])
-const ROI_TOOL_OPS = new Set(['gray_area', 'color_area', 'gray_compare', 'color_presence', 'blob_count'])
+const ROI_TOOL_OPS = new Set(['gray_area', 'color_area', 'gray_compare', 'color_presence', 'blob_count', 'color_sequence', 'parallel_line_measure'])
+const CALIPER_OPS = new Set(['width_measure', 'spacing_measure'])
 const selectedRoiNode = computed(() => {
   const n = nodes.value.find(x => x.id === state.selectedId)
   if (!n || n.type === 'source' || !n.data) return null
@@ -491,6 +492,80 @@ function renderMatchOverlay() {
   })
 }
 
+// 卡尺线叠加：宽度测量/间距检测用起止点百分比定义扫描线，
+// 预览上直接画出卡尺带和检测到的边缘/边缘对，避免用户只能靠数字猜位置。
+function drawCaliperOverlay(g, cr, sr, c) {
+  const n = nodes.value.find(x => x.id === state.selectedId)
+  if (!n || !CALIPER_OPS.has(n.data.op)) return
+  const p = n.data.params || {}
+  const X = v => cr.left - sr.left + Number(v ?? 0) * 0.01 * cr.width
+  const Y = v => cr.top - sr.top + Number(v ?? 0) * 0.01 * cr.height
+  const x1 = X(p.x1Pct), y1 = Y(p.y1Pct)
+  const x2 = X(p.x2Pct), y2 = Y(p.y2Pct)
+  const dx = x2 - x1, dy = y2 - y1
+  const len = Math.hypot(dx, dy)
+  if (len < 2) return
+  const ux = dx / len, uy = dy / len
+  const nx = -uy, ny = ux
+  const scale = c.height ? cr.height / c.height : 1
+  const half = Math.max(0.5, Number(p.caliperWidth || 5) * scale * 0.5)
+  g.save()
+  g.strokeStyle = '#ffb454'
+  g.lineWidth = 1
+  g.setLineDash([6, 3])
+  g.beginPath()
+  g.moveTo(x1 + nx * half, y1 + ny * half)
+  g.lineTo(x2 + nx * half, y2 + ny * half)
+  g.moveTo(x1 - nx * half, y1 - ny * half)
+  g.lineTo(x2 - nx * half, y2 - ny * half)
+  g.stroke()
+  g.setLineDash([])
+  g.beginPath()
+  g.moveTo(x1, y1); g.lineTo(x2, y2)
+  g.stroke()
+  g.fillStyle = '#ffb454'
+  g.fillRect(x1 - 3, y1 - 3, 6, 6)
+  g.fillRect(x2 - 3, y2 - 3, 6, 6)
+
+  const st = (state.stats && Array.isArray(state.stats.nodes))
+    ? (state.stats.nodes.find(k => k.id === n.id) || {}).stats : null
+  if (st) {
+    const at = pos => ({ x: x1 + ux * Number(pos || 0), y: y1 + uy * Number(pos || 0) })
+    if (Array.isArray(st.edges)) {
+      g.strokeStyle = '#7dd3fc'
+      for (const e of st.edges) {
+        const q = at(e.pos)
+        g.beginPath()
+        g.moveTo(q.x - nx * 4, q.y - ny * 4)
+        g.lineTo(q.x + nx * 4, q.y + ny * 4)
+        g.stroke()
+      }
+    }
+    if (Array.isArray(st.pairs)) {
+      g.strokeStyle = '#21d07a'
+      g.lineWidth = 1.5
+      for (const pair of st.pairs) {
+        const a = at(pair.pos1), b = at(pair.pos2)
+        g.beginPath()
+        g.moveTo(a.x - nx * 6, a.y - ny * 6)
+        g.lineTo(a.x + nx * 6, a.y + ny * 6)
+        g.moveTo(b.x - nx * 6, b.y - ny * 6)
+        g.lineTo(b.x + nx * 6, b.y + ny * 6)
+        g.moveTo(a.x, a.y); g.lineTo(b.x, b.y)
+        g.stroke()
+      }
+    }
+  }
+  g.font = '11px Consolas, monospace'
+  g.fillStyle = 'rgba(16,20,28,.86)'
+  const label = n.data.op === 'spacing_measure' ? 'PITCH' : 'CALIPER'
+  const tw = g.measureText(label).width
+  g.fillRect(x1, Math.max(0, y1 - 20), tw + 10, 15)
+  g.fillStyle = '#ffb454'
+  g.fillText(label, x1 + 5, Math.max(11, y1 - 8))
+  g.restore()
+}
+
 function drawRoi() {
   const s = syncScreenCanvas(roiCv.value)
   if (!s) return
@@ -500,6 +575,7 @@ function drawRoi() {
   const sr = stage.value.getBoundingClientRect()
   const g = s.g
   g.save()
+  drawCaliperOverlay(g, cr, sr, c)
   g.strokeStyle = '#ffb454'
   g.fillStyle = 'rgba(255,180,84,.07)'
   g.lineWidth = 1.5
@@ -673,7 +749,8 @@ watch(() => state.cropping, v => {
   }
 })
 watch([roiRect, displayShapes, zoom, () => pan.value.x, () => pan.value.y, hasFrame,
-       () => state.cropping, () => state.editingRoi, () => state.roiSelected], () => {
+       () => state.cropping, () => state.editingRoi, () => state.roiSelected,
+       () => state.selectedId, () => state.stats], () => {
   nextTick(drawRoi)
   setTimeout(drawRoi, 150)   // 等 .pv-frame 的 120ms 缩放过渡结束
 })

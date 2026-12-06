@@ -9,6 +9,7 @@ export const previewNodeId = ref('')
 export const state = reactive({
   operators: [],
   templates: [],
+  sources: [],
   stats: null,
   source: { type: 'none' },
   selectedId: null,
@@ -52,6 +53,10 @@ export const canvasApi = {
 
 export async function refreshTemplates() {
   state.templates = await api.get('/api/templates')
+}
+
+export async function refreshSources() {
+  state.sources = await api.get('/api/sources')
 }
 
 export function selectedNode() {

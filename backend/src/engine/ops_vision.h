@@ -1,5 +1,6 @@
 #pragma once
 #include "assets.h"
+#include "measure_common.h"
 #include "param.h"
 
 #include <opencv2/geometry/2d.hpp>   // OpenCV 5: boundingRect 等轮廓几何
@@ -885,8 +886,15 @@ public:
                          mkFloat("x2Pct", "终点 X %", 0.0, 100.0, 80.0, 1.0, true),
                          mkFloat("y2Pct", "终点 Y %", 0.0, 100.0, 50.0, 1.0, true),
                          mkInt("caliperWidth", "卡尺宽度 px", 1, 101, 5),
+                         mkInt("filterSize", "滤波尺寸 px", 1, 31, 3),
                          mkEnum("polarity", "边缘极性",
                                 {"any", "darkToLight", "lightToDark"}, "any", true),
+                         mkEnum("pairMode", "边缘对选择",
+                                {"first", "last", "widest", "narrowest",
+                                 "strongest", "weakest", "nearest"}, "first", true),
+                         mkFloat("idealWidthPx", "理想宽度 px", 0.0, 10000.0, 0.0, 0.1),
+                         mkFloat("widthTolPx", "宽度允许偏差 px", 0.0, 10000.0, 0.0, 0.1),
+                         mkFloat("minEdgeScore", "最小边缘分数", 0.0, 255.0, 0.0, 1.0),
                          mkInt("edgeThreshold", "边缘阈值", 1, 255, 20, "int", "slider", true),
                          mkBool("subpixel", "亚像素", true),
                          mkFloat("mmPerPixel", "像素尺寸 mm/px", 0.0, 1000.0, 0.0, 0.01),
@@ -904,7 +912,12 @@ public:
         x2_ = pNum(p, "x2Pct", 80.0, 0.0, 100.0);
         y2_ = pNum(p, "y2Pct", 50.0, 0.0, 100.0);
         caliperWidth_ = pInt(p, "caliperWidth", 5, 1, 101);
+        filterSize_ = oddInt(pInt(p, "filterSize", 3, 1, 31), 1, 31);
         polarity_ = pStr(p, "polarity", "any");
+        pairMode_ = pStr(p, "pairMode", "first");
+        idealWidthPx_ = pNum(p, "idealWidthPx", 0.0, 0.0, 10000.0);
+        widthTolPx_ = pNum(p, "widthTolPx", 0.0, 0.0, 10000.0);
+        minEdgeScore_ = pNum(p, "minEdgeScore", 0.0, 0.0, 255.0);
         edgeThreshold_ = pInt(p, "edgeThreshold", 20, 1, 255);
         subpixel_ = pBool(p, "subpixel", true);
         mmPerPixel_ = pNum(p, "mmPerPixel", 0.0, 0.0, 1000.0);
@@ -921,88 +934,68 @@ public:
                              static_cast<float>(in.rows * y1_ * 0.01));
         const cv::Point2f p2(static_cast<float>(in.cols * x2_ * 0.01),
                              static_cast<float>(in.rows * y2_ * 0.01));
-        const cv::Point2f dir = p2 - p1;
-        const float len = std::hypot(dir.x, dir.y);
-        if (len < 4.0f) {
+        const CaliperScan scan = scanCaliper(gray, p1, p2, caliperWidth_, filterSize_,
+                                             edgeThreshold_, subpixel_);
+        if (scan.len < 4.0f) {
             out = in;
             stats["error"] = "卡尺线太短";
             return;
         }
-        const cv::Point2f unit = dir * (1.0f / len);
-        const cv::Point2f normal(-unit.y, unit.x);
-        const int n = std::clamp(static_cast<int>(len * 2.0f), 32, 4096);
-        const int halfW = std::max(0, caliperWidth_ / 2);
-        std::vector<float> sample(static_cast<size_t>(n), 0.0f);
-        for (int i = 0; i < n; ++i) {
-            const float t = static_cast<float>(i) / static_cast<float>(n - 1);
-            const cv::Point2f base = p1 + dir * t;
-            float sum = 0.0f;
-            int cnt = 0;
-            for (int s = -halfW; s <= halfW; ++s) {
-                const cv::Point2f q = base + normal * static_cast<float>(s);
-                int x0 = static_cast<int>(std::floor(q.x));
-                int y0 = static_cast<int>(std::floor(q.y));
-                if (x0 < 0 || y0 < 0 || x0 + 1 >= gray.cols || y0 + 1 >= gray.rows) continue;
-                const float fx = q.x - x0, fy = q.y - y0;
-                const float v = gray.at<uchar>(y0, x0) * (1 - fx) * (1 - fy) +
-                                gray.at<uchar>(y0, x0 + 1) * fx * (1 - fy) +
-                                gray.at<uchar>(y0 + 1, x0) * (1 - fx) * fy +
-                                gray.at<uchar>(y0 + 1, x0 + 1) * fx * fy;
-                sum += v;
-                ++cnt;
-            }
-            sample[i] = cnt ? sum / cnt : 0.0f;
-        }
 
-        struct Edge { float pos; float strength; int sign; };
-        std::vector<Edge> edges;
-        for (int i = 1; i < n - 2; ++i) {
-            const float d = sample[i + 1] - sample[i - 1];
-            const float absd = std::abs(d);
-            if (absd < static_cast<float>(edgeThreshold_)) continue;
-            if (absd < std::abs(sample[i] - sample[i - 2]) ||
-                absd < std::abs(sample[i + 2] - sample[i]))
-                continue;
-            float off = 0.0f;
-            if (subpixel_) {
-                const float prev = sample[i] - sample[i - 2];
-                const float next = sample[i + 2] - sample[i];
-                const float den = prev - 2.0f * d + next;
-                if (std::abs(den) > 1e-6f)
-                    off = std::clamp(0.5f * (prev - next) / den, -0.5f, 0.5f);
-            }
-            const float pos = (static_cast<float>(i) + off) * len / static_cast<float>(n - 1);
-            edges.push_back({pos, absd, d > 0.0f ? 1 : -1});
-        }
+        json edgeArr = json::array();
+        for (const auto& e : scan.edges)
+            edgeArr.push_back({{"pos", e.pos}, {"strength", e.strength},
+                               {"polarity", e.sign > 0 ? "darkToLight" : "lightToDark"},
+                               {"x", e.pt.x}, {"y", e.pt.y}});
+        stats["edges"] = std::move(edgeArr);
+        stats["filterSize"] = filterSize_;
+        stats["pairMode"] = pairMode_;
 
         const int want = polarity_ == "darkToLight" ? 1 : (polarity_ == "lightToDark" ? -1 : 0);
-        int i1 = -1, i2 = -1;
-        for (int i = 0; i < static_cast<int>(edges.size()); ++i) {
-            if (want != 0 && edges[i].sign != want) continue;
-            i1 = i;
-            for (int j = i + 1; j < static_cast<int>(edges.size()); ++j) {
-                if (edges[j].sign != edges[i].sign) { i2 = j; break; }
-            }
-            break;
+        const auto candidates = caliperCandidates(scan, want, idealWidthPx_,
+                                                  widthTolPx_, minEdgeScore_);
+        json candArr = json::array();
+        for (const auto& c : candidates) {
+            if (candArr.size() >= 64) break;
+            candArr.push_back({{"i1", c.i1}, {"i2", c.i2},
+                               {"pos1", c.pos1}, {"pos2", c.pos2},
+                               {"widthPx", c.widthPx},
+                               {"centerX", c.center.x}, {"centerY", c.center.y},
+                               {"score", c.score}});
         }
-        if (i1 < 0 || i2 < 0) {
+        stats["candidateCount"] = static_cast<int>(candidates.size());
+        stats["candidates"] = std::move(candArr);
+
+        const auto pairs = selectCaliperPairs(candidates, pairMode_, idealWidthPx_, 1);
+        if (pairs.empty()) {
+            stats["error"] = "未找到边缘对";
+            stats["judgeEnabled"] = judgeEnable_;
+            stats["judgeField"] = judgeField_;
+            stats["judgeOp"] = judgeOp_;
+            stats["judgeLow"] = judgeLow_;
+            stats["judgeHigh"] = judgeHigh_;
+            stats["judgeValue"] = 0.0;
+            stats["judgeReason"] = "未找到边缘对";
+            stats["ok"] = false;
+            stats["hit"] = false;
             if (draw_) {
                 cv::Mat canvas = asBGR(in);
-                cv::line(canvas, p1, p2, cv::Scalar(0, 180, 255), 1, cv::LINE_AA);
-                drawTag(canvas, cv::Point(static_cast<int>(p1.x), static_cast<int>(p1.y) - 8),
+                drawCaliperBand(canvas, scan);
+                drawCaliperEdges(canvas, scan);
+                drawTag(canvas, cv::Point(static_cast<int>(p1.x),
+                                          static_cast<int>(p1.y) - 8),
                         "NO EDGE PAIR");
                 out = canvas;
             } else {
                 out = in;
             }
-            stats["error"] = "未找到边缘对";
-            stats["edges"] = json::array();
             return;
         }
-        const float widthPx = std::abs(edges[i2].pos - edges[i1].pos);
-        const float mid = (edges[i1].pos + edges[i2].pos) * 0.5f;
-        const cv::Point2f center = p1 + unit * mid;
-        const double angle = std::atan2(dir.y, dir.x) * 180.0 / CV_PI;
+
+        const CaliperCandidate& pair = pairs.front();
+        const float widthPx = pair.widthPx;
+        const cv::Point2f center = pair.center;
+        const double angle = std::atan2(p2.y - p1.y, p2.x - p1.x) * 180.0 / CV_PI;
 
         stats["widthPx"] = widthPx;
         if (mmPerPixel_ > 0.0) {
@@ -1014,43 +1007,46 @@ public:
         const bool ok = judgeValue(stats, judgeWidth, judgeEnable_, judgeField_,
                                    judgeOp_, judgeLow_, judgeHigh_);
         stats["hit"] = judgeEnable_ ? ok : true;
-        stats["edge1"] = edges[i1].pos;
-        stats["edge2"] = edges[i2].pos;
+        stats["edge1"] = pair.pos1;
+        stats["edge2"] = pair.pos2;
+        stats["edgeScore"] = pair.score;
         stats["centerX"] = center.x;
         stats["centerY"] = center.y;
         stats["angle"] = angle;
         stats["polarity"] = polarity_;
-        json arr = json::array();
-        for (const auto& e : edges)
-            arr.push_back({{"pos", e.pos}, {"strength", e.strength},
-                           {"polarity", e.sign > 0 ? "darkToLight" : "lightToDark"}});
-        stats["edges"] = std::move(arr);
+        stats["selectedPair"] = 0;
+        stats["pairs"] = json::array({{{"i1", pair.i1}, {"i2", pair.i2},
+                                       {"pos1", pair.pos1}, {"pos2", pair.pos2},
+                                       {"widthPx", pair.widthPx},
+                                       {"widthMM", mmPerPixel_ > 0.0
+                                                        ? pair.widthPx * mmPerPixel_ : 0.0},
+                                       {"centerX", pair.center.x},
+                                       {"centerY", pair.center.y},
+                                       {"score", pair.score}}});
 
         if (!draw_) {
             out = in;
             return;
         }
         cv::Mat canvas = asBGR(in);
-        cv::line(canvas, p1, p2, cv::Scalar(0, 180, 255), 1, cv::LINE_AA);
-        const cv::Point2f a = p1 + unit * edges[i1].pos;
-        const cv::Point2f b = p1 + unit * edges[i2].pos;
-        cv::circle(canvas, a, 4, cv::Scalar(0, 220, 120), -1, cv::LINE_AA);
-        cv::circle(canvas, b, 4, cv::Scalar(0, 220, 120), -1, cv::LINE_AA);
-        for (const auto& e : edges) {
-            if (&e == &edges[i1] || &e == &edges[i2]) continue;
-            cv::circle(canvas, p1 + unit * e.pos, 2, cv::Scalar(120, 160, 255), -1, cv::LINE_AA);
-        }
+        drawCaliperBand(canvas, scan);
+        drawCaliperEdges(canvas, scan);
+        drawCaliperPair(canvas, scan, pair, false);
         std::ostringstream txt;
+        txt.setf(std::ios::fixed);
+        txt.precision(2);
         txt << widthPx << " px";
         if (mmPerPixel_ > 0.0) txt << " / " << (widthPx * mmPerPixel_) << " mm";
-        drawTag(canvas, cv::Point(static_cast<int>(std::min(a.x, b.x)),
-                                  static_cast<int>(std::min(a.y, b.y)) - 8), txt.str());
+        drawTag(canvas, cv::Point(static_cast<int>(center.x),
+                                  static_cast<int>(center.y) - 14), txt.str());
         out = canvas;
     }
 private:
     double x1_ = 20.0, y1_ = 50.0, x2_ = 80.0, y2_ = 50.0;
-    int caliperWidth_ = 5, edgeThreshold_ = 20;
-    std::string polarity_ = "any", judgeField_ = "widthMM", judgeOp_ = "between";
+    int caliperWidth_ = 5, filterSize_ = 3, edgeThreshold_ = 20;
+    std::string polarity_ = "any", pairMode_ = "first";
+    std::string judgeField_ = "widthMM", judgeOp_ = "between";
+    double idealWidthPx_ = 0.0, widthTolPx_ = 0.0, minEdgeScore_ = 0.0;
     double mmPerPixel_ = 0.0, judgeLow_ = 0.0, judgeHigh_ = 0.0;
     bool subpixel_ = true, judgeEnable_ = false, draw_ = true;
 };

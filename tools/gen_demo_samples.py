@@ -1,4 +1,4 @@
-"""生成 9 组内置示例样本图（场景图 + 模板/参考图），每组内容各不相同。
+"""生成内置示例样本图（场景图 + 模板/参考图），每组内容各不相同。
 
 - 定位类（template/feature/backproject/shape）：场景图 = 噪点背景 + 精确贴入模板，
   保证模板匹配/特征匹配/颜色反投影/形状匹配都能稳定命中。
@@ -275,3 +275,61 @@ save_pair("featurepresence", fp_scene, fp_mark)
 width_scene = Image.new("RGB", (W, H), (30, 30, 30))
 ImageDraw.Draw(width_scene).rectangle([280, 100, 359, 299], fill=(255, 255, 255))
 save_scene("widthmeasure", width_scene)
+
+# 间距/节距：8 根白色竖条，宽 24px、间隙 36px、节距 60px
+pitch_scene = Image.new("RGB", (W, H), (30, 30, 30))
+pd = ImageDraw.Draw(pitch_scene)
+for i in range(8):
+    x = 80 + i * 60
+    pd.rectangle([x, 120, x + 23, 279], fill=(255, 255, 255))
+save_scene("pitchmeasure", pitch_scene)
+
+# 间距/节距 NG：缺第 4 根针
+pitch_ng = Image.new("RGB", (W, H), (30, 30, 30))
+pd = ImageDraw.Draw(pitch_ng)
+for i in range(8):
+    if i == 3:
+        continue
+    x = 80 + i * 60
+    pd.rectangle([x, 120, x + 23, 279], fill=(255, 255, 255))
+save_scene("pitchmeasure-ng", pitch_ng)
+
+# 线序检测：浅灰底 6 根线芯，颜色顺序 红绿蓝黄黑白
+seq_colors = [(255, 0, 0), (0, 200, 0), (0, 0, 255),
+              (255, 220, 0), (0, 0, 0), (255, 255, 255)]
+seq_scene = Image.new("RGB", (W, H), (180, 180, 180))
+sd = ImageDraw.Draw(seq_scene)
+for i, color in enumerate(seq_colors):
+    x = 80 + i * 90
+    sd.rectangle([x, 110, x + 29, 289], fill=color)
+save_scene("linesequence", seq_scene)
+
+# 线序检测 NG：黄/蓝互换
+seq_ng = Image.new("RGB", (W, H), (180, 180, 180))
+sd = ImageDraw.Draw(seq_ng)
+for i, color in enumerate([(255, 0, 0), (0, 200, 0), (255, 220, 0),
+                           (0, 0, 255), (0, 0, 0), (255, 255, 255)]):
+    x = 80 + i * 90
+    sd.rectangle([x, 110, x + 29, 289], fill=color)
+save_scene("linesequence-ng", seq_ng)
+
+# 平行线测量：白底黑色竖槽，槽宽约 80px
+for key, x2 in (("parallel", 359), ("parallel-ng", 363)):
+    slot = Image.new("RGB", (W, H), (255, 255, 255))
+    ImageDraw.Draw(slot).rectangle([280, 80, x2, 319], fill=(0, 0, 0))
+    save_scene(key, slot)
+
+# 线线测量：黑底两条相交白线
+lineline = Image.new("RGB", (W, H), (0, 0, 0))
+ld = ImageDraw.Draw(lineline)
+ld.line([(80, 300), (560, 100)], fill=(255, 255, 255), width=6)
+ld.line([(120, 90), (520, 330)], fill=(255, 255, 255), width=6)
+save_scene("lineline", lineline)
+
+# 几何测量：两个白圆 + 一条白线
+geometry = Image.new("RGB", (W, H), (0, 0, 0))
+gd = ImageDraw.Draw(geometry)
+gd.ellipse([120, 160, 199, 239], fill=(255, 255, 255))
+gd.ellipse([320, 160, 399, 239], fill=(255, 255, 255))
+gd.line([(100, 330), (540, 330)], fill=(255, 255, 255), width=4)
+save_scene("geometry", geometry)
