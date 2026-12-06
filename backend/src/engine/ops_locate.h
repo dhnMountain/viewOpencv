@@ -84,6 +84,11 @@ public:
     const OpInfo& info() const override {
         static OpInfo i{"angle_locate", "角度定位", "定位",
                         {mkEnum("mode", "定位模式", {"single", "two_line"}, "single", true),
+                         mkEnum("searchMode", "搜索方式", {"caliper", "auto"}, "caliper", true),
+                         mkInt("autoMinLengthPx", "自动最小线长 px", 20, 4000, 120,
+                               "int", "slider", true),
+                         mkInt("autoHoughThreshold", "自动霍夫阈值", 5, 255, 60),
+                         mkInt("autoMaxGapPx", "自动断裂容忍 px", 0, 100, 8),
                          mkFloat("x1Pct", "基线 A 起点 X %", 0.0, 100.0, 10.0, 1.0, true),
                          mkFloat("y1Pct", "基线 A 起点 Y %", 0.0, 100.0, 50.0, 1.0, true),
                          mkFloat("x2Pct", "基线 A 终点 X %", 0.0, 100.0, 90.0, 1.0, true),
@@ -110,7 +115,8 @@ public:
                          mkBool("outlierReject", "剔除离群点", true),
                          mkEnum("outputMode", "输出角度",
                                 {"lineA", "lineB", "included", "bisector"}, "lineA", true),
-                         mkEnum("angleRange", "角度范围", {"signed", "unsigned"}, "signed", true),
+                         mkEnum("angleRange", "角度范围",
+                                {"signed", "unsigned", "360"}, "signed", true),
                          mkFloat("angleOffset", "角度补偿 °", -180.0, 180.0, 0.0, 1.0),
                          mkBool("direction", "反向", false),
                          mkEnum("originMode", "原点",
@@ -120,8 +126,8 @@ public:
                          mkInt("frameW", "参考框宽 px（0=图像宽）", 0, 8192, 0),
                          mkInt("frameH", "参考框高 px（0=图像高）", 0, 8192, 0),
                          judgeEnableParam(),
-                         judgeFieldParam({"angle", "includedAngle", "residual", "inliers"},
-                                         "angle"),
+                         judgeFieldParam({"angle", "angle360", "includedAngle",
+                                          "residual", "inliers"}, "angle"),
                          judgeOpParam("between"),
                          judgeLowParam(-180.0),
                          judgeHighParam(180.0),
@@ -131,6 +137,10 @@ public:
 
     void setParams(const json& p) override {
         mode_ = pStr(p, "mode", "single");
+        searchMode_ = pStr(p, "searchMode", "caliper");
+        autoMinLength_ = pInt(p, "autoMinLengthPx", 120, 20, 4000);
+        autoHoughThreshold_ = pInt(p, "autoHoughThreshold", 60, 5, 255);
+        autoMaxGap_ = pInt(p, "autoMaxGapPx", 8, 0, 100);
         x1_ = pNum(p, "x1Pct", 10.0, 0.0, 100.0);
         y1_ = pNum(p, "y1Pct", 50.0, 0.0, 100.0);
         x2_ = pNum(p, "x2Pct", 90.0, 0.0, 100.0);
@@ -188,11 +198,21 @@ public:
 
         FitLine lineA, lineB;
         std::string err;
-        if (!fitFromBaseline(gray, a, b, lineA, err)) {
+        const bool autoMode = (searchMode_ == "auto");
+        if (autoMode) {
+            if (mode_ == "two_line") {
+                fail(in, out, stats, "自动搜索暂只支持单线模式");
+                return;
+            }
+            if (!fitAutoLine(gray, lineA, err)) {
+                fail(in, out, stats, "自动直线: " + err);
+                return;
+            }
+        } else if (!fitFromBaseline(gray, a, b, lineA, err)) {
             fail(in, out, stats, "基线 A: " + err);
             return;
         }
-        const bool twoLine = (mode_ == "two_line");
+        const bool twoLine = !autoMode && (mode_ == "two_line");
         if (twoLine && !fitFromBaseline(gray, aB, bB, lineB, err)) {
             fail(in, out, stats, "基线 B: " + err);
             return;
@@ -213,8 +233,10 @@ public:
 
         if (direction_) selected += 180.0;
         selected = normalizePoseAngle(selected + angleOffset_);
-        const double display = (angleRange_ == "unsigned")
-            ? normalizeAxisAngle(selected) : selected;
+        const double angle360 = selected < 0.0 ? selected + 360.0 : selected;
+        const double display = (angleRange_ == "360")
+            ? angle360
+            : ((angleRange_ == "unsigned") ? normalizeAxisAngle(selected) : selected);
 
         cv::Point2f origin;
         bool hasIntersection = false;
@@ -252,6 +274,7 @@ public:
         json item = {
             {"index", 1},
             {"x", origin.x}, {"y", origin.y}, {"angle", selected},
+            {"angle360", angle360},
             {"scaleX", 1.0}, {"scaleY", 1.0}, {"skew", 0.0},
             {"score", score}, {"tplW", frameW}, {"tplH", frameH},
             {"modelX", modelX}, {"modelY", modelY},
@@ -263,7 +286,9 @@ public:
         if (twoLine) item["lineB"] = lineJson(lineB);
 
         stats["mode"] = mode_;
+        stats["searchMode"] = searchMode_;
         stats["angle"] = selected;
+        stats["angle360"] = angle360;
         stats["angleDisplay"] = display;
         stats["angleSigned"] = normalizePoseAngle(selected);
         stats["angleUnsigned"] = normalizeAxisAngle(selected);
@@ -292,7 +317,8 @@ public:
         stats["hit"] = true;
 
         double judgeVal = selected;
-        if (judgeField_ == "includedAngle") judgeVal = included;
+        if (judgeField_ == "angle360") judgeVal = angle360;
+        else if (judgeField_ == "includedAngle") judgeVal = included;
         else if (judgeField_ == "residual") judgeVal = rms;
         else if (judgeField_ == "inliers") judgeVal = totalInliers;
         const bool ok = judgeValue(stats, judgeVal, judgeEnable_, judgeField_,
@@ -308,8 +334,8 @@ public:
             return;
         }
         cv::Mat canvas = asBGR(in);
-        drawBaseline(canvas, a, b, cv::Scalar(130, 130, 130));
-        drawFit(canvas, lineA, cv::Scalar(80, 220, 140));
+        if (!autoMode) drawBaseline(canvas, a, b, cv::Scalar(130, 130, 130));
+        drawFit(canvas, lineA, cv::Scalar(0, 220, 80));
         if (twoLine) {
             drawBaseline(canvas, aB, bB, cv::Scalar(130, 130, 130));
             drawFit(canvas, lineB, cv::Scalar(255, 180, 60));
@@ -462,6 +488,83 @@ private:
         return true;
     }
 
+    // 自动搜索：Canny + HoughLinesP 找最长直线，再用卡尺沿法线精修。
+    // 用边缘亮侧定向：让亮侧始终位于拟合方向的 +90°，从而得到 0~360° 有向角。
+    static void orientToBright(const cv::Mat& gray, FitLine& l) {
+        cv::Point2f n(-l.dir.y, l.dir.x);
+        float vPlus = 0, vMinus = 0;
+        const bool okPlus = bilinearGray(gray, l.mid + n * 6.0f, vPlus);
+        const bool okMinus = bilinearGray(gray, l.mid - n * 6.0f, vMinus);
+        if (okPlus && okMinus && vMinus > vPlus + 1.0f) {
+            l.dir = -l.dir;
+            std::swap(l.p1, l.p2);
+        }
+        l.angle = std::atan2(l.dir.y, l.dir.x) * 180.0 / CV_PI;
+    }
+
+    bool fitAutoLine(const cv::Mat& gray, FitLine& out, std::string& err) const {
+        cv::Mat edges;
+        const int high = std::clamp(edgeThreshold_, 10, 255);
+        cv::Canny(gray, edges, std::max(5, high / 2), high, 3);
+        std::vector<cv::Vec4i> lines;
+        cv::HoughLinesP(edges, lines, 1.0, CV_PI / 180.0,
+                        autoHoughThreshold_, autoMinLength_, autoMaxGap_);
+        if (lines.empty()) {
+            err = "未找到直线";
+            return false;
+        }
+        int best = -1;
+        double bestLen = -1.0;
+        for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
+            const double len = std::hypot(lines[i][2] - lines[i][0],
+                                          lines[i][3] - lines[i][1]);
+            if (len > bestLen) { bestLen = len; best = i; }
+        }
+        if (best < 0 || bestLen < 10.0) { err = "直线太短"; return false; }
+        const cv::Point2f a(static_cast<float>(lines[best][0]),
+                            static_cast<float>(lines[best][1]));
+        const cv::Point2f b(static_cast<float>(lines[best][2]),
+                            static_cast<float>(lines[best][3]));
+        const cv::Point2f delta = b - a;
+        const cv::Point2f baseUnit = delta * (1.0f / static_cast<float>(bestLen));
+        const cv::Point2f normal(-baseUnit.y, baseUnit.x);
+        const float half = static_cast<float>(caliperLength_) * 0.5f;
+        const int wantSign = signOfPolarity(polarity_);
+        const int n = std::max(6, caliperCount_);
+        std::vector<cv::Point2f> pts;
+        pts.reserve(static_cast<size_t>(n));
+        for (int i = 0; i < n; ++i) {
+            const float t = (static_cast<float>(i) + 0.5f) / static_cast<float>(n);
+            const cv::Point2f center = a + delta * t;
+            const CaliperScan scan = scanCaliper(
+                gray, center - normal * half, center + normal * half,
+                caliperWidth_, filterSize_, edgeThreshold_, subpixel_);
+            const int pick = pickEdge(scan, edgeSelect_, wantSign, minEdgeScore_);
+            if (pick >= 0) pts.push_back(scan.edges[static_cast<size_t>(pick)].pt);
+        }
+        bool ok = false;
+        if (static_cast<int>(pts.size()) >= std::max(3, minInliers_)) {
+            ok = fitPoints(pts, baseUnit, fitMethod_, maxResidual_, minInliers_,
+                           outlierReject_, out, err);
+        }
+        if (!ok) {
+            // Hough 端点回退：仍可用，但精度低于精修结果。
+            out.p1 = a;
+            out.p2 = b;
+            out.dir = baseUnit;
+            out.mid = (a + b) * 0.5f;
+            out.angle = std::atan2(baseUnit.y, baseUnit.x) * 180.0 / CV_PI;
+            out.rms = 0.0;
+            out.points = 2;
+            out.inliers = 2;
+            out.inlierPts = {a, b};
+            out.ok = true;
+            err.clear();
+        }
+        orientToBright(gray, out);
+        return true;
+    }
+
     bool fitFromBaseline(const cv::Mat& gray, const cv::Point2f& a,
                          const cv::Point2f& b, FitLine& out,
                          std::string& err) const {
@@ -526,31 +629,51 @@ private:
 
     static void drawFit(cv::Mat& canvas, const FitLine& l, const cv::Scalar& color) {
         if (!l.ok) return;
-        cv::line(canvas, l.p1, l.p2, color, 2, cv::LINE_AA);
+        const int thick = canvas.cols >= 1000 ? 3 : 2;
+        cv::line(canvas, l.p1, l.p2, color, thick, cv::LINE_AA);
+        const int radius = canvas.cols >= 1000 ? 3 : 2;
         for (const auto& p : l.inlierPts)
-            cv::circle(canvas, p, 2, cv::Scalar(0, 165, 255), -1, cv::LINE_AA);
+            cv::circle(canvas, p, radius, cv::Scalar(0, 165, 255), -1, cv::LINE_AA);
+    }
+
+    static void drawBadge(cv::Mat& canvas, const std::string& text, double scale) {
+        int baseline = 0;
+        const cv::Size sz = cv::getTextSize(text, cv::FONT_HERSHEY_SIMPLEX,
+                                            scale, 2, &baseline);
+        cv::Rect box(12, 12, sz.width + 18, sz.height + baseline + 14);
+        box &= cv::Rect(0, 0, canvas.cols, canvas.rows);
+        if (box.width < 4 || box.height < 4) return;
+        cv::rectangle(canvas, box, cv::Scalar(18, 18, 18), cv::FILLED);
+        cv::rectangle(canvas, box, cv::Scalar(0, 180, 80), 1, cv::LINE_AA);
+        cv::putText(canvas, text,
+                    cv::Point(box.x + 8, box.y + sz.height + 6),
+                    cv::FONT_HERSHEY_SIMPLEX, scale, cv::Scalar(0, 255, 0),
+                    2, cv::LINE_AA);
     }
 
     void drawOrigin(cv::Mat& canvas, const cv::Point2f& origin, double angle,
                     const json& stats) const {
-        cv::drawMarker(canvas, origin, cv::Scalar(0, 255, 255),
-                       cv::MARKER_CROSS, 14, 1, cv::LINE_AA);
-        const cv::Point2f d = angleDir(angle) * 44.0f;
-        cv::arrowedLine(canvas, origin, origin + d, cv::Scalar(0, 255, 255),
-                        2, cv::LINE_AA, 0, 0.25);
+        const cv::Scalar green(0, 255, 0);
+        cv::drawMarker(canvas, origin, green, cv::MARKER_CROSS, 20, 2, cv::LINE_AA);
+        const float arrowLen = canvas.cols >= 1000 ? 70.0f : 48.0f;
+        const cv::Point2f d = angleDir(angle) * arrowLen;
+        cv::arrowedLine(canvas, origin, origin + d, green,
+                        3, cv::LINE_AA, 0, 0.28);
         const double shown = stats.value("angleDisplay", angle);
         std::ostringstream oss;
         oss << std::fixed << std::setprecision(2) << shown
-            << "deg  RMS " << stats.value("rms", 0.0) << "px";
-        const int tx = std::clamp(static_cast<int>(origin.x) + 10, 4,
-                                  std::max(4, canvas.cols - 8));
-        const int ty = std::clamp(static_cast<int>(origin.y) + 28, 18,
-                                  std::max(18, canvas.rows - 6));
-        drawTag(canvas, cv::Point(tx, ty), oss.str(),
-                cv::Scalar(0, 230, 255), 0.55);
+            << "deg   RMS " << stats.value("rms", 0.0) << "px"
+            << "   N " << stats.value("inliers", 0) << "/"
+            << stats.value("points", 0);
+        const double scale = std::clamp(canvas.cols / 1200.0, 0.9, 1.5);
+        drawBadge(canvas, oss.str(), scale);
     }
 
     std::string mode_ = "single";
+    std::string searchMode_ = "caliper";
+    int autoMinLength_ = 120;
+    int autoHoughThreshold_ = 60;
+    int autoMaxGap_ = 8;
     double x1_ = 10.0, y1_ = 50.0, x2_ = 90.0, y2_ = 50.0;
     double x1B_ = 10.0, y1B_ = 60.0, x2B_ = 90.0, y2B_ = 60.0;
     int caliperCount_ = 16, caliperLength_ = 40, caliperWidth_ = 3, filterSize_ = 3;

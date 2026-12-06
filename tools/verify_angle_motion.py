@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""生成并验证角度定位运动示例（100 帧旋转直角件）。
+"""生成并验证角度定位 360° 运动示例（360 帧旋转直角件）。
 
 流程：
-  1. POST /api/examples/angle-motion，后端生成 100 帧 PNG + 10fps MP4；
-  2. 用 test_measure.exe 对每帧执行 angle_locate（固定基线/卡尺）；
-  3. 与 ground_truth.json 对比，输出最大/平均角度误差。
+  1. POST /api/examples/angle-motion，后端生成 360 帧 1280x800 PNG + 10fps MP4；
+  2. 用 test_measure.exe 对每帧执行 angle_locate（自动直线 + 360° 有向角）；
+  3. 与 ground_truth.json 对比，输出最大/平均角度误差（按 360° 循环误差）。
 
 用法（先启动后端，建议用测试端口）：
   python tools/verify_angle_motion.py --url http://127.0.0.1:8899 \
@@ -15,22 +15,26 @@ import json
 import re
 import subprocess
 import sys
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
 PARAMS = {
-    "mode": "single",
-    "x1Pct": 25.56, "y1Pct": 35, "x2Pct": 74.44, "y2Pct": 35,
-    "caliperCount": 24, "caliperLengthPx": 300, "caliperWidth": 3, "filterSize": 3,
-    "scanAngle": 0, "polarity": "any", "edgeSelect": "first",
-    "edgeThreshold": 20, "minEdgeScore": 0, "subpixel": True,
+    "mode": "single", "searchMode": "auto",
+    "autoMinLengthPx": 300, "autoHoughThreshold": 100, "autoMaxGapPx": 20,
+    "caliperCount": 24, "caliperLengthPx": 40, "caliperWidth": 3, "filterSize": 3,
+    "polarity": "any", "edgeSelect": "nearest",
+    "edgeThreshold": 50, "minEdgeScore": 0, "subpixel": True,
     "fitMethod": "robust", "maxResidualPx": 2, "minInliers": 8,
-    "outlierReject": True, "outputMode": "lineA", "angleRange": "signed",
+    "outlierReject": True, "outputMode": "lineA", "angleRange": "360",
     "angleOffset": 0, "direction": False,
     "originMode": "lineMidpoint", "frameW": 0, "frameH": 0,
     "judgeEnable": False, "draw": False,
 }
+
+
+def angle_error(a, b):
+    d = abs((a - b + 180.0) % 360.0 - 180.0)
+    return d
 
 
 def post_json(url, path, body):
@@ -67,7 +71,7 @@ def main():
             print(f"找不到 test_measure.exe: {args.exe}", file=sys.stderr)
             return 2
 
-    print("生成 100 帧 + 10fps 视频 …")
+    print("生成 360 帧 + 10fps 视频 …")
     gen = post_json(args.url, "/api/examples/angle-motion", {})
     if not gen.get("ok"):
         print("生成失败:", gen, file=sys.stderr)
@@ -87,9 +91,9 @@ def main():
             fails.append((fr["file"], fr["angle"],
                           None if st is None else st.get("error", "no hit")))
             continue
-        measured = float(st.get("angle", 0.0))
+        measured = float(st.get("angle360", st.get("angle", 0.0)))
         rows.append((fr["file"], float(fr["angle"]), measured,
-                     measured - float(fr["angle"]),
+                     angle_error(measured, float(fr["angle"])),
                      float(st.get("rms", 0.0)), int(st.get("inliers", 0))))
 
     print(f"通过 {len(rows)}/{len(truth['frames'])} 帧")
@@ -103,10 +107,10 @@ def main():
               f"(真值 {worst[1]:.2f} / 测量 {worst[2]:.2f})")
         print(f"平均误差: {mean_err:.4f}°  最大 RMS: {worst_rms:.4f}px  "
               f"最少内点: {min_inliers}")
-        print("抽样:", [(r[0], round(r[1], 2), round(r[2], 2)) for r in rows[::20]])
+        print("抽样:", [(r[0], round(r[1], 2), round(r[2], 2)) for r in rows[::60]])
     if fails:
         print("失败帧:", fails[:10])
-    ok = not fails and rows and max(abs(r[3]) for r in rows) <= args.max_error
+    ok = not fails and rows and max(r[3] for r in rows) <= args.max_error
     return 0 if ok else 1
 
 

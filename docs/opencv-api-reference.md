@@ -2255,38 +2255,42 @@ VisionMaster 高精度/特征匹配的简化入口：底层复用 `feature_match
 对齐 VisionMaster 的直线查找/角平分线思路，自带基线 + 卡尺，不依赖上游 `fit_line`/`hough_lines`：
 
 ```text
-基线 A/B → 多卡尺垂直扫描 → 亚像素边缘 → 选边缘 → 鲁棒直线拟合
-        → 单线角度 / 双线夹角 / 角平分线 → 原点位姿
+卡尺模式：基线 A/B → 多卡尺垂直扫描 → 亚像素边缘 → 选边缘 → 鲁棒直线拟合
+自动模式：Canny + HoughLinesP 找最长直边 → 卡尺精修 → 亮侧定向
+        → 单线角度 / 双线夹角 / 角平分线 / 0~360° 有向角 → 原点位姿
 ```
 
 | 模式 | 说明 |
 |---|---|
-| `single` | 单条基线拟合一条直线，输出直线角度 |
-| `two_line` | 两条基线各拟合一条直线，可输出 A/B 角度、夹角、角平分线 |
+| `searchMode=caliper`、`single` | 单条基线拟合一条直线，输出直线角度 |
+| `searchMode=caliper`、`two_line` | 两条基线各拟合一条直线，可输出 A/B 角度、夹角、角平分线 |
+| `searchMode=auto` | 自动找画面中最长直边；用边缘亮侧定向，输出 0~360° 有向角（仅单线） |
 
 | 参数 | 说明 | 默认 |
 |---|---|---|
+| `searchMode` | `caliper` 固定基线卡尺 / `auto` 自动直线 | `caliper` |
+| `autoMinLengthPx` / `autoHoughThreshold` / `autoMaxGapPx` | 自动模式最短线长、霍夫阈值、断裂容忍 | 120 / 60 / 8 |
 | `x1Pct/y1Pct/x2Pct/y2Pct` | 基线 A 的起终点（图像百分比） | 10/50 → 90/50 |
 | `x1PctB/y1PctB/x2PctB/y2PctB` | 基线 B | 10/60 → 90/60 |
-| `caliperCount` / `caliperLengthPx` / `caliperWidth` / `filterSize` | 卡尺数量、长度、宽度、滤波核 | 16 / 40 / 3 / 3 |
+| `caliperCount` / `caliperLengthPx` / `caliperWidth` / `filterSize` | 卡尺数量、长度、宽度、滤波核；自动模式用于精修采样 | 16 / 40 / 3 / 3 |
 | `scanAngle` | 扫描方向相对基线法线的偏角，0 = 垂直基线 | 0 |
 | `polarity` / `edgeSelect` / `edgeThreshold` / `minEdgeScore` | 边缘极性、选择方式（strongest/first/last/nearest）、阈值、最小强度 | `any` / `strongest` / 20 / 0 |
 | `subpixel` | 亚像素边缘 | true |
 | `fitMethod` / `maxResidualPx` / `minInliers` / `outlierReject` | L2/Huber/鲁棒拟合、最大残差、最少内点、剔除离群点 | `robust` / 1.5 / 6 / true |
 | `outputMode` | 输出角度：`lineA` / `lineB` / `included` / `bisector` | `lineA` |
-| `angleRange` / `angleOffset` / `direction` | 有向/无向角度、补偿角、反向 | `signed` / 0 / false |
+| `angleRange` / `angleOffset` / `direction` | 角度范围 `signed` (-180~180) / `unsigned` (0~180) / `360` (0~360)、补偿角、反向 | `signed` / 0 / false |
 | `originMode` / `originX` / `originY` | 原点：拟合线中点 / 两线交点 / 自定义百分比 | `lineMidpoint` / 50 / 50 |
 | `frameW` / `frameH` | 位姿参考框，0 = 图像尺寸；供位置修正使用 | 0 |
-| `judgeEnable/judgeField/judgeOp/judgeLow/judgeHigh` | 判定 angle / includedAngle / residual / inliers | 关闭 / `angle` / `between` / -180~180 |
-| `draw` | 绘制基线、拟合线、边缘点、原点方向、角度/残差 | true |
+| `judgeEnable/judgeField/judgeOp/judgeLow/judgeHigh` | 判定 angle / angle360 / includedAngle / residual / inliers | 关闭 / `angle` / `between` / -180~180 |
+| `draw` | 绘制拟合线、边缘点、绿色方向箭头、左上角角度/RMS/内点标签 | true |
 
-输出补充：`angleDisplay`、`angleSigned`、`angleUnsigned`、`angleA`、`angleB`、`includedAngle`、`bisectorAngle`、`rms/rmsA/rmsB`、`inliers/points`、`lineA/lineB`、`intersectionX/Y`。位姿写入 `ctx.poses`，可直接接 `pose_align`。
+输出补充：`angleDisplay`、`angle360`、`angleSigned`、`angleUnsigned`、`angleA`、`angleB`、`includedAngle`、`bisectorAngle`、`rms/rmsA/rmsB`、`inliers/points`、`lineA/lineB`、`intersectionX/Y`。位姿写入 `ctx.poses`，可直接接 `pose_align`。
 
-> 单直线只有轴线方向，存在 0°/180° 歧义：`angleRange=signed` 时用基线绘制方向定向；零件可能翻转时应使用双线/角平分线，或先用 `target_locate` 定粗朝向再用 `angle_locate` 精修。
+> 单直线只有轴线方向，存在 0°/180° 歧义：`angleRange=signed` 时用基线绘制方向定向；`searchMode=auto` 用边缘亮侧定向，可输出连续 0~360° 有向角（要求目标有明确的亮/暗侧）。零件可能翻转时应使用双线/角平分线，或先用 `target_locate` 定粗朝向再用 `angle_locate` 精修。
 
 示例：直边 `-18.00°`、RMS `0.09px`、20/20 内点；V 形槽夹角 `79.61°`、角平分线 `-90.00°`、32/32 内点。
 
-运动视频示例：`POST /api/examples/angle-motion` 每次生成 100 帧 900×600 旋转直角件 PNG（`data/sequences/angle_motion_100`）和 10fps MP4（`data/videos`），并写入逐帧 `ground_truth.json`。内置「角度定位·旋转直角件」示例使用固定基线 + 24 卡尺 + `edgeSelect=first`；`tools/verify_angle_motion.py` 可逐帧运行 `test_measure` 并与真值对比。
+运动视频示例：`POST /api/examples/angle-motion` 每次生成 360 帧 1280×800 旋转直角件 PNG（`data/sequences/angle_motion_360`）和 10fps MP4（`data/videos`），并写入逐帧 `ground_truth.json`。内置「角度定位·旋转直角件」使用 `searchMode=auto`，实测 360/360 帧命中，最大误差 `0.0202°`、平均 `0.0058°`、RMS ≤`0.0961px`；`tools/verify_angle_motion.py` 可逐帧运行 `test_measure` 并与真值对比。
 
 #### 标定转换 `calib_transform`
 
