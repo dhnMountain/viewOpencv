@@ -548,6 +548,21 @@ const DEMO_SCHEMES = [
     chain: [{ op: 'robot_output', params: {
               poseSource: 'n2', poseIndex: 0, format: 'json', angleMode: '360',
               angleOffset: 0, requireOk: false, draw: true } }] },
+  { key: 'screen_calib_demo', sampleKey: 'circleangle', name: '屏幕标定·模拟输出',
+    op: 'angle_locate', noGray: true, noTemplate: true, calibDemo: true,
+    params: { mode: 'single', searchMode: 'circle',
+              circleParam1: 100, circleParam2: 30,
+              circleMinRadius: 10, circleMaxRadius: 200, circleMinDist: 40,
+              angleRange: '360', angleOffset: 0, direction: false,
+              judgeEnable: false, draw: true },
+    chain: [
+      { op: 'calib_transform', params: {
+              calibId: 'demo_screen', poseSource: 'n2', poseIndex: 0,
+              flipX: false, flipY: false, angleOffset: 0, draw: true } },
+      { op: 'robot_output', params: {
+              poseSource: 'n3', poseIndex: 0, format: 'json', angleMode: '360',
+              angleOffset: 0, requireOk: false, draw: true } }
+    ] },
   { key: 'contour',    sampleKey: 'contour1280center', name: '轮廓匹配',   op: 'contour_match',
     params: { angleMin: -180, angleMax: 180, angleStep: 2,
               scaleMin: 0.9, scaleMax: 1.1, scaleSteps: 6,
@@ -1006,6 +1021,20 @@ async function registerSampleTemplate(key) {
   return tpl
 }
 
+// 示例内自动完成“屏幕/平面标定”：把模拟图上矩形板的四角映射到 mm，
+// 保存为 demo_screen，供后续 calib_transform 直接引用。
+async function ensureDemoCalibration() {
+  const sol = await api.post('/api/calib/plane/solve', {
+    mode: 'homography',
+    imagePoints: [[90, 150], [810, 150], [810, 450], [90, 450]],
+    worldPoints: [[0, 0], [72, 0], [72, 30], [0, 30]],
+    unit: 'mm'
+  })
+  await api.post('/api/calib/plane', {
+    ...sol, id: 'demo_screen', name: '示例·屏幕标定'
+  })
+}
+
 async function generateDemo(key) {
   if (demoLoading) return
   demoLoading = true
@@ -1045,6 +1074,7 @@ async function generateDemo(key) {
           ? { id: videoAsset, name: '示例·运动视频轮廓' }
           : await registerSampleTemplate(sampleKey))
     await loadSource()
+    if (d.calibDemo) await ensureDemoCalibration()
 
     // 管线：数据源 →（可选灰度）→ 工具算子 →（可选后续算子）。
     // noGray=true 的工具内部自行做灰度/颜色转换；noTemplate=true 的示例不需要模板资产。
