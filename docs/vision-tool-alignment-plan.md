@@ -742,6 +742,7 @@ VisionMaster 的「特征匹配」是边缘特征模板匹配（建模 ROI 学�
 - 前端 `MATCH_MODEL_OPS` 统一包含 `contour_match` / `feature_match` / `fast_match` / `high_precision_match`，特征模型训练、建模 ROI、搜索 ROI 编辑区对 `feature_match` 可见；预览、缩略图、节点摘要同步支持。
 - 旧方案兼容：`FlowCanvas.loadGraph` 检测 `feature_match` 节点上的 SIFT 专有参数（`features` / `ratio` / `minInliers`），自动迁移为 `sift_match`，避免旧工程打开后按边缘模型执行。
 - 示例：内置「特征匹配」改为边缘特征流程（3 个旋转/缩放目标，count=3、best≈0.95、modelPoints≈2318、OK）；新增「SIFT 特征匹配」示例沿用原 SIFT 参数（count=3、best≈0.92、OK）。
+- 示例样本更新：原 4×5 周期方格模板存在 180° 对称歧义，且 0.85/1.15 两个目标落在默认尺度网格（0.5–1.5，6 档：…0.9/1.1/1.3…）之外，实测三项分数仅 0.950/0.887/0.789，`minScore` 提到 0.9 时只剩 1 个目标。现改为 `featurebadge` 非对称徽标（圆环 + L 形块 + 斜条 + 单角缺口 + 细纹理区），目标尺度改用 0.9/1.1/1.3 对齐搜索网格；`minScore=0.9` 下 3/3 命中（0.968–0.974），SIFT 示例同样 3/3。
 - 算子总数 176；`/api/operators` 校验 `feature_match` 46 参数、`sift_match` 25 参数，UI 冒烟确认两个示例均 3/3 OK 且模型/搜索区正常渲染。
 
 ### 12.15 后续（P3 剩余）

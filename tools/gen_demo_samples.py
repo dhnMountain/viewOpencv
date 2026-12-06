@@ -40,16 +40,39 @@ def checker(size=96, cell=12):
     return im
 
 
-def window_grid():
-    w, h = 132, 108
-    im = Image.new("RGB", (w, h), (38, 34, 30))
+FEATURE_BG = (52, 48, 44)
+
+
+def feature_badge():
+    # 非对称边缘特征模板：圆环 + L 形块 + 斜条 + 单角缺口。
+    # 旧模板是 4×5 周期方格，旋转 180° 后与自身几乎一致，搜索时容易
+    # 产生角度歧义（±θ 同分），且有效边缘点少，分数很难稳定在 0.9 以上。
+    w, h = 150, 110
+    im = Image.new("RGB", (w, h), FEATURE_BG)
     d = ImageDraw.Draw(im)
-    for r in range(4):
-        for c in range(5):
-            x0, y0 = 6 + c * 25, 6 + r * 25
-            shade = 150 + ((r * 5 + c) % 3) * 30
-            d.rectangle([x0, y0, x0 + 20, y0 + 19], fill=(shade, shade - 10, shade - 30),
-                        outline=(16, 16, 16), width=2)
+    # 外框：亮色圆角板 + 深色描边，提供明确的四条边和圆角
+    d.rounded_rectangle([7, 7, 142, 102], radius=10, fill=(205, 208, 214),
+                        outline=(22, 22, 24), width=3)
+    # 左上：同心圆环，方向性弱但角点/曲率丰富
+    cx, cy = 43, 43
+    d.ellipse([cx - 27, cy - 27, cx + 27, cy + 27], fill=(30, 32, 36),
+              outline=(88, 94, 104), width=2)
+    d.ellipse([cx - 14, cy - 14, cx + 14, cy + 14], fill=(205, 208, 214))
+    d.ellipse([cx - 5, cy - 5, cx + 5, cy + 5], fill=(30, 32, 36))
+    # 右侧：L 形深色块 + 斜向亮条，打破上下/左右对称
+    d.polygon([(86, 22), (130, 22), (130, 50), (105, 50), (105, 84), (86, 84)],
+              fill=(30, 32, 36))
+    d.line([(94, 90), (134, 60)], fill=(238, 240, 244), width=7)
+    # 右上角缺口：唯一的不对称标记，锁定 0°/180° 朝向
+    d.polygon([(118, 7), (142, 7), (142, 31)], fill=FEATURE_BG)
+    # 左下亮点
+    d.rectangle([18, 84, 30, 96], fill=(238, 240, 244))
+    # 右下细纹理区：给 SIFT 提供足够关键点（大面积平板区域特征点太少）
+    for r in range(3):
+        for c in range(3):
+            x0, y0 = 62 + c * 9, 72 + r * 9
+            d.ellipse([x0 - 2, y0 - 2, x0 + 2, y0 + 2], fill=(30, 32, 36))
+            d.ellipse([x0 - 1, y0 - 1, x0 + 1, y0 + 1], fill=(238, 240, 244))
     return im
 
 
@@ -165,15 +188,17 @@ def paste_targets_varied(bg, mark, specs, fill):
 m = checker()
 save_pair("template", paste_targets(noisy_bg((32, 36, 46), 5, 1), m, 3), m)
 
-m = window_grid()
-# 特征匹配：3 个旋转/缩放目标，展示多实例位姿与角度/尺度输出
-feature_bg = noisy_bg((48, 44, 40), 5, 2)
-save_pair("feature",
+m = feature_badge()
+# 特征匹配：3 个旋转/缩放目标，展示多实例位姿与角度/尺度输出。
+# 尺度 0.9/1.1/1.3 正好落在默认搜索网格（0.5~1.5，6 档）上，避免
+# 0.85/1.15 这类离格尺度因模板重采样而拉低分数（0.9 阈值会漏检）。
+feature_bg = noisy_bg(FEATURE_BG, 2, 2)
+save_pair("featurebadge",
           paste_targets_varied(feature_bg, m,
-                               [(48, 40, -12, 1.0),
-                                (372, 52, 18, 0.85),
-                                (220, 232, 32, 1.15)],
-                               (48, 44, 40)),
+                               [(28, 26, -12, 0.9),
+                                (430, 26, 18, 1.1),
+                                (180, 165, 32, 1.3)],
+                               FEATURE_BG),
           m)
 
 m = blue_target()

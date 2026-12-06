@@ -417,7 +417,7 @@ const colorPresenceDemo = (key, name, roi, hsv, sampleKey = 'colorpresence-multi
 const DEMO_SCHEMES = [
   { key: 'template',   name: '模板匹配',   op: 'template_match',
     params: { method: 'ccoeff', threshold: 0.6, maxCount: 5, scaleMin: 0.8, scaleMax: 1.2, scaleSteps: 9, draw: true } },
-  { key: 'feature',    name: '特征匹配',   op: 'feature_match',
+  { key: 'feature',    sampleKey: 'featurebadge', name: '特征匹配', op: 'feature_match',
     params: { matchMode: 'precise', minScore: 0.5, maxCount: 5, overlap: 80,
               angleMin: -180, angleMax: 180, angleStep: 2,
               scaleMin: 0.5, scaleMax: 1.5, scaleSteps: 6,
@@ -430,7 +430,7 @@ const DEMO_SCHEMES = [
               drawAngle: true, drawIndex: true },
     chain: [{ op: 'condition', params: { source: 'n2', field: 'count',
               op: 'expectedCount', low: 3, draw: true } }] },
-  { key: 'sift',       sampleKey: 'feature', name: 'SIFT 特征匹配', op: 'sift_match',
+  { key: 'sift',       sampleKey: 'featurebadge', name: 'SIFT 特征匹配', op: 'sift_match',
     params: { features: 1200, ratio: 0.75, minInliers: 6, minScore: 0.25,
               maxCount: 5, overlap: 30, angleMin: -180, angleMax: 180,
               scaleMin: 0.5, scaleMax: 1.5, roiX: 0, roiY: 0, roiW: 100, roiH: 100,
