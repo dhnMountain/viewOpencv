@@ -236,17 +236,35 @@ cd.ellipse([450 - 64, 300 - 64, 450 + 64, 300 + 64], fill=(45, 47, 52))
 cd.ellipse([610 - 24, 300 - 24, 610 + 24, 300 + 24], fill=(45, 47, 52))
 save_scene("circleangle", ca)
 
-# 手动标定 + 特征匹配示例：四角白色圆标定标记 + 3 个特征目标。
-# 图像四角 (100,100)/(800,100)/(800,500)/(100,500) 对应世界 80x50 mm。
+# 手动 4 点标定图：只有四个十字点，用户在平面标定里用鼠标逐个点击。
+# 图像 (100,100)/(800,100)/(800,500)/(100,500) ↔ 世界 80x50 mm。
 mc = noisy_bg((42, 44, 48), 2, 42, size=(900, 600))
 md = ImageDraw.Draw(mc)
 for cx, cy in ((100, 100), (800, 100), (800, 500), (100, 500)):
-    md.ellipse([cx - 15, cy - 15, cx + 15, cy + 15],
-               fill=(245, 246, 248), outline=(20, 20, 22), width=2)
-mcm = feature_badge()
-for x, y in ((230, 250), (390, 250), (550, 250)):
-    mc.paste(mcm, (x, y))
-save_pair("manualcalib", mc, mcm)
+    md.line([cx - 12, cy, cx + 12, cy], fill=(245, 246, 248), width=3)
+    md.line([cx, cy - 12, cx, cy + 12], fill=(245, 246, 248), width=3)
+    md.ellipse([cx - 3, cy - 3, cx + 3, cy + 3], fill=(245, 246, 248))
+save_scene("manualcalib4", mc)
+
+
+# 不规则矩形特征目标：非对称多边形 + 缺口，用于单目标特征匹配。
+def irregular_quad():
+    w, h = 190, 140
+    im = Image.new("RGB", (w, h), (42, 44, 48))
+    d = ImageDraw.Draw(im)
+    poly = [(18, 92), (30, 24), (96, 10), (170, 34),
+            (158, 102), (118, 130), (54, 116)]
+    d.polygon(poly, fill=(205, 208, 214), outline=(24, 24, 28))
+    d.polygon([(120, 34), (170, 34), (170, 62), (142, 58)], fill=(42, 44, 48))
+    d.ellipse([38, 44, 54, 60], fill=(238, 240, 244))
+    return im
+
+
+mf = noisy_bg((42, 44, 48), 2, 43, size=(900, 600))
+mfm = irregular_quad()
+mfr = mfm.rotate(12, expand=True, resample=Image.BICUBIC, fillcolor=(42, 44, 48))
+mf.paste(mfr, (345, 210))
+save_pair("manualfeature", mf, mfm)
 
 m = blue_target()
 save_pair("backproject", paste_targets(noisy_bg((62, 62, 64), 4, 3), m, 3), m)

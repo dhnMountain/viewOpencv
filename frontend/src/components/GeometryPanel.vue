@@ -240,6 +240,22 @@ function removePlanePoint(i) {
   planePoints.value.splice(i, 1)
 }
 
+function isBlankPlanePoint(p) {
+  return !Number(p.u) && !Number(p.v) && !Number(p.x) && !Number(p.y)
+}
+
+// 取点前清掉默认空白行：初始 4 行是给手工填写用的，若直接取点会变成
+// 4 个空行 + 4 个取点，用户很难判断该填哪几行。取到的点本身不是空白
+// （图像坐标非 0），因此不会误删已有点。
+function appendPlanePoint(u, v) {
+  planePoints.value = planePoints.value.filter((p) => !isBlankPlanePoint(p))
+  planePoints.value.push({
+    u: Math.round(u * 100) / 100,
+    v: Math.round(v * 100) / 100,
+    x: 0, y: 0
+  })
+}
+
 function planeIdFromName(name) {
   const ascii = String(name || '')
     .replace(/[^A-Za-z0-9_-]+/g, '_')
@@ -378,11 +394,7 @@ async function onPickUp(e) {
     const res = await api.post('/api/calib/point', {
       x: r.x, y: r.y, w: r.w, h: r.h
     })
-    planePoints.value.push({
-      u: Math.round(res.x * 100) / 100,
-      v: Math.round(res.y * 100) / 100,
-      x: 0, y: 0
-    })
+    appendPlanePoint(res.x, res.y)
     ElMessage.success(`ROI 圆心 (${Number(res.x).toFixed(1)}, ${Number(res.y).toFixed(1)})`)
   } catch (err) {
     ElMessage.error(err.message)
@@ -404,11 +416,7 @@ function onPlanePick(e) {
   if (!img.naturalWidth || !rect.width) return
   const u = (e.clientX - rect.left) * img.naturalWidth / rect.width
   const v = (e.clientY - rect.top) * img.naturalHeight / rect.height
-  planePoints.value.push({
-    u: Math.round(u * 100) / 100,
-    v: Math.round(v * 100) / 100,
-    x: 0, y: 0
-  })
+  appendPlanePoint(u, v)
   ElMessage.success(`已取图像点 (${u.toFixed(1)}, ${v.toFixed(1)})，请填写世界坐标`)
 }
 

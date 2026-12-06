@@ -548,36 +548,25 @@ const DEMO_SCHEMES = [
     chain: [{ op: 'robot_output', params: {
               poseSource: 'n2', poseIndex: 0, format: 'json', angleMode: '360',
               angleOffset: 0, requireOk: false, draw: true } }] },
-  { key: 'screen_calib_demo', sampleKey: 'circleangle', name: '屏幕标定·模拟输出',
-    op: 'angle_locate', noGray: true, noTemplate: true, calibDemo: true,
-    params: { mode: 'single', searchMode: 'circle',
-              circleParam1: 100, circleParam2: 30,
-              circleMinRadius: 10, circleMaxRadius: 200, circleMinDist: 40,
-              angleRange: '360', angleOffset: 0, direction: false,
-              judgeEnable: false, draw: true },
-    chain: [
-      { op: 'calib_transform', params: {
-              calibId: 'demo_screen', poseSource: 'n2', poseIndex: 0,
-              flipX: false, flipY: false, angleOffset: 0, draw: true } },
-      { op: 'robot_output', params: {
-              poseSource: 'n3', poseIndex: 0, format: 'json', angleMode: '360',
-              angleOffset: 0, requireOk: false, draw: true } }
-    ] },
-  { key: 'manual_calib_feature', sampleKey: 'manualcalib', name: '手动标定·特征匹配输出',
+  { key: 'manual_calib4', sampleKey: 'manualcalib4', name: '手动4点标定图',
+    op: 'gray', noGray: true, noTemplate: true, params: {},
+    hint: '打开相机几何 → 平面标定，用鼠标点击四个十字点，世界坐标填 (0,0)/(80,0)/(80,50)/(0,50) mm，保存为 manual_demo' },
+  { key: 'manual_feature', sampleKey: 'manualfeature', name: '不规则矩形特征匹配输出',
     op: 'feature_match',
-    params: { matchMode: 'precise', minScore: 0.5, maxCount: 5, overlap: 50,
-              angleMin: -10, angleMax: 10, angleStep: 2,
+    params: { matchMode: 'precise', minScore: 0.5, maxCount: 3, overlap: 50,
+              angleMin: -20, angleMax: 20, angleStep: 2,
               scaleMin: 0.95, scaleMax: 1.05, scaleSteps: 3,
               roiX: 0, roiY: 0, roiW: 100, roiH: 100, searchMode: 'roi',
-              expectedCount: 3, polarity: 'ignore', contrast: 30, feature: 1,
-              thresholdMode: 'manual', speed: 4, sort: 'x', subpixel: true,
+              expectedCount: 1, polarity: 'ignore', contrast: 30, feature: 1,
+              thresholdMode: 'manual', speed: 4, sort: 'score', subpixel: true,
               judgeEnable: true, judgeField: 'count', judgeOp: 'eq',
-              judgeLow: 3, judgeHigh: 3,
+              judgeLow: 1, judgeHigh: 1,
               draw: true, drawPoints: true, drawCenter: false,
               drawAngle: true, drawIndex: true },
+    hint: '先完成「手动4点标定图」并把标定保存为 manual_demo，再运行本示例',
     chain: [
       { op: 'condition', params: { source: 'n2', field: 'count',
-              op: 'expectedCount', low: 3, draw: true } },
+              op: 'expectedCount', low: 1, draw: true } },
       { op: 'calib_transform', params: {
               calibId: 'manual_demo', poseSource: 'n2', poseIndex: 0,
               flipX: false, flipY: false, angleOffset: 0, draw: true } },
@@ -1044,20 +1033,6 @@ async function registerSampleTemplate(key) {
   return tpl
 }
 
-// 示例内自动完成“屏幕/平面标定”：把模拟图上矩形板的四角映射到 mm，
-// 保存为 demo_screen，供后续 calib_transform 直接引用。
-async function ensureDemoCalibration() {
-  const sol = await api.post('/api/calib/plane/solve', {
-    mode: 'homography',
-    imagePoints: [[90, 150], [810, 150], [810, 450], [90, 450]],
-    worldPoints: [[0, 0], [72, 0], [72, 30], [0, 30]],
-    unit: 'mm'
-  })
-  await api.post('/api/calib/plane', {
-    ...sol, id: 'demo_screen', name: '示例·屏幕标定'
-  })
-}
-
 async function generateDemo(key) {
   if (demoLoading) return
   demoLoading = true
@@ -1097,7 +1072,6 @@ async function generateDemo(key) {
           ? { id: videoAsset, name: '示例·运动视频轮廓' }
           : await registerSampleTemplate(sampleKey))
     await loadSource()
-    if (d.calibDemo) await ensureDemoCalibration()
 
     // 管线：数据源 →（可选灰度）→ 工具算子 →（可选后续算子）。
     // noGray=true 的工具内部自行做灰度/颜色转换；noTemplate=true 的示例不需要模板资产。
@@ -1135,6 +1109,9 @@ async function generateDemo(key) {
     persist()
     canvasApi.loadGraph(graph)
     ElMessage.success(`已生成「${name}」，可自由编辑`)
+    if (d.hint) {
+      ElMessage({ message: d.hint, type: 'info', duration: 8000, showClose: true })
+    }
     if (isVideoDemo) finishVideoGenProgress(true)
   } catch (err) {
     if (isVideoDemo) finishVideoGenProgress(false)
