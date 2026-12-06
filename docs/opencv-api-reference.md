@@ -2286,6 +2286,8 @@ VisionMaster 高精度/特征匹配的简化入口：底层复用 `feature_match
 
 示例：直边 `-18.00°`、RMS `0.09px`、20/20 内点；V 形槽夹角 `79.61°`、角平分线 `-90.00°`、32/32 内点。
 
+运动视频示例：`POST /api/examples/angle-motion` 每次生成 100 帧 900×600 旋转直角件 PNG（`data/sequences/angle_motion_100`）和 10fps MP4（`data/videos`），并写入逐帧 `ground_truth.json`。内置「角度定位·旋转直角件」示例使用固定基线 + 24 卡尺 + `edgeSelect=first`；`tools/verify_angle_motion.py` 可逐帧运行 `test_measure` 并与真值对比。
+
 #### 标定转换 `calib_transform`
 
 读取平面标定和上游像素位姿，输出世界/机器人坐标。像素位姿仍保留在 `ctx.poses`，世界位姿写入独立的 `ctx.worldPoses`，避免 `pose_align` 把 mm 当像素。

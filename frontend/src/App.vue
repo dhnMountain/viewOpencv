@@ -493,6 +493,20 @@ const DEMO_SCHEMES = [
               frameW: 0, frameH: 0,
               judgeEnable: true, judgeField: 'angle', judgeOp: 'between',
               judgeLow: -91, judgeHigh: -89, draw: true } },
+  { key: 'angle_motion', name: '角度定位·旋转直角件', op: 'angle_locate',
+    backendVideo: true, videoApi: '/api/examples/angle-motion',
+    videoProgressApi: '/api/examples/angle-motion/progress',
+    noGray: true, noTemplate: true,
+    params: { mode: 'single',
+              x1Pct: 25.56, y1Pct: 35, x2Pct: 74.44, y2Pct: 35,
+              caliperCount: 24, caliperLengthPx: 300, caliperWidth: 3, filterSize: 3,
+              scanAngle: 0, polarity: 'any', edgeSelect: 'first',
+              edgeThreshold: 20, minEdgeScore: 0, subpixel: true,
+              fitMethod: 'robust', maxResidualPx: 2, minInliers: 8,
+              outlierReject: true, outputMode: 'lineA', angleRange: 'signed',
+              angleOffset: 0, direction: false, originMode: 'lineMidpoint',
+              frameW: 0, frameH: 0,
+              judgeEnable: false, draw: true } },
   { key: 'contour',    sampleKey: 'contour1280center', name: '轮廓匹配',   op: 'contour_match',
     params: { angleMin: -180, angleMax: 180, angleStep: 2,
               scaleMin: 0.9, scaleMax: 1.1, scaleSteps: 6,
@@ -879,6 +893,7 @@ function nodeTip(n) {
 const videoGenDlg = ref(false)
 const videoGenPercent = ref(0)
 const videoGenStage = ref('准备生成…')
+const genProgressApi = ref('/api/examples/contour-motion/progress')
 let genPollTimer = null
 
 function scheduleGenPoll() {
@@ -888,7 +903,7 @@ async function pollGenProgress() {
   genPollTimer = null
   if (!videoGenDlg.value) return
   try {
-    const p = await api.get('/api/examples/contour-motion/progress')
+    const p = await api.get(genProgressApi.value)
     if (!videoGenDlg.value) return
     // 忽略上一次生成遗留的 done 快照，避免新一轮刚打开就显示 100%/“生成完成”
     if (!p.done) {
@@ -955,7 +970,10 @@ async function generateDemo(key) {
   demoLoading = true
   const d = DEMO_SCHEMES.find(x => x.key === key) || DEMO_SCHEMES[0]
   const isVideoDemo = !!d.backendVideo
-  if (isVideoDemo) startVideoGenProgress()
+  if (isVideoDemo) {
+    genProgressApi.value = d.videoProgressApi || '/api/examples/contour-motion/progress'
+    startVideoGenProgress()
+  }
   try {
     const sampleKey = d.sampleKey || d.key
     let sourceName = ''
@@ -963,7 +981,7 @@ async function generateDemo(key) {
     if (d.backendVideo) {
       // 由后端实时绘制 100 帧并编码 MP4；模板也由同一次绘制生成，
       // 不依赖预生成视频、Python 或静态示例模板。
-      const st = await api.post('/api/examples/contour-motion', {})
+      const st = await api.post(d.videoApi || '/api/examples/contour-motion', {})
       sourceName = st.videoName || 'contour_motion_demo.mp4'
       videoAsset = st.asset || ''
       videoGenPercent.value = Math.max(videoGenPercent.value, 98)

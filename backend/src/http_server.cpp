@@ -1,5 +1,6 @@
 #include "http_server.h"
 
+#include "angle_motion.h"
 #include "contour_motion.h"
 #include "engine/ops.h"
 #include "plane_calib.h"
@@ -583,6 +584,34 @@ http::response<http::string_body> Server::route(const http::request<http::string
             st["asset"] = assetId;
             st["generatedFrames"] = gen.frameCount;
             st["generatedObjects"] = gen.objectCount;
+            return makeJson(st);
+        }
+
+        // 角度定位运动视频：100 帧直角件左右摆动，10fps MP4。
+        if (path == "/api/examples/angle-motion/progress" && method == http::verb::get) {
+            return makeJson(examples::motionProgressJson());
+        }
+
+        if (path == "/api/examples/angle-motion" && method == http::verb::post) {
+            static std::mutex genMutex;
+            std::lock_guard<std::mutex> lk(genMutex);
+            examples::MotionVideoResult gen = examples::generateAngleMotion(dataRoot_);
+            if (!gen.ok) {
+                return makeJson({{"ok", false}, {"error", gen.error}}, 500);
+            }
+            std::string verr;
+            if (!session_.openVideo(gen.videoPath, verr)) {
+                return makeJson({{"ok", false}, {"error", verr}}, 500);
+            }
+            pushFrame();
+            json st = session_.sourceState();
+            st["ok"] = true;
+            st["video"] = gen.videoPath;
+            st["videoName"] = gen.videoName;
+            st["framesDir"] = gen.framesDir;
+            st["generatedFrames"] = gen.frameCount;
+            st["generatedObjects"] = 1;
+            st["fps"] = gen.fps;
             return makeJson(st);
         }
 

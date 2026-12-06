@@ -767,6 +767,8 @@ VisionMaster 的「特征匹配」是边缘特征模板匹配（建模 ROI 学�
 - 新增示例：
   - 「角度定位·直边」暗底亮区、单一边界；实测 `-18.00°`、RMS `0.09px`、20/20 内点、OK。
   - 「角度定位·角平分线」亮板 V 形槽；实测两条边 `-129.81°/-50.19°`、夹角 `79.61°`、角平分线 `-90.00°`、32/32 内点、OK。
+  - 「角度定位·旋转直角件」后端实时生成 100 帧 900×600（±18° 摆动）和 10fps MP4，PNG 存 `data/sequences/angle_motion_100`，逐帧真值存 `ground_truth.json`。固定基线 + 24 卡尺 + `edgeSelect=first`，100/100 帧命中，最大误差 `0.0422°`、平均 `0.0058°`、RMS ≤`0.086px`、24/24 内点。
+- 运动视频生成接口：`POST /api/examples/angle-motion`，进度 `GET /api/examples/angle-motion/progress`；前端「生成示例」已支持按 `videoApi/videoProgressApi` 切换不同视频示例。`tools/verify_angle_motion.py` 可一键重新生成并逐帧复验。
 
 位姿层：
 
