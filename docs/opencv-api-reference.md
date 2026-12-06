@@ -2408,7 +2408,7 @@ cmake --build build --config Release
 | `min_area_rect` 最小外接矩形 | `minAreaRect` + `RotatedRect::points` | prep、minArea、maxCount、draw | 画旋转框；`items[].{cx,cy,w,h,angle,area}` | 140 ms |
 | `approx_poly` 多边形逼近 | `approxPolyDP` + `arcLength` | epsilon(%)、prep、minArea | 顶点连线 + 顶点圆点；`maxVertices` | 15 ms |
 | `moments_feat` 矩特征 | `moments` + `HuMoments` | prep、minArea、maxCount | 质心 + 朝向；`items[].{cx,cy,angle,area,hu1,hu2}` | 36 ms |
-| `shape_match` 形状匹配 | `matchShapes` | asset、method(hu1/2/3)、limit、minArea | 绿框=相似、红框=不相似；`best` 分数 | 85 ms |
+| `shape_match` 形状匹配 | `matchShapes`（Hu 矩）+ ROI + 角度/尺度/重叠筛选 | asset、method(hu1/2/3)、minScore、limit、prep、minArea/maxArea、ROI、angle/scale、maxCount、overlap、sort、expectedCount、judge | `items[]` 含 score/distance/x/y/angle/scale/bbox/corners；支持序号/角度标注 | 85 ms |
 | `point_in_poly` 点在轮廓内 | `pointPolygonTest` | x%、y%、prep、dist | 十字标记 + 内外着色；`inside`、`nearestDist` | 18 ms |
 | `convexity` 凸缺陷 | `convexHull`(索引) + `convexityDefects` | prep、minArea、minDepth | 缺陷三角 + 最深点；`defects`、`maxDepth` | 19 ms |
 | `fill_contour` 轮廓填充 | `drawContours`(FILLED) | prep、mode(mask/overlay)、minArea | 实心掩码 / 叠加；`filledPixels`、`fillRatio` | 55 ms |
@@ -2443,7 +2443,7 @@ cmake --build build --config Release
 | `corner_eigen` 角点响应图 | `cornerMinEigenVal` + `findNonZero` | blockSize、ksize、threshold、maxPoints | 热力图 + 角点标记；`maxResponse` | 57 ms |
 | `circles_grid` 圆点标定板 | `findCirclesGrid` | cols、rows、pattern | 圆心标记；`found`、`count` | 134 ms |
 | `aruco_gen` 生成 ArUco 标记 | `generateImageMarker` | id、side、dict、border、margin | 可直接打印的标记图（含白边）；`maxId` | 2 ms |
-| `feature_match` 特征匹配 | `SIFT` + `BFMatcher.knnMatch` + `drawMatches` | asset、features、ratio | 并排匹配连线图；`kpt1`、`kpt2`、`count` | 336 ms |
+| `feature_match` 特征匹配 | SIFT + knnMatch ratio + 场景聚类 + 每簇 RANSAC 单应 | asset、features、ratio、minInliers、minScore、maxCount、overlap、angle/scale、ROI、sort、expectedCount、judge | `items[]` 含 x/y/angle/scale/score/inliers/corners；支持多实例、内点绘制 | 336 ms |
 
 ### 视频 / 几何 / 绘制 / 修复 / 增强（7 个）
 

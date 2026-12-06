@@ -150,19 +150,46 @@ def paste_targets(bg, mark, count=3):
     return bg
 
 
+def paste_targets_varied(bg, mark, specs, fill):
+    """按 (x, y, angle, scale) 贴入旋转/缩放目标，用于特征/形状示例。"""
+    for x, y, angle, scale in specs:
+        m = mark.rotate(angle, expand=True, resample=Image.BICUBIC, fillcolor=fill)
+        if abs(scale - 1.0) > 1e-6:
+            m = m.resize((max(1, round(m.width * scale)),
+                          max(1, round(m.height * scale))), Image.LANCZOS)
+        bg.paste(m, (x, y))
+    return bg
+
+
 # 定位类：场景图贴入多个相同目标 → 命中数 > 1，直观展示匹配个数
 m = checker()
 save_pair("template", paste_targets(noisy_bg((32, 36, 46), 5, 1), m, 3), m)
 
 m = window_grid()
-# 特征匹配靠单应矩阵，目标过多会拉低内点比例，放 2 个即可
-save_pair("feature", paste_targets(noisy_bg((48, 44, 40), 5, 2), m, 2), m)
+# 特征匹配：3 个旋转/缩放目标，展示多实例位姿与角度/尺度输出
+feature_bg = noisy_bg((48, 44, 40), 5, 2)
+save_pair("feature",
+          paste_targets_varied(feature_bg, m,
+                               [(48, 40, -12, 1.0),
+                                (372, 52, 18, 0.85),
+                                (220, 232, 32, 1.15)],
+                               (48, 44, 40)),
+          m)
 
 m = blue_target()
 save_pair("backproject", paste_targets(noisy_bg((62, 62, 64), 4, 3), m, 3), m)
 
 m = red_triangle()
-save_pair("shape", paste_targets(noisy_bg((72, 74, 78), 4, 4), m, 3), m)
+# 形状匹配：3 个旋转/缩放三角形 + 1 个红色圆形干扰项
+shape_bg = noisy_bg((72, 74, 78), 4, 4)
+paste_targets_varied(shape_bg, m,
+                     [(56, 46, -15, 1.0),
+                      (374, 48, 25, 0.85),
+                      (214, 218, 40, 1.15)],
+                     (72, 74, 78))
+sd = ImageDraw.Draw(shape_bg)
+sd.ellipse([506, 256, 586, 336], fill=(214, 48, 48))
+save_pair("shape", shape_bg, m)
 
 save_pair("contour1280center", contour_scene(), contour_mark())
 

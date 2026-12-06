@@ -675,7 +675,25 @@ ROI 边框估计背景 Lab
 - 新增示例：「斑点计数·彩色」12 个六色圆斑、「斑点计数·黑白」4 个、「斑点计数·黑/白」各 2 个；原灰度示例 12 个黑点保持兼容。
 - 实测：multi 12/12（每色 2 个），black+white 4/4，single black 2/2，single white 2/2；灰度回归 12/12。
 
-### 12.10 后续（P3 剩余）
+### 12.10 特征/形状匹配重构（2026-12-06）
+
+`feature_match`：
+
+- SIFT 模板描述子缓存（asset + features 作为 key），避免视频逐帧重提模板特征。
+- ROI 场景特征提取，坐标偏移回全图。
+- knnMatch ratio 筛选 → 按场景位置聚类 → 每簇 RANSAC 单应，支持多实例。
+- 输出每个目标的 x/y/angle/scale/scaleX/scaleY/score/inliers/corners/bbox。
+- 支持角度/尺度过滤、最大重叠率、排序、expectedCount、内置判定、内点绘制。
+- 示例：3 个旋转/缩放窗口目标，实测 count=3，角度约 -32°/-18°/12°，尺度约 1.15/0.85/1.0。
+
+`shape_match`：
+
+- 保留 Hu 矩 `hu1/hu2/hu3`，增加 `minScore`、ROI、输入预处理、maxArea、角度/尺度过滤。
+- 输出 score/distance/center/angle/scale/bbox/rotated corners；支持排序、重叠抑制、expectedCount、判定、序号/角度标注。
+- 旧 `limit` 参数保留，`minScore<=0` 时继续按 Hu 距离阈值工作。
+- 示例：3 个旋转/缩放三角形 + 1 个红色圆形干扰项，实测 count=3，圆形被过滤。
+
+### 12.11 后续（P3 剩余）
 
 - 卡尺/ROI 位置跟随（读取 `ctx.poses` 做坐标变换）。
 - 相机标定接入 mm 当量（当前仍手动 `mmPerPixel`）。

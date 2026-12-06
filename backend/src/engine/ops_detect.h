@@ -1,5 +1,6 @@
 #pragma once
 #include "assets.h"
+#include "ops_vision.h"
 #include "param.h"
 
 #include <opencv2/features.hpp>
@@ -9,6 +10,9 @@
 #include <opencv2/objdetect.hpp>
 #include <opencv2/objdetect/aruco_detector.hpp>
 #include <opencv2/objdetect/aruco_dictionary.hpp>
+
+#include <mutex>
+#include <unordered_map>
 
 namespace ops {
 
@@ -766,38 +770,130 @@ public:
     const OpInfo& info() const override {
         static OpInfo i{"feature_match", "特征匹配", "匹配",
                         {assetParam(),
-                         mkInt("features", "特征点数", 50, 4000, 500, "int", "slider", true),
+                         mkInt("features", "特征点数", 50, 4000, 800, "int", "slider", true),
                          mkFloat("ratio", "比值阈值", 0.5, 0.95, 0.75, 0.01, true),
-                         mkInt("minInliers", "最少内点", 0, 100, 8, "int", "slider", true),
-                         mkBool("draw", "绘制匹配", true)}};
+                         mkInt("minInliers", "最少内点", 0, 200, 8, "int", "slider", true),
+                         mkFloat("minScore", "最小分数", 0.0, 1.0, 0.25, 0.01, true),
+                         mkInt("maxCount", "最大匹配数", 1, 100, 5, "int", "slider", true),
+                         mkInt("overlap", "最大重叠率", 0, 100, 30),
+                         mkFloat("angleMin", "起始角度", -180.0, 180.0, -180.0, 1.0),
+                         mkFloat("angleMax", "结束角度", -180.0, 180.0, 180.0, 1.0),
+                         mkFloat("scaleMin", "最小尺度", 0.1, 10.0, 0.5, 0.01),
+                         mkFloat("scaleMax", "最大尺度", 0.1, 10.0, 2.0, 0.01),
+                         mkInt("roiX", "ROI X %", 0, 99, 0),
+                         mkInt("roiY", "ROI Y %", 0, 99, 0),
+                         mkInt("roiW", "ROI 宽 %", 1, 100, 100),
+                         mkInt("roiH", "ROI 高 %", 1, 100, 100),
+                         mkEnum("sort", "排序", {"score", "x", "y", "xy"}, "score"),
+                         mkInt("expectedCount", "期望个数（0=不判定）", 0, 1000, 0),
+                         judgeEnableParam(),
+                         judgeFieldParam({"count", "bestScore", "inliers"}, "count"),
+                         judgeOpParam("ge"),
+                         judgeLowParam(1.0),
+                         judgeHighParam(1.0),
+                         mkBool("draw", "绘制结果", true),
+                         mkBool("drawPoints", "绘制内点", false),
+                         mkBool("drawIndex", "绘制序号", true)}};
         return i;
     }
     void setParams(const json& p) override {
         assetId_ = pStr(p, "asset", "");
-        features_ = pInt(p, "features", 500, 50, 4000);
+        features_ = pInt(p, "features", 800, 50, 4000);
         ratio_ = pNum(p, "ratio", 0.75, 0.5, 0.95);
-        minInliers_ = pInt(p, "minInliers", 8, 0, 100);
+        minInliers_ = pInt(p, "minInliers", 8, 0, 200);
+        minScore_ = pNum(p, "minScore", 0.25, 0.0, 1.0);
+        maxCount_ = pInt(p, "maxCount", 5, 1, 100);
+        overlap_ = pInt(p, "overlap", 30, 0, 100);
+        angleMin_ = pNum(p, "angleMin", -180.0, -180.0, 180.0);
+        angleMax_ = pNum(p, "angleMax", 180.0, -180.0, 180.0);
+        scaleMin_ = pNum(p, "scaleMin", 0.5, 0.1, 10.0);
+        scaleMax_ = pNum(p, "scaleMax", 2.0, 0.1, 10.0);
+        roiX_ = pInt(p, "roiX", 0, 0, 99);
+        roiY_ = pInt(p, "roiY", 0, 0, 99);
+        roiW_ = pInt(p, "roiW", 100, 1, 100);
+        roiH_ = pInt(p, "roiH", 100, 1, 100);
+        sort_ = pStr(p, "sort", "score");
+        expectedCount_ = pInt(p, "expectedCount", 0, 0, 1000);
+        judgeEnable_ = pBool(p, "judgeEnable", false);
+        judgeField_ = pStr(p, "judgeField", "count");
+        judgeOp_ = pStr(p, "judgeOp", "ge");
+        judgeLow_ = pNum(p, "judgeLow", 1.0, -1e9, 1e9);
+        judgeHigh_ = pNum(p, "judgeHigh", 1.0, -1e9, 1e9);
         draw_ = pBool(p, "draw", true);
+        drawPoints_ = pBool(p, "drawPoints", false);
+        drawIndex_ = pBool(p, "drawIndex", true);
     }
+
+    struct Candidate {
+        float x = 0.0f, y = 0.0f;
+        double angle = 0.0, scale = 1.0, scaleX = 1.0, scaleY = 1.0;
+        double score = 0.0, inlierRatio = 0.0;
+        int inliers = 0, clusterMatches = 0;
+        cv::Rect2f bbox;
+        std::vector<cv::Point2f> corners;
+        std::vector<cv::Point2f> inlierPts;
+    };
+
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
         cv::Mat ref = AssetStore::instance().image(assetId_);
         if (ref.empty()) {
             out = in;
             stats["error"] = "模板缺失: " + assetId_;
+            stats["ok"] = false;
+            stats["hit"] = false;
             return;
         }
-        cv::Mat g1 = asGray(ref), g2 = asGray(in);
+        const RoiRect roi = percentRoi(in, roiX_, roiY_, roiW_, roiH_);
+        if (roi.box.width < 20 || roi.box.height < 20) {
+            out = in;
+            stats["error"] = "ROI 太小";
+            stats["ok"] = false;
+            stats["hit"] = false;
+            return;
+        }
+
         auto sift = cv::SIFT::create(features_);
         std::vector<cv::KeyPoint> k1, k2;
         cv::Mat d1, d2;
-        sift->detectAndCompute(g1, cv::noArray(), k1, d1);
-        sift->detectAndCompute(g2, cv::noArray(), k2, d2);
-        if (d1.empty() || d2.empty()) {
+        const cv::Mat g1 = asGray(ref);
+        const std::string cacheKey = assetId_ + "|" + std::to_string(features_);
+        {
+            std::lock_guard<std::mutex> lk(templateCacheMutex_);
+            auto it = templateCache_.find(cacheKey);
+            if (it != templateCache_.end()) {
+                k1 = it->second.kp;
+                d1 = it->second.desc;
+            }
+        }
+        if (d1.empty()) {
+            sift->detectAndCompute(g1, cv::noArray(), k1, d1);
+            if (!d1.empty()) {
+                std::lock_guard<std::mutex> lk(templateCacheMutex_);
+                templateCache_[cacheKey] = {k1, d1};
+            }
+        }
+        if (d1.empty()) {
             out = in;
-            stats["error"] = "特征点不足";
-            stats["kpt1"] = static_cast<int>(k1.size());
-            stats["kpt2"] = static_cast<int>(k2.size());
+            stats["error"] = "模板特征点不足";
+            stats["ok"] = false;
+            stats["hit"] = false;
             return;
+        }
+
+        const cv::Mat g2 = asGray(in)(roi.box).clone();
+        sift->detectAndCompute(g2, cv::noArray(), k2, d2);
+        if (d2.empty()) {
+            out = in;
+            stats["error"] = "图像特征点不足";
+            stats["kpt1"] = static_cast<int>(k1.size());
+            stats["kpt2"] = 0;
+            stats["ok"] = false;
+            stats["hit"] = false;
+            return;
+        }
+        for (auto& kp : k2) {
+            kp.pt.x += static_cast<float>(roi.box.x);
+            kp.pt.y += static_cast<float>(roi.box.y);
         }
 
         cv::BFMatcher matcher(cv::NORM_L2);
@@ -809,78 +905,225 @@ public:
                 good.push_back(pair[0]);
         }
 
-        // ---- RANSAC 单应：过滤误匹配 + 模板四角定位框 ----
-        // good matches 里混着错配（ratio 筛不干净），findHomography 用内点
-        // 估计模板到当前帧的透视变换，统计内点数并反算目标四角
-        int inliers = 0;
-        cv::Point2f center(-1, -1);
-        if (static_cast<int>(good.size()) >= 4) {
-            std::vector<cv::Point2f> src, dst;
-            src.reserve(good.size());
-            dst.reserve(good.size());
-            for (const auto& m : good) {
-                src.push_back(k1[m.queryIdx].pt);
-                dst.push_back(k2[m.trainIdx].pt);
-            }
-            cv::Mat H = cv::findHomography(src, dst, cv::RANSAC, 3.0);
-            if (!H.empty()) {
-                std::vector<cv::Point2f> proj;
-                cv::perspectiveTransform(src, proj, H);
-                for (size_t i = 0; i < src.size(); ++i)
-                    if (cv::norm(proj[i] - dst[i]) < 3.0) ++inliers;
-                stats["inliers"] = inliers;
-                stats["inlierRatio"] =
-                    static_cast<double>(inliers) / std::max<size_t>(1, good.size());
-
-                std::vector<cv::Point2f> corners = {
-                    {0.f, 0.f}, {static_cast<float>(g1.cols), 0.f},
-                    {static_cast<float>(g1.cols), static_cast<float>(g1.rows)},
-                    {0.f, static_cast<float>(g1.rows)}};
-                std::vector<cv::Point2f> mapped;
-                cv::perspectiveTransform(corners, mapped, H);
-                for (const auto& c : mapped) center += c;
-                center *= 0.25f;
-                stats["centerX"] = center.x;
-                stats["centerY"] = center.y;
-
-                if (draw_) {
-                    // 定位框画在 drawMatches 拼接图的右侧（当前帧区域偏移 g1.cols）
-                    std::vector<cv::Point> poly;
-                    for (const auto& c : mapped)
-                        poly.emplace_back(static_cast<int>(c.x) + g1.cols,
-                                          static_cast<int>(c.y));
-                    cv::polylines(out, poly, true, cv::Scalar(0, 220, 120), 2, cv::LINE_AA);
-                    std::ostringstream oss;
-                    oss << "inliers " << inliers << "/" << good.size();
-                    cv::putText(out, oss.str(),
-                                cv::Point(static_cast<int>(center.x) + g1.cols - 60,
-                                          static_cast<int>(center.y) + 4),
-                                cv::FONT_HERSHEY_SIMPLEX, 0.55, cv::Scalar(0, 220, 120),
-                                2, cv::LINE_AA);
+        // 先按场景位置聚类，再对每个簇做一次 RANSAC 单应，支持多实例。
+        struct Cluster {
+            std::vector<cv::DMatch> matches;
+            cv::Point2f centroid{0.0f, 0.0f};
+        };
+        std::vector<Cluster> clusters;
+        const float clusterRadius = std::max(50.0f, 0.9f * std::max(
+            static_cast<float>(g1.cols), static_cast<float>(g1.rows)));
+        for (const auto& m : good) {
+            const cv::Point2f p = k2[static_cast<size_t>(m.trainIdx)].pt;
+            int best = -1;
+            float bestDist = clusterRadius;
+            for (int ci = 0; ci < static_cast<int>(clusters.size()); ++ci) {
+                const float d = std::hypot(clusters[ci].centroid.x - p.x,
+                                           clusters[ci].centroid.y - p.y);
+                if (d < bestDist) {
+                    bestDist = d;
+                    best = ci;
                 }
+            }
+            if (best < 0) {
+                Cluster c;
+                c.centroid = p;
+                c.matches.push_back(m);
+                clusters.push_back(std::move(c));
             } else {
-                stats["homography"] = false;
+                Cluster& c = clusters[static_cast<size_t>(best)];
+                const float n = static_cast<float>(c.matches.size());
+                c.centroid = (c.centroid * n + p) / (n + 1.0f);
+                c.matches.push_back(m);
             }
         }
-        stats["matched"] = static_cast<int>(good.size());
-        stats["hit"] = inliers >= minInliers_;   // 命中：单应内点数达标
 
-        if (draw_) {
-            cv::drawMatches(g1, k1, g2, k2, good, out, cv::Scalar(0, 220, 120),
-                            cv::Scalar(120, 130, 150), std::vector<char>(),
-                            cv::DrawMatchesFlags::NOT_DRAW_SINGLE_POINTS);
-        } else {
-            out = in;
+        std::vector<Candidate> candidates;
+        for (const auto& cluster : clusters) {
+            if (cluster.matches.size() < 4) continue;
+            std::vector<cv::Point2f> src, dst;
+            src.reserve(cluster.matches.size());
+            dst.reserve(cluster.matches.size());
+            for (const auto& m : cluster.matches) {
+                src.push_back(k1[static_cast<size_t>(m.queryIdx)].pt);
+                dst.push_back(k2[static_cast<size_t>(m.trainIdx)].pt);
+            }
+            cv::Mat mask;
+            const cv::Mat H = cv::findHomography(src, dst, cv::RANSAC, 3.0, mask);
+            if (H.empty()) continue;
+            const int inliers = cv::countNonZero(mask);
+            if (inliers < minInliers_) continue;
+            const double score = static_cast<double>(inliers) /
+                                 std::max<size_t>(1, cluster.matches.size());
+            if (score < minScore_) continue;
+
+            std::vector<cv::Point2f> corners = {
+                {0.f, 0.f}, {static_cast<float>(g1.cols), 0.f},
+                {static_cast<float>(g1.cols), static_cast<float>(g1.rows)},
+                {0.f, static_cast<float>(g1.rows)}};
+            std::vector<cv::Point2f> mapped;
+            cv::perspectiveTransform(corners, mapped, H);
+            cv::Point2f center(0.0f, 0.0f);
+            for (const auto& c : mapped) center += c;
+            center *= 0.25f;
+            const double angle = normalizeAngle(
+                std::atan2(mapped[1].y - mapped[0].y, mapped[1].x - mapped[0].x) *
+                180.0 / CV_PI);
+            const double scaleX = std::hypot(mapped[1].x - mapped[0].x,
+                                             mapped[1].y - mapped[0].y) / g1.cols;
+            const double scaleY = std::hypot(mapped[3].x - mapped[0].x,
+                                             mapped[3].y - mapped[0].y) / g1.rows;
+            const double scale = (scaleX + scaleY) * 0.5;
+            if (!angleAllowed(angle) || scale < scaleMin_ || scale > scaleMax_) continue;
+
+            Candidate c;
+            c.x = center.x; c.y = center.y;
+            c.angle = angle;
+            c.scale = scale; c.scaleX = scaleX; c.scaleY = scaleY;
+            c.score = score;
+            c.inlierRatio = score;
+            c.inliers = inliers;
+            c.clusterMatches = static_cast<int>(cluster.matches.size());
+            c.corners = mapped;
+            float minX = mapped[0].x, maxX = mapped[0].x;
+            float minY = mapped[0].y, maxY = mapped[0].y;
+            for (const auto& p : mapped) {
+                minX = std::min(minX, p.x); maxX = std::max(maxX, p.x);
+                minY = std::min(minY, p.y); maxY = std::max(maxY, p.y);
+            }
+            c.bbox = cv::Rect2f(minX, minY, maxX - minX, maxY - minY);
+            for (size_t i = 0; i < mask.rows; ++i)
+                if (mask.at<uchar>(static_cast<int>(i), 0)) c.inlierPts.push_back(dst[i]);
+            candidates.push_back(std::move(c));
         }
+
+        std::sort(candidates.begin(), candidates.end(),
+                  [](const Candidate& a, const Candidate& b) {
+                      return a.score > b.score;
+                  });
+        // 重叠抑制
+        std::vector<Candidate> kept;
+        for (const auto& c : candidates) {
+            bool skip = false;
+            for (const auto& k : kept) {
+                const float inter = (c.bbox & k.bbox).area();
+                const float uni = c.bbox.area() + k.bbox.area() - inter;
+                if (uni > 0 && inter / uni * 100.0f > overlap_) {
+                    skip = true;
+                    break;
+                }
+            }
+            if (!skip) kept.push_back(c);
+            if (static_cast<int>(kept.size()) >= maxCount_) break;
+        }
+
+        if (sort_ == "x") {
+            std::sort(kept.begin(), kept.end(), [](const Candidate& a, const Candidate& b) {
+                return a.x < b.x;
+            });
+        } else if (sort_ == "y") {
+            std::sort(kept.begin(), kept.end(), [](const Candidate& a, const Candidate& b) {
+                return a.y < b.y;
+            });
+        } else if (sort_ == "xy") {
+            std::sort(kept.begin(), kept.end(), [](const Candidate& a, const Candidate& b) {
+                if (std::abs(a.y - b.y) > 8.0f) return a.y < b.y;
+                return a.x < b.x;
+            });
+        }
+
+        json items = json::array();
+        for (size_t i = 0; i < kept.size(); ++i) {
+            const Candidate& c = kept[i];
+            json corners = json::array();
+            for (const auto& p : c.corners) corners.push_back({p.x, p.y});
+            items.push_back({
+                {"index", static_cast<int>(i)},
+                {"x", c.x}, {"y", c.y},
+                {"angle", c.angle}, {"scale", c.scale},
+                {"scaleX", c.scaleX}, {"scaleY", c.scaleY},
+                {"score", c.score}, {"inliers", c.inliers},
+                {"matched", c.clusterMatches},
+                {"bbox", {{"x", c.bbox.x}, {"y", c.bbox.y},
+                          {"w", c.bbox.width}, {"h", c.bbox.height}}},
+                {"corners", std::move(corners)}
+            });
+        }
+
+        stats["count"] = static_cast<int>(kept.size());
+        stats["best"] = kept.empty() ? 0.0 : kept.front().score;
+        stats["inliers"] = kept.empty() ? 0 : kept.front().inliers;
+        stats["matched"] = static_cast<int>(good.size());
         stats["kpt1"] = static_cast<int>(k1.size());
         stats["kpt2"] = static_cast<int>(k2.size());
-        stats["count"] = static_cast<int>(good.size());
+        stats["roiCount"] = 1;
+        stats["roi"] = {{"x", roi.box.x}, {"y", roi.box.y},
+                        {"w", roi.box.width}, {"h", roi.box.height}};
+        stats["items"] = std::move(items);
         if (!assetId_.empty()) {
             auto meta = AssetStore::instance().meta(assetId_);
             if (meta.is_object()) stats["template"] = meta.value("name", assetId_);
         }
+
+        double judgeVal = static_cast<double>(kept.size());
+        if (judgeField_ == "bestScore") judgeVal = kept.empty() ? 0.0 : kept.front().score;
+        else if (judgeField_ == "inliers") judgeVal = kept.empty() ? 0 : kept.front().inliers;
+        const bool judgeOk = judgeValue(stats, judgeVal, judgeEnable_, judgeField_,
+                                        judgeOp_, judgeLow_, judgeHigh_);
+        const bool countOk = expectedCount_ <= 0 ||
+                             static_cast<int>(kept.size()) == expectedCount_;
+        const bool finalOk = (judgeEnable_ || expectedCount_ > 0)
+            ? (judgeOk && countOk) : (!kept.empty());
+        stats["expectedCount"] = expectedCount_;
+        stats["countOk"] = countOk;
+        stats["ok"] = finalOk;
+        stats["hit"] = finalOk;
+        if (!countOk) {
+            const std::string old = stats.value("judgeReason", std::string());
+            stats["judgeReason"] = "数量 " + std::to_string(kept.size()) + "/" +
+                                   std::to_string(expectedCount_) +
+                                   (old.empty() ? "" : "；" + old);
+        }
+
+        if (!draw_) {
+            out = in;
+            return;
+        }
+        cv::Mat canvas = asBGR(in);
+        for (size_t i = 0; i < kept.size(); ++i) {
+            const Candidate& c = kept[i];
+            std::vector<cv::Point> poly;
+            for (const auto& p : c.corners)
+                poly.emplace_back(cvRound(p.x), cvRound(p.y));
+            cv::polylines(canvas, poly, true, cv::Scalar(0, 220, 120), 2, cv::LINE_AA);
+            cv::circle(canvas, cv::Point(cvRound(c.x), cvRound(c.y)), 3,
+                       cv::Scalar(0, 220, 120), -1, cv::LINE_AA);
+            std::ostringstream txt;
+            txt.setf(std::ios::fixed);
+            txt.precision(2);
+            txt << (drawIndex_ ? "#" + std::to_string(i + 1) + " " : "")
+                << c.score << " " << c.angle << "deg";
+            drawTag(canvas, cv::Point(cvRound(c.bbox.x), cvRound(c.bbox.y) - 6),
+                    txt.str(), cv::Scalar(0, 220, 120));
+            if (drawPoints_) {
+                for (const auto& p : c.inlierPts)
+                    cv::circle(canvas, p, 2, cv::Scalar(255, 170, 60), -1, cv::LINE_AA);
+            }
+        }
+        out = canvas;
     }
+
 private:
+    static double normalizeAngle(double angle) {
+        while (angle <= -180.0) angle += 360.0;
+        while (angle > 180.0) angle -= 360.0;
+        return angle;
+    }
+    bool angleAllowed(double angle) const {
+        if (angleMin_ <= angleMax_)
+            return angle >= angleMin_ && angle <= angleMax_;
+        return angle >= angleMin_ || angle <= angleMax_;
+    }
     static ParamDef assetParam() {
         ParamDef d;
         d.key = "asset";
@@ -891,11 +1134,27 @@ private:
         d.def = "";
         return d;
     }
+
+    struct TemplateCache {
+        std::vector<cv::KeyPoint> kp;
+        cv::Mat desc;
+    };
+    static inline std::mutex templateCacheMutex_;
+    static inline std::unordered_map<std::string, TemplateCache> templateCache_;
+
     std::string assetId_;
-    int features_ = 500;
+    int features_ = 800;
     double ratio_ = 0.75;
     int minInliers_ = 8;
-    bool draw_ = true;
+    double minScore_ = 0.25;
+    int maxCount_ = 5, overlap_ = 30;
+    double angleMin_ = -180.0, angleMax_ = 180.0;
+    double scaleMin_ = 0.5, scaleMax_ = 2.0;
+    int roiX_ = 0, roiY_ = 0, roiW_ = 100, roiH_ = 100;
+    int expectedCount_ = 0;
+    std::string sort_ = "score", judgeField_ = "count", judgeOp_ = "ge";
+    double judgeLow_ = 1.0, judgeHigh_ = 1.0;
+    bool judgeEnable_ = false, draw_ = true, drawPoints_ = false, drawIndex_ = true;
 };
 
 // ---------- 点集霍夫 ----------
