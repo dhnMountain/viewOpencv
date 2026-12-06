@@ -171,6 +171,7 @@ export const OP_ICONS = {
   sift_match: Connection,
   target_locate: Aim,
   angle_locate: Compass,
+  calib_transform: Coordinate,
   backproject: Position,
   shape_match: Medal,
   ssim: Odometer,

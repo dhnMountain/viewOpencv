@@ -24,6 +24,7 @@ data/build-env.json
 data/build-env.cmd
 # 相机标定产物：内参与样本图随相机而变，不入库
 data/calib/camera.json
+data/calib/plane/
 data/calib/out/
 data/calib/samples/
 

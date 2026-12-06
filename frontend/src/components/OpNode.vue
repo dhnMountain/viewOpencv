@@ -85,6 +85,9 @@ const hitDetail = computed(() => {
     case 'angle_locate':
       if (s.angleDisplay === undefined) return s.judgeReason || ''
       return `${f(s.angleDisplay, 2)}° · 残差 ${f(s.rms, 2)}px${s.inliers !== undefined ? ' · 内点 ' + s.inliers : ''}`
+    case 'calib_transform':
+      if (s.xMM === undefined) return s.error || ''
+      return `X ${f(s.xMM, 2)}${s.unit || 'mm'} · Y ${f(s.yMM, 2)} · ${f(s.angleWorld, 2)}°`
     case 'sift_match': return `内点 ${s.inliers ?? 0}/${s.matched ?? 0} · SIFT 几何一致点`
     case 'shape_match': return `${s.count} 处 · 最高 ${f(s.best, 3)} · 轮廓相似度`
     case 'backproject': return `占比 ${f((s.hitRatio || 0) * 100, 1)}% · 目标颜色覆盖率`

@@ -2286,6 +2286,38 @@ VisionMaster 高精度/特征匹配的简化入口：底层复用 `feature_match
 
 示例：直边 `-18.00°`、RMS `0.09px`、20/20 内点；V 形槽夹角 `79.61°`、角平分线 `-90.00°`、32/32 内点。
 
+#### 标定转换 `calib_transform`
+
+读取平面标定和上游像素位姿，输出世界/机器人坐标。像素位姿仍保留在 `ctx.poses`，世界位姿写入独立的 `ctx.worldPoses`，避免 `pose_align` 把 mm 当像素。
+
+| 项 | 值 |
+|---|---|
+| 输入 | 上游位姿总线（`target_locate` / `angle_locate` / `feature_match` / `shape_match` 等） |
+| 标定 | `data/calib/plane/<id>.json`，支持相似 / 仿射 / 单应 |
+| 输出 | `xMM/yMM/angleWorld`、`xPx/yPx/anglePx`、`items[]`、`ctx.worldPoses` |
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `calibId` | 平面标定 id | `default` |
+| `poseSource` / `poseIndex` | 位姿来源节点 / 顶层结果序号 | 空 / 0 |
+| `flipX` / `flipY` | 世界轴反向（机器人坐标常用） | false |
+| `angleOffset` | 角度补偿 | 0 |
+| `draw` | 在图上标注世界坐标/角度 | true |
+
+平面标定接口：
+
+```text
+GET    /api/calib/plane                 列出标定
+GET    /api/calib/plane/{id}            读取标定
+POST   /api/calib/plane/solve           2/3/4/N 点求解
+POST   /api/calib/plane                 保存标定
+POST   /api/calib/plane/{id}/validate   校验点残差
+DELETE /api/calib/plane/{id}            删除
+GET    /api/source/image                当前数据源原图（取点用）
+```
+
+求解模式：`auto`（2点相似/3点仿射/4点以上单应）、`similarity`、`affine`、`homography`。输出矩阵/RMS/最大残差/逐点残差/尺度/旋转。2点只适用相机垂直、无透视场景；4点以上单应可处理透视，但要求点共面。
+
 #### 目标切片 `tile_crop`
 
 读取上游 `位置修正` 的 `layout=tile` 布局上下文，按 `index` 切出单个目标图，便于多目标分别接测量/检测算子。
@@ -2520,7 +2552,7 @@ cmake --build build --config Release
 | `spatial_gradient` 空间梯度 | `spatialGradient` + `magnitude` | mode(magnitude/x/y)、gain | 梯度图；`max` | 8 ms |
 | `threshold_masked` 区域阈值 | `thresholdWithMask` | x/y/w/h %、value、type、outside(zero/keep) | 框内二值化；`roi`、`whitePixels` | 2 ms |
 
-### 检测 / 匹配 / 定位（7 个）
+### 检测 / 匹配 / 定位（8 个）
 
 | 算子 | OpenCV API | 关键参数 | 输出 / stats | 耗时 |
 |---|---|---|---|---|
@@ -2532,6 +2564,7 @@ cmake --build build --config Release
 | `sift_match` SIFT 特征匹配 | SIFT + knnMatch ratio + 场景聚类 + 每簇 RANSAC 单应 | asset、features、ratio、minInliers、minScore、maxCount、overlap、angle/scale、ROI、sort、expectedCount、judge | `items[]` 含 x/y/angle/scale/score/inliers/corners；支持多实例、内点绘制 | 336 ms |
 | `target_locate` 目标定位 | 复用 `feature_match` 边缘特征模板 + 金字塔 + 角度/尺度搜索 | 模板/模型、搜索区、minScore、expectedCount、angle/scale、judge | X/Y/角度/尺度/分数；位姿写入总线，VM 风格简化入口 | 轮廓匹配量级 |
 | `angle_locate` 角度定位 | 卡尺扫描 + 亚像素边缘 + L2/Huber/鲁棒直线拟合 + 角平分线 | 基线 A/B、卡尺、边缘选择、拟合、outputMode、angleRange、originMode、judge | 角度/夹角/角平分线/原点/RMS/内点/拟合线；位姿写入总线 | 单图几毫秒 |
+| `calib_transform` 标定转换 | 平面标定矩阵（相似/仿射/单应）映射位姿 | calibId、poseSource、poseIndex、flipX/Y、angleOffset | xMM/yMM/angleWorld；worldPoses 总线 | < 1 ms |
 
 ### 视频 / 几何 / 绘制 / 修复 / 增强（7 个）
 

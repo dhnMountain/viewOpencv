@@ -403,6 +403,7 @@ private:
 #include "ops_shape.h"
 #include "ops_match.h"
 #include "ops_locate.h"
+#include "ops_plane_calib.h"
 #include "ops_pose.h"
 #include "ops_calib.h"
 #include "ops_geo.h"
@@ -494,6 +495,7 @@ inline void registerAll() {
     r.add("fast_match",     [] { return std::make_unique<FastMatchOp>(); });
     r.add("high_precision_match", [] { return std::make_unique<HighPrecisionMatchOp>(); });
     registerLocateOps(r);
+    registerPlaneCalibOps(r);
     registerPoseOps(r);
     registerCalibOps(r);
 

@@ -175,6 +175,19 @@ const conditionSources = computed(() => {
     .map(n => ({ id: n.id, title: n.data.title || n.data.op }))
 })
 
+// 位姿来源下拉：位置修正 / 标定转换读取上游定位结果，只列会写位姿总线的算子。
+const POSE_SOURCE_OPS = new Set([
+  'contour_match', 'feature_match', 'target_locate', 'angle_locate',
+  'fast_match', 'high_precision_match', 'multi_contour_match', 'shape_match'
+])
+const poseSources = computed(() => {
+  if (!node.value) return []
+  return nodes.value
+    .filter(n => n.id !== node.value.id && n.type !== 'source' &&
+                 POSE_SOURCE_OPS.has(n.data.op))
+    .map(n => ({ id: n.id, title: n.data.title || n.data.op }))
+})
+
 // 几何测量的来源下拉：按字段前缀区分直线/圆/点，并按算子能力过滤。
 function geometrySourceKind(p) {
   if (!p || !p.key) return ''
@@ -698,6 +711,22 @@ function remove() {
                 <el-option label="上一节点" value="" />
                 <el-option
                   v-for="s in conditionSources"
+                  :key="s.id"
+                  :label="`${s.id} · ${s.title}`"
+                  :value="s.id"
+                />
+              </el-select>
+
+              <el-select
+                v-else-if="p.key === 'poseSource'"
+                size="small"
+                :model-value="node.data.params[p.key] || ''"
+                placeholder="最近写入位姿的节点"
+                @update:model-value="v => set(p.key, v)"
+              >
+                <el-option label="最近写入位姿的节点" value="" />
+                <el-option
+                  v-for="s in poseSources"
                   :key="s.id"
                   :label="`${s.id} · ${s.title}`"
                   :value="s.id"

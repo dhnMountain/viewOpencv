@@ -2,6 +2,7 @@
 
 #include "contour_motion.h"
 #include "engine/ops.h"
+#include "plane_calib.h"
 #include "probe.h"
 #include "system.h"
 
@@ -410,6 +411,59 @@ http::response<http::string_body> Server::route(const http::request<http::string
         }
 
         // ---- 相机几何（P2）：标定 → 位姿 → 极线 → 单应 → 三角化 ----
+        // ---------- 平面标定（图像像素 ↔ 世界/机器人平面） ----------
+        if (path == "/api/calib/plane" && method == http::verb::get) {
+            return makeJson(plane_calib::PlaneCalibStore::instance().list());
+        }
+
+        if (path == "/api/calib/plane/solve" && method == http::verb::post) {
+            const json body = json::parse(req.body());
+            const json r = plane_calib::solve(body);
+            return makeJson(r, r.value("ok", false) ? 200 : 400);
+        }
+
+        if (path == "/api/calib/plane" && method == http::verb::post) {
+            json body = json::parse(req.body());
+            std::string id = body.value("id", body.value("name", "default"));
+            std::string err;
+            auto& store = plane_calib::PlaneCalibStore::instance();
+            if (!store.save(id, body, err))
+                return makeJson({{"ok", false}, {"error", err}}, 400);
+            json out;
+            if (!store.get(id, out))
+                return makeJson({{"ok", false}, {"error", "标定保存后读取失败"}}, 500);
+            out["ok"] = true;
+            return makeJson(out);
+        }
+
+        if (path.rfind("/api/calib/plane/", 0) == 0) {
+            std::string rest = path.substr(std::string("/api/calib/plane/").size());
+            const std::string kValidate = "/validate";
+            auto& store = plane_calib::PlaneCalibStore::instance();
+            if (method == http::verb::post && rest.size() > kValidate.size() &&
+                rest.compare(rest.size() - kValidate.size(), kValidate.size(), kValidate) == 0) {
+                const std::string id = rest.substr(0, rest.size() - kValidate.size());
+                json calib;
+                if (!store.get(id, calib))
+                    return makeJson({{"ok", false}, {"error", "标定不存在: " + id}}, 404);
+                const json body = json::parse(req.body());
+                return makeJson(plane_calib::validate(calib, body));
+            }
+            if (method == http::verb::get) {
+                json calib;
+                if (!store.get(rest, calib))
+                    return makeJson({{"ok", false}, {"error", "标定不存在: " + rest}}, 404);
+                calib["ok"] = true;
+                return makeJson(calib);
+            }
+            if (method == http::verb::delete_) {
+                std::string err;
+                if (!store.remove(rest, err))
+                    return makeJson({{"ok", false}, {"error", err}}, 404);
+                return makeJson({{"ok", true}});
+            }
+        }
+
         if (path == "/api/geometry/calib" && method == http::verb::get) {
             return makeJson(geom_.calibJson());
         }
@@ -873,6 +927,22 @@ http::response<http::string_body> Server::route(const http::request<http::string
             http::response<http::string_body> res{http::status::ok, 11};
             res.set(http::field::content_type, "image/jpeg");
             res.set("Cache-Control", "max-age=30");
+            res.body().assign(reinterpret_cast<const char*>(buf.data()), buf.size());
+            res.keep_alive(false);
+            return res;
+        }
+
+        // 平面标定取点：返回当前数据源原图（不缩放），供前端点击取像素坐标。
+        if (path == "/api/source/image" && method == http::verb::get) {
+            cv::Mat img = session_.sourceImage();
+            if (img.empty()) return makeJson({{"ok", false}, {"error", "当前没有图像"}}, 404);
+            std::vector<uchar> buf;
+            const std::vector<int> prm = {cv::IMWRITE_JPEG_QUALITY, 92};
+            if (!cv::imencode(".jpg", img, buf, prm))
+                return makeJson({{"ok", false}, {"error", "图像编码失败"}}, 500);
+            http::response<http::string_body> res{http::status::ok, 11};
+            res.set(http::field::content_type, "image/jpeg");
+            res.set("Cache-Control", "no-store");
             res.body().assign(reinterpret_cast<const char*>(buf.data()), buf.size());
             res.keep_alive(false);
             return res;

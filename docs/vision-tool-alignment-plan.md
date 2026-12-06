@@ -776,7 +776,26 @@ VisionMaster 的「特征匹配」是边缘特征模板匹配（建模 ROI 学�
 
 算子总数 178，新增「定位」分类（2 个）。下一步是 2/3/4/N 点平面标定 + `calib_transform`，把像素位姿映射到 mm/机器人坐标。
 
-### 12.16 后续（P3 剩余）
+### 12.16 平面标定与标定转换（2026-12-06）
+
+新增平面标定（图像像素 ↔ 世界/机器人平面），与相机内参/去畸变分开：
+
+- 求解模式：
+  - `similarity`：2 点相似变换（平移 + 旋转 + 均匀尺度）；2 点用解析解，3 点以上用 Umeyama 最小二乘。
+  - `affine`：3 点仿射；更多点用 `estimateAffine2D` 最小二乘。
+  - `homography`：4 点单应；更多点用 `findHomography` 最小二乘。
+  - `auto`：按点数自动选择 2 点相似 / 3 点仿射 / 4 点以上单应。
+- 输出矩阵、RMS、最大残差、逐点残差、尺度、旋转；每条标定保存到 `data/calib/plane/<id>.json`。
+- 后端接口：`GET/POST /api/calib/plane`、`POST /api/calib/plane/solve`、`GET/DELETE /api/calib/plane/{id}`、`POST /api/calib/plane/{id}/validate`。
+- 新增 `GET /api/source/image` 返回当前数据源原图，用于几何面板点击取点。
+- 前端「相机几何 → 平面标定」页：标定类型、图像/世界点表格、从当前图像点击取点、求解、矩阵/残差展示、保存/载入/删除。
+- 新增 `calib_transform` 节点：读取像素位姿和平面标定，输出 `xMM/yMM/angleWorld`；支持 `flipX/flipY`、`angleOffset` 和多目标 `poseIndex`。
+- 世界位姿写入 `ctx.worldPoses` / `lastWorldPose`，不覆盖 `ctx.poses`；`pose_align` / ROI 跟随继续使用像素位姿。
+- 角度映射：把像素角度转成方向向量，在当前点前进 10px 后再做同一单应变换，最后求世界角度；对相似/仿射/单应都成立。
+- 实测：2 点平移+尺度矩阵正确；4 点单应残差 0；90° 旋转+0.1 尺度时，角度 -18° → 72°；`flipY` 后 y 和角度同时反向；`angle_locate → calib_transform` 输出 (32.005, 19.515) mm、-18.0004°。
+- 算子总数 179，「定位」分类 3 个（目标定位、角度定位、标定转换）。
+
+### 12.17 后续（P3 剩余）
 
 - 卡尺/ROI 位置跟随（读取 `ctx.poses` 做坐标变换）。
 - 相机标定接入 mm 当量（当前仍手动 `mmPerPixel`）。

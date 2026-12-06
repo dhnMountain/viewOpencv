@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Close, Camera, Refresh, Upload, Aim, DataAnalysis, Position, InfoFilled } from '@element-plus/icons-vue'
 import { api } from '../api'
 
@@ -30,6 +30,31 @@ const features = ref(1500)
 const alpha = ref(1.0)
 const undResult = ref(null)
 const stamp = ref(Date.now())
+
+// ---------- 平面标定（像素 ↔ 世界平面） ----------
+const planeCalibs = ref([])
+const planeMode = ref('auto')
+const planeName = ref('default')
+const planeResult = ref(null)
+const planePickOpen = ref(false)
+const planePickSrc = ref('')
+const planePickStamp = ref(0)
+
+function newPlanePoint() {
+  return { u: 0, v: 0, x: 0, y: 0 }
+}
+const planePoints = ref([newPlanePoint(), newPlanePoint(), newPlanePoint(), newPlanePoint()])
+
+const planeMatrixText = computed(() => {
+  const m = planeResult.value && planeResult.value.matrix
+  if (!m) return ''
+  return m.map((row) => row.map((v) => Number(v).toFixed(5).padStart(11)).join(' ')).join('\n')
+})
+const planeResidualRows = computed(() => {
+  const r = planeResult.value && planeResult.value.residuals
+  if (!Array.isArray(r)) return []
+  return r.map((v, i) => ({ i: i + 1, r: v }))
+})
 
 const calibRows = computed(() => {
   if (!calib.value || !calib.value.K) return []
@@ -183,13 +208,135 @@ async function runDecompose() {
   }
 }
 
+async function loadPlaneCalibs() {
+  try {
+    planeCalibs.value = await api.get('/api/calib/plane')
+  } catch (e) {
+    planeCalibs.value = []
+  }
+}
+
+function addPlanePoint() {
+  planePoints.value.push(newPlanePoint())
+}
+
+function removePlanePoint(i) {
+  planePoints.value.splice(i, 1)
+}
+
+function planeIdFromName(name) {
+  const ascii = String(name || '')
+    .replace(/[^A-Za-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+  return ascii || ('calib_' + Date.now())
+}
+
+async function solvePlane() {
+  const pts = planePoints.value.filter((p) =>
+    [p.u, p.v, p.x, p.y].every((v) => Number.isFinite(Number(v))))
+  if (pts.length < 2) {
+    ElMessage.warning('至少需要 2 对图像点 / 世界点')
+    return
+  }
+  busy.value = 'plane'
+  try {
+    const imagePoints = pts.map((p) => [Number(p.u), Number(p.v)])
+    const worldPoints = pts.map((p) => [Number(p.x), Number(p.y)])
+    const r = await api.post('/api/calib/plane/solve', {
+      mode: planeMode.value, imagePoints, worldPoints
+    })
+    planeResult.value = { ...r, imagePoints, worldPoints, unit: 'mm' }
+    ElMessage.success(`求解完成：${r.type} · RMS ${Number(r.rms).toFixed(3)}`)
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function savePlane() {
+  if (!planeResult.value || !planeResult.value.matrix) {
+    ElMessage.warning('请先求解')
+    return
+  }
+  const name = (planeName.value || 'default').trim() || 'default'
+  const id = planeIdFromName(name)
+  busy.value = 'planeSave'
+  try {
+    const body = { ...planeResult.value, id, name }
+    const r = await api.post('/api/calib/plane', body)
+    planeName.value = r.name || name
+    ElMessage.success(`已保存：${r.name || name}`)
+    await loadPlaneCalibs()
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function loadPlaneCalib(c) {
+  try {
+    const r = await api.get('/api/calib/plane/' + encodeURIComponent(c.id))
+    planeName.value = r.name || r.id
+    planeMode.value = r.type || 'auto'
+    const wp = Array.isArray(r.worldPoints) ? r.worldPoints : []
+    const ip = Array.isArray(r.imagePoints) ? r.imagePoints : []
+    planePoints.value = ip.map((p, i) => ({
+      u: Number(p[0] ?? 0), v: Number(p[1] ?? 0),
+      x: Number(wp[i]?.[0] ?? 0), y: Number(wp[i]?.[1] ?? 0)
+    }))
+    planeResult.value = { ...r, ok: true }
+    ElMessage.success(`已载入：${r.name || r.id}`)
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+async function removePlaneCalib(c) {
+  try {
+    await ElMessageBox.confirm(`删除平面标定「${c.name || c.id}」？`, '提示', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await api.del('/api/calib/plane/' + encodeURIComponent(c.id))
+    await loadPlaneCalibs()
+    ElMessage.success('已删除')
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+function openPlanePicker() {
+  planePickStamp.value = Date.now()
+  planePickSrc.value = '/api/source/image?v=' + planePickStamp.value
+  planePickOpen.value = true
+}
+
+function onPlanePick(e) {
+  const img = e.target
+  const rect = img.getBoundingClientRect()
+  if (!img.naturalWidth || !rect.width) return
+  const u = (e.clientX - rect.left) * img.naturalWidth / rect.width
+  const v = (e.clientY - rect.top) * img.naturalHeight / rect.height
+  planePoints.value.push({
+    u: Math.round(u * 100) / 100,
+    v: Math.round(v * 100) / 100,
+    x: 0, y: 0
+  })
+  ElMessage.success(`已取图像点 (${u.toFixed(1)}, ${v.toFixed(1)})，请填写世界坐标`)
+}
+
 watch(visible, (v) => {
   if (!v) return
   loadSamples()
   loadCalib()
+  loadPlaneCalibs()
 })
 watch(tab, (v) => {
   if (v === 'dec' && !decResult.value) runDecompose()
+  if (v === 'plane') loadPlaneCalibs()
 })
 </script>
 
@@ -285,6 +432,119 @@ watch(tab, (v) => {
               <template #default="{ row }">{{ row.rmse.toFixed(3) }} px</template>
             </el-table-column>
           </el-table>
+        </div>
+      </el-tab-pane>
+
+      <!-- ============ 平面标定 ============ -->
+      <el-tab-pane name="plane">
+        <template #label><el-icon><Aim /></el-icon><span style="margin-left:4px">平面标定</span></template>
+
+        <div class="sys-sec">
+          <div class="sys-row3">
+            <div><div class="sys-label">标定类型</div>
+              <el-select v-model="planeMode" size="small">
+                <el-option label="自动（2点相似 / 3点仿射 / 4点以上单应）" value="auto" />
+                <el-option label="2点相似" value="similarity" />
+                <el-option label="3点/多点仿射" value="affine" />
+                <el-option label="4点/多点单应" value="homography" />
+              </el-select>
+            </div>
+            <div><div class="sys-label">名称 / ID</div>
+              <el-input v-model="planeName" size="small" placeholder="default" />
+            </div>
+          </div>
+          <div class="sys-hint">
+            图像点通常来自定位/测量结果，世界点填 mm 或机器人坐标。2点求平移+旋转+均匀尺度；
+            3点求仿射；4点求透视单应；更多点用最小二乘。点应覆盖工作区，避免共线。
+          </div>
+        </div>
+
+        <div class="sys-block-hd">
+          <span class="sys-sub-t" style="margin:0">对应点（{{ planePoints.length }}）</span>
+          <div class="geo-actions">
+            <el-button size="small" @click="addPlanePoint">添加行</el-button>
+            <el-button size="small" :icon="Aim" @click="openPlanePicker">从当前图像取点</el-button>
+          </div>
+        </div>
+
+        <el-table :data="planePoints" size="small" class="sys-table" max-height="260">
+          <el-table-column label="#" width="40">
+            <template #default="{ $index }">{{ $index + 1 }}</template>
+          </el-table-column>
+          <el-table-column label="图像 X">
+            <template #default="{ row }">
+              <el-input-number v-model="row.u" :controls="false" :precision="2" size="small" style="width:100%" />
+            </template>
+          </el-table-column>
+          <el-table-column label="图像 Y">
+            <template #default="{ row }">
+              <el-input-number v-model="row.v" :controls="false" :precision="2" size="small" style="width:100%" />
+            </template>
+          </el-table-column>
+          <el-table-column label="世界 X">
+            <template #default="{ row }">
+              <el-input-number v-model="row.x" :controls="false" :precision="3" size="small" style="width:100%" />
+            </template>
+          </el-table-column>
+          <el-table-column label="世界 Y">
+            <template #default="{ row }">
+              <el-input-number v-model="row.y" :controls="false" :precision="3" size="small" style="width:100%" />
+            </template>
+          </el-table-column>
+          <el-table-column width="42">
+            <template #default="{ $index }">
+              <el-button text :icon="Close" size="small" @click="removePlanePoint($index)" />
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <div class="sys-actions">
+          <el-button type="primary" :icon="Aim" :loading="busy === 'plane'" @click="solvePlane">求解</el-button>
+          <el-button :disabled="!planeResult" :loading="busy === 'planeSave'" @click="savePlane">保存标定</el-button>
+        </div>
+
+        <div v-if="planeResult && planeResult.ok" class="sys-block">
+          <div class="sys-sub-t">求解结果</div>
+          <div class="sys-kv"><span>类型</span><b>{{ planeResult.type }}</b></div>
+          <div class="sys-kv"><span>RMS</span><b>{{ Number(planeResult.rms).toFixed(4) }} mm</b></div>
+          <div class="sys-kv"><span>最大残差</span><b>{{ Number(planeResult.maxResidual).toFixed(4) }} mm</b></div>
+          <div class="sys-kv"><span>尺度</span><b>{{ Number(planeResult.scale).toFixed(6) }} mm/px</b></div>
+          <div class="sys-kv"><span>旋转</span><b>{{ Number(planeResult.rotationDeg).toFixed(3) }}°</b></div>
+          <div class="sys-sub-t">矩阵（图像 → 世界）</div>
+          <pre class="sys-pre">{{ planeMatrixText }}</pre>
+          <el-table
+            v-if="planeResidualRows.length"
+            :data="planeResidualRows"
+            size="small"
+            class="sys-table"
+            max-height="160"
+          >
+            <el-table-column prop="i" label="#" width="50" />
+            <el-table-column label="残差">
+              <template #default="{ row }">{{ Number(row.r).toFixed(4) }} mm</template>
+            </el-table-column>
+          </el-table>
+        </div>
+
+        <div class="sys-block-hd">
+          <span class="sys-sub-t" style="margin:0">已保存标定（{{ planeCalibs.length }}）</span>
+          <div class="geo-actions">
+            <el-button size="small" :icon="Refresh" @click="loadPlaneCalibs">刷新</el-button>
+          </div>
+        </div>
+        <div class="geo-files">
+          <div
+            v-for="c in planeCalibs"
+            :key="c.id"
+            class="geo-file"
+            @click="loadPlaneCalib(c)"
+          >
+            <span class="geo-dot"></span>
+            <span class="nm">{{ c.name || c.id }}</span>
+            <span class="dim">{{ c.type }} · RMS {{ Number(c.rms || 0).toFixed(3) }}</span>
+            <el-button text :icon="Close" size="small" @click.stop="removePlaneCalib(c)" />
+          </div>
+          <div v-if="!planeCalibs.length" class="sys-hint">还没有保存的平面标定。</div>
         </div>
       </el-tab-pane>
 
@@ -412,5 +672,17 @@ watch(tab, (v) => {
         </div>
       </el-tab-pane>
     </el-tabs>
+
+    <el-dialog v-model="planePickOpen" title="从当前图像取点" width="760px" append-to-body>
+      <div class="sys-hint">
+        点击图像取点，图像坐标会自动追加到表格；然后填写该点对应的世界坐标（mm / 机器人坐标）。
+      </div>
+      <img
+        :src="planePickSrc"
+        alt="当前图像"
+        style="max-width:100%;max-height:60vh;display:block;margin:10px auto;cursor:crosshair;border:1px solid #333"
+        @click="onPlanePick"
+      />
+    </el-dialog>
   </el-drawer>
 </template>
