@@ -731,7 +731,20 @@ VM/HALCON 对应语义：HALCON `check_difference` 使用 `DiffLowerBound/DiffUp
 - 新增 `drawPoints`（默认 true）和 `pointRadius`（默认 2）：把 `ContourMatchOp` 匹配到的特征点以橙色点叠加到结果图，绿色轮廓显示匹配区域，避免只看到 PRESENT/MISSING 文字却无法确认特征点。
 - 当前实现仍是“轮廓匹配 + 命中个数 + expectedCount”，没有 VM 的边缘学习/DL 有无检测；后者作为后续扩展。
 
-### 12.14 后续（P3 剩余）
+### 12.14 特征匹配与 SIFT 拆分（2026-12-06）
+
+VisionMaster 的「特征匹配」是边缘特征模板匹配（建模 ROI 学习边缘点 + 梯度方向，搜索时按角度/尺度遍历），与 SIFT 局部描述子是两条不同流程。此前 `feature_match` 实际是 SIFT，与 VM 语义不符，本轮拆分：
+
+- 新增 `FeatureMatchOp`（op 仍为 `feature_match`，标题「特征匹配」），继承 `ContourMatchOp`，复用边缘特征模板、金字塔、角度/尺度搜索内核。
+- 参数表按 VM 习惯裁剪：移除 `skew*`、`scaleMode`、`scaleX/Y*`、`autoScale`，共 46 个参数；默认 `matchMode=precise`、`angleMin/Max=-180/180`、`angleStep=2`、`scaleMin/Max=0.5/1.5`、`scaleSteps=6`、`minScore=0.5`、`maxCount=5`、`drawPoints=true`（绘制匹配特征点）。
+- `setParams` 对缺省字段注入上述默认值，旧方案加载后行为稳定。
+- 原 SIFT 实现迁移为独立节点 `SiftMatchOp`（op `sift_match`，标题「SIFT 特征匹配」，25 个参数），保留 knnMatch ratio、场景聚类、每簇 RANSAC 单应、多实例与内点绘制。
+- 前端 `MATCH_MODEL_OPS` 统一包含 `contour_match` / `feature_match` / `fast_match` / `high_precision_match`，特征模型训练、建模 ROI、搜索 ROI 编辑区对 `feature_match` 可见；预览、缩略图、节点摘要同步支持。
+- 旧方案兼容：`FlowCanvas.loadGraph` 检测 `feature_match` 节点上的 SIFT 专有参数（`features` / `ratio` / `minInliers`），自动迁移为 `sift_match`，避免旧工程打开后按边缘模型执行。
+- 示例：内置「特征匹配」改为边缘特征流程（3 个旋转/缩放目标，count=3、best≈0.95、modelPoints≈2318、OK）；新增「SIFT 特征匹配」示例沿用原 SIFT 参数（count=3、best≈0.92、OK）。
+- 算子总数 176；`/api/operators` 校验 `feature_match` 46 参数、`sift_match` 25 参数，UI 冒烟确认两个示例均 3/3 OK 且模型/搜索区正常渲染。
+
+### 12.15 后续（P3 剩余）
 
 - 卡尺/ROI 位置跟随（读取 `ctx.poses` 做坐标变换）。
 - 相机标定接入 mm 当量（当前仍手动 `mmPerPixel`）。

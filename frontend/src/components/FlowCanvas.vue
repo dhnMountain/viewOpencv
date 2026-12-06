@@ -332,7 +332,22 @@ watch(() => state.stats, (s) => {
 })
 
 /* ---------------- 对外 API ---------------- */
-function loadGraph(graph) {
+// 旧方案兼容：原 feature_match 是 SIFT 局部特征匹配；新版 feature_match
+// 改为 VM 风格边缘特征匹配，旧参数迁移到独立节点 sift_match。
+function migrateGraph(graph) {
+  if (!graph || !Array.isArray(graph.nodes)) return graph
+  const nodes = graph.nodes.map(n => {
+    if (!n || n.op !== 'feature_match') return n
+    const p = n.params || {}
+    const legacySift = p.features !== undefined || p.ratio !== undefined ||
+      p.minInliers !== undefined
+    return legacySift ? { ...n, op: 'sift_match' } : n
+  })
+  return { ...graph, nodes }
+}
+
+function loadGraph(sourceGraph) {
+  const graph = migrateGraph(sourceGraph)
   const defs = state.operators || []
   const list = (graph.nodes || []).map((n, i) => {
     const position = n.position || { x: 70 + i * 230, y: 100 + (i % 2) * 90 }

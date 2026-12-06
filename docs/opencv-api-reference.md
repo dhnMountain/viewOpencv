@@ -2467,7 +2467,8 @@ cmake --build build --config Release
 | `corner_eigen` 角点响应图 | `cornerMinEigenVal` + `findNonZero` | blockSize、ksize、threshold、maxPoints | 热力图 + 角点标记；`maxResponse` | 57 ms |
 | `circles_grid` 圆点标定板 | `findCirclesGrid` | cols、rows、pattern | 圆心标记；`found`、`count` | 134 ms |
 | `aruco_gen` 生成 ArUco 标记 | `generateImageMarker` | id、side、dict、border、margin | 可直接打印的标记图（含白边）；`maxId` | 2 ms |
-| `feature_match` 特征匹配 | SIFT + knnMatch ratio + 场景聚类 + 每簇 RANSAC 单应 | asset、features、ratio、minInliers、minScore、maxCount、overlap、angle/scale、ROI、sort、expectedCount、judge | `items[]` 含 x/y/angle/scale/score/inliers/corners；支持多实例、内点绘制 | 336 ms |
+| `feature_match` 特征匹配 | 边缘特征模板 + 金字塔 + 角度/尺度搜索（复用 contour_match 内核） | asset、model、mask、ROI、matchMode、minScore、maxCount、angle/scale、polarity、contrast、feature、thresholdMode、expectedCount、judge | 输出位置/角度/尺度/分数/覆盖率/匹配点；VM 风格多目标与训练模型 | 轮廓匹配量级 |
+| `sift_match` SIFT 特征匹配 | SIFT + knnMatch ratio + 场景聚类 + 每簇 RANSAC 单应 | asset、features、ratio、minInliers、minScore、maxCount、overlap、angle/scale、ROI、sort、expectedCount、judge | `items[]` 含 x/y/angle/scale/score/inliers/corners；支持多实例、内点绘制 | 336 ms |
 
 ### 视频 / 几何 / 绘制 / 修复 / 增强（7 个）
 

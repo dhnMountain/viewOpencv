@@ -2483,6 +2483,82 @@ private:
     bool draw_ = true;
 };
 
+// VisionMaster 标准“特征匹配”：复用轮廓匹配内核，暴露 VM 常用参数，
+// 隐藏横切/各向异性尺度等高级扩展。
+class FeatureMatchOp : public ContourMatchOp {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i = [] {
+            ContourMatchOp base;
+            OpInfo x = base.info();
+            x.op = "feature_match";
+            x.title = "特征匹配";
+            x.category = "匹配";
+            std::vector<ParamDef> keep;
+            keep.reserve(x.params.size());
+            for (auto& p : x.params) {
+                if (p.key == "skewMin" || p.key == "skewMax" || p.key == "skewStep" ||
+                    p.key == "scaleMode" ||
+                    p.key == "scaleXMin" || p.key == "scaleXMax" || p.key == "scaleXSteps" ||
+                    p.key == "scaleYMin" || p.key == "scaleYMax" || p.key == "scaleYSteps" ||
+                    p.key == "autoScale")
+                    continue;
+                if (p.key == "matchMode") p.def = "precise";
+                else if (p.key == "angleMin") p.def = -180.0;
+                else if (p.key == "angleMax") p.def = 180.0;
+                else if (p.key == "angleStep") p.def = 2.0;
+                else if (p.key == "scaleMin") p.def = 0.5;
+                else if (p.key == "scaleMax") p.def = 1.5;
+                else if (p.key == "scaleSteps") p.def = 6;
+                else if (p.key == "minScore") p.def = 0.5;
+                else if (p.key == "maxCount") p.def = 5;
+                else if (p.key == "expectedCount") p.def = 0;
+                else if (p.key == "overlap") p.def = 80;
+                else if (p.key == "thresholdMode") p.def = "manual";
+                else if (p.key == "searchMode") p.def = "roi";
+                else if (p.key == "speed") p.def = 4;
+                else if (p.key == "feature") p.def = 1;
+                else if (p.key == "sort") p.def = "score";
+                else if (p.key == "subpixel") p.def = true;
+                else if (p.key == "drawPoints") {
+                    p.label = "绘制匹配特征点";
+                    p.def = true;
+                }
+                keep.push_back(p);
+            }
+            x.params = std::move(keep);
+            return x;
+        }();
+        return i;
+    }
+
+    void setParams(const json& p) override {
+        json q = p;
+        auto setDefault = [&](const char* key, const json& value) {
+            if (!q.contains(key)) q[key] = value;
+        };
+        setDefault("matchMode", "precise");
+        setDefault("angleMin", -180.0);
+        setDefault("angleMax", 180.0);
+        setDefault("angleStep", 2.0);
+        setDefault("scaleMin", 0.5);
+        setDefault("scaleMax", 1.5);
+        setDefault("scaleSteps", 6);
+        setDefault("minScore", 0.5);
+        setDefault("maxCount", 5);
+        setDefault("expectedCount", 0);
+        setDefault("overlap", 80);
+        setDefault("thresholdMode", "manual");
+        setDefault("searchMode", "roi");
+        setDefault("speed", 4);
+        setDefault("feature", 1);
+        setDefault("sort", "score");
+        setDefault("subpixel", true);
+        setDefault("drawPoints", true);
+        ContourMatchOp::setParams(q);
+    }
+};
+
 // VisionMaster 匹配族的快捷入口：共用轮廓匹配内核，只改默认模式/参数。
 class FastMatchOp : public ContourMatchOp {
 public:

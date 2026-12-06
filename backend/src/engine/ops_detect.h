@@ -765,10 +765,10 @@ private:
 };
 
 // ---------- 特征点匹配（与模板比） ----------
-class FeatureMatchOp : public Node {
+class SiftMatchOp : public Node {
 public:
     const OpInfo& info() const override {
-        static OpInfo i{"feature_match", "特征匹配", "匹配",
+        static OpInfo i{"sift_match", "SIFT 特征匹配", "匹配",
                         {assetParam(),
                          mkInt("features", "特征点数", 50, 4000, 800, "int", "slider", true),
                          mkFloat("ratio", "比值阈值", 0.5, 0.95, 0.75, 0.01, true),
@@ -1417,7 +1417,7 @@ inline void registerDetectOps(Registry& r) {
     r.add("corner_eigen",    [] { return std::make_unique<CornerEigenOp>(); });
     r.add("circles_grid",    [] { return std::make_unique<CirclesGridOp>(); });
     r.add("aruco_gen",       [] { return std::make_unique<ArucoGenOp>(); });
-    r.add("feature_match",   [] { return std::make_unique<FeatureMatchOp>(); });
+    r.add("sift_match",      [] { return std::make_unique<SiftMatchOp>(); });
     r.add("backproject",     [] { return std::make_unique<BackprojectOp>(); });
     r.add("hough_pointset",     [] { return std::make_unique<HoughPointSetOp>(); });
     r.add("chessboard_check",   [] { return std::make_unique<ChessboardCheckOp>(); });

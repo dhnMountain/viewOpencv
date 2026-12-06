@@ -26,6 +26,8 @@ const srcMeta = computed(() => {
 // 轮廓匹配按 VisionMaster 的信息结构收口：一个特征模型 + 一个搜索区。
 // 模板掩膜/搜索区掩膜属于兼容旧方案的资产，只在节点已引用时出现在折叠组里。
 const CONTOUR_LEGACY_KEYS = new Set(['mask', 'roiMask'])
+// 共用轮廓匹配内核的节点：统一显示特征模型、搜索区和训练入口。
+const MATCH_MODEL_OPS = new Set(['contour_match', 'feature_match', 'fast_match', 'high_precision_match'])
 const ROI_TOOL_OPS = new Set(['gray_area', 'color_area', 'gray_compare', 'color_presence', 'blob_count', 'color_sequence', 'parallel_line_measure'])
 const LINE_SOURCE_OPS = new Set(['fit_line', 'hough_lines'])
 const CIRCLE_SOURCE_OPS = new Set(['hough_circles', 'min_circle'])
@@ -38,7 +40,7 @@ const ROI_PERCENT_KEYS = new Set(['roiX', 'roiY', 'roiW', 'roiH'])
 
 const groups = computed(() => {
   if (!node.value || isSource.value) return []
-  const isContour = node.value.data.op === 'contour_match'
+  const isContour = MATCH_MODEL_OPS.has(node.value.data.op)
   // 已用画布图形 ROI 时，百分比 ROI 参数不再生效，隐藏避免误解
   let hasGraphicRois = false
   if (ROI_TOOL_OPS.has(node.value.data.op)) {
@@ -86,7 +88,7 @@ const toolMaskCount = computed(() => toolRois.value.filter(r => r.exclude).lengt
 const contourShapes = computed(() => {
   if (!node.value) return []
   const op = node.value.data.op
-  if (op === 'contour_match') {
+  if (MATCH_MODEL_OPS.has(op)) {
     try {
       const a = JSON.parse(node.value.data.params.roiShapes || '[]')
       return Array.isArray(a) ? a : []
@@ -128,7 +130,7 @@ function clearToolRois() {
   ElMessage.success('已清除图形 ROI')
 }
 const roiSummary = computed(() => {
-  if (!node.value || node.value.data.op !== 'contour_match') return ''
+  if (!node.value || !MATCH_MODEL_OPS.has(node.value.data.op)) return ''
   const shapes = contourShapes.value
   if (shapes.length) {
     const counts = shapes.reduce((m, s) => {
@@ -217,7 +219,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => window.removeEventListener('vn:models-changed', onModelsChanged))
 watch(() => node.value && node.value.id, () => {
-  if (node.value && node.value.data.op === 'contour_match') loadModels()
+  if (node.value && MATCH_MODEL_OPS.has(node.value.data.op)) loadModels()
 })
 function selectModel(v) {
   if (state.locked || !node.value) return
@@ -541,7 +543,7 @@ function remove() {
 
       <!-- 算子节点：分组参数 + 结果 -->
       <template v-else>
-        <div v-if="node.data.op === 'contour_match'" class="p-sec">
+        <div v-if="MATCH_MODEL_OPS.has(node.data.op)" class="p-sec">
           <div class="p-sec-hd">
             <span class="p-sec-t">特征模型</span>
             <span class="p-sec-n">{{ assetModels.length }}</span>
@@ -616,7 +618,7 @@ function remove() {
         </div>
 
         <!-- 一个搜索区：图形 ROI 为主，矩形百分比/搜索模式留在高级参数里兼容 -->
-        <div v-if="node.data.op === 'contour_match'" class="p-sec">
+        <div v-if="MATCH_MODEL_OPS.has(node.data.op)" class="p-sec">
           <div class="p-sec-hd">
             <span class="p-sec-t">搜索区</span>
             <span class="p-sec-n">{{ contourShapes.length ? contourShapes.length + ' 个图形' : '矩形/全图' }}</span>

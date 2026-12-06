@@ -31,7 +31,7 @@ const edgeActive = computed(() => hasFrame.value && showEdges.value)
 
 // 当前选中的轮廓匹配节点如果设置了矩形搜索 ROI，就在预览上持续画出边界，
 // 放大后仍能看出搜索范围。测量工具使用 rois（多矩形），轮廓匹配使用 roiShapes。
-const CONTOUR_OPS = new Set(['contour_match', 'fast_match', 'high_precision_match'])
+const CONTOUR_OPS = new Set(['contour_match', 'feature_match', 'fast_match', 'high_precision_match'])
 const ROI_TOOL_OPS = new Set(['gray_area', 'color_area', 'gray_compare', 'color_presence', 'blob_count', 'color_sequence', 'parallel_line_measure'])
 const CALIPER_OPS = new Set(['width_measure', 'spacing_measure'])
 const selectedRoiNode = computed(() => {

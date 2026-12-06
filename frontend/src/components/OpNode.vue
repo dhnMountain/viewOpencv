@@ -77,8 +77,12 @@ const hitDetail = computed(() => {
       const cov = s.items && s.items[0] && s.items[0].coverage
       return `${s.count} 处 · 最高 ${f(s.best)}${cov ? ' · 覆盖 ' + Math.round(cov * 100) + '%' : ''}`
     }
-    case 'feature_match': return `内点 ${s.inliers ?? 0}/${s.matched ?? 0} · 几何一致点`
-    case 'shape_match': return `${s.count} 处 · 最低 ${f(s.best, 3)} · 轮廓相似度`
+    case 'feature_match': {
+      const cov = s.items && s.items[0] && s.items[0].coverage
+      return `${s.count} 处 · 最高 ${f(s.best)}${cov ? ' · 覆盖 ' + Math.round(cov * 100) + '%' : ''}`
+    }
+    case 'sift_match': return `内点 ${s.inliers ?? 0}/${s.matched ?? 0} · SIFT 几何一致点`
+    case 'shape_match': return `${s.count} 处 · 最高 ${f(s.best, 3)} · 轮廓相似度`
     case 'backproject': return `占比 ${f((s.hitRatio || 0) * 100, 1)}% · 目标颜色覆盖率`
     case 'compare_hist': return `${f(s.score, 3)} · 直方图相关性`
     case 'psnr': return `${f(s.psnr, 1)} dB · 峰值信噪比`
@@ -162,7 +166,7 @@ const hitDetail = computed(() => {
       </span>
     </div>
     <div class="nd-body">
-      <div v-if="data.op === 'template_match' || data.op === 'contour_match'" class="nd-tpl nodrag nowheel">
+      <div v-if="['template_match', 'contour_match', 'feature_match', 'fast_match', 'high_precision_match'].includes(data.op)" class="nd-tpl nodrag nowheel">
         <img v-if="assetMeta" :src="`/api/templates/${data.params.asset}/thumb`" alt="" />
         <div v-else class="ph">无</div>
         <span class="nm">{{ assetMeta ? assetMeta.name : '未选择模板' }}</span>

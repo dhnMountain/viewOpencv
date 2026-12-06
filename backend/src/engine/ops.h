@@ -488,6 +488,7 @@ inline void registerAll() {
     r.add("template_match", [] { return std::make_unique<TemplateMatchOp>(); });
     r.add("gray_match",     [] { return std::make_unique<GrayMatchOp>(); });
     r.add("contour_match",  [] { return std::make_unique<ContourMatchOp>(); });
+    r.add("feature_match",  [] { return std::make_unique<FeatureMatchOp>(); });
     r.add("multi_contour_match", [] { return std::make_unique<MultiContourMatchOp>(); });
     r.add("fast_match",     [] { return std::make_unique<FastMatchOp>(); });
     r.add("high_precision_match", [] { return std::make_unique<HighPrecisionMatchOp>(); });
