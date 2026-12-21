@@ -1197,24 +1197,50 @@ async function onUseTrainedModel(payload) {
     await api.upload('/api/source/upload?name=' + encodeURIComponent(fname), blob)
     try { await loadSource() } catch (e) { /* 忽略刷新失败 */ }
 
+    const task = payload.task || 'detect'
+    const labels = payload.labels || payload.classes || []
+    let opNode
+    if (task === 'classify') {
+      opNode = {
+        id: 'n2', op: 'yolo_cls',
+        params: {
+          aiModel: payload.modelId, expected: labels[0] || '',
+          minConf: 0.5, draw: true
+        },
+        position: { x: 500, y: 210 }
+      }
+    } else if (task === 'segment') {
+      opNode = {
+        id: 'n2', op: 'yolo_seg',
+        params: {
+          aiModel: payload.modelId, conf: 0.25, iou: 0.45,
+          imgsz: payload.imgsz || 448, maxCount: 20, classFilter: '',
+          maskThresh: 0.5, minArea: 0, draw: true
+        },
+        position: { x: 500, y: 210 }
+      }
+    } else {
+      opNode = {
+        id: 'n2', op: 'yolo_detect',
+        params: {
+          aiModel: payload.modelId, conf: 0.25, iou: 0.45,
+          imgsz: payload.imgsz || 448, maxCount: 50, classFilter: '',
+          draw: true, drawCenter: false
+        },
+        position: { x: 500, y: 210 }
+      }
+    }
+    const kind = task === 'classify' ? '分类' : task === 'segment' ? '分割' : '检测'
     const graph = {
       nodes: [
         { id: 's1', type: 'source', name: fname, position: { x: 60, y: 268 } },
-        {
-          id: 'n2', op: 'yolo_detect',
-          params: {
-            aiModel: payload.modelId, conf: 0.25, iou: 0.45,
-            imgsz: payload.imgsz || 448, maxCount: 50, classFilter: '',
-            draw: true, drawCenter: false
-          },
-          position: { x: 500, y: 210 }
-        }
+        opNode
       ],
       edges: [{ source: 's1', target: 'n2', type: 'default' }]
     }
     saveScheme(true)
     const baseName = payload.modelName || 'YOLO'
-    const name = `${baseName} 检测方案 ${schemes.value.filter(s => s.name.startsWith(baseName)).length + 1}`
+    const name = `${baseName} ${kind}方案 ${schemes.value.filter(s => s.name.startsWith(baseName)).length + 1}`
     const s = { id: newId(), name, graph, updatedAt: Date.now() }
     schemes.value.push(s)
     activeId.value = s.id

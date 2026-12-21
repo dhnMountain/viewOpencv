@@ -179,7 +179,8 @@ const hitItems = computed(() => {
     let detail = ''
     if (s.best !== undefined) {
       detail = `最高 ${Number(s.best).toFixed(2)}`
-      if (n.op === 'yolo_detect' && s.count !== undefined) detail = `${s.count} 处 · ` + detail
+      if ((n.op === 'yolo_detect' || n.op === 'yolo_seg') && s.count !== undefined) detail = `${s.count} 处 · ` + detail
+      if (n.op === 'yolo_seg' && s.maxAreaRatio !== undefined) detail += ` · 占比 ${(s.maxAreaRatio * 100).toFixed(1)}%`
       const cov = s.items && s.items[0] && s.items[0].coverage
       if (cov !== undefined) detail += ` · 覆盖 ${Math.round(cov * 100)}%`
     }

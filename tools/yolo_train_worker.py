@@ -1,14 +1,16 @@
-"""Vision Node 内置训练 worker：读取 data/datasets/<id>，训练 YOLO11n 并导出 ONNX + sidecar。
+"""Vision Node 内置训练 worker：读取 data/datasets/<id>，按任务训练 YOLO11n 并导出 ONNX + sidecar。
 
+支持数据集 task：detect（默认）/ classify（整图分类）/ segment（实例分割）。
 由 Electron 主进程（frontend/electron/train-tools.cjs）启动：
   python tools/yolo_train_worker.py --dataset data/datasets/<id> --name 模型名 --id 文件id \
-      --epochs 30 --imgsz 448 --batch 16 --device cpu --base yolo11n.pt
+      --task detect --epochs 30 --imgsz 448 --batch 16 --device cpu --base yolo11n.pt
 
 stdout 协议：普通行 = 日志；`@@{json}` = 结构化事件（stage / epoch / done / error）。
 """
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import random
 import shutil
@@ -21,6 +23,12 @@ ROOT = Path(__file__).resolve().parents[1]
 WORK_ROOT = ROOT / "data" / "yolo_work"
 MODELS = ROOT / "data" / "models" / "yolo"
 
+DEFAULT_BASE = {
+    "detect": "yolo11n.pt",
+    "classify": "yolo11n-cls.pt",
+    "segment": "yolo11n-seg.pt",
+}
+
 
 def emit(obj) -> None:
     print("@@" + json.dumps(obj, ensure_ascii=False), flush=True)
@@ -30,8 +38,19 @@ def log(text: str) -> None:
     print(text, flush=True)
 
 
+def read_json(path: Path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
 def load_dataset(ds: Path):
-    classes = json.loads((ds / "classes.json").read_text(encoding="utf-8"))
+    meta = read_json(ds / "meta.json") or {}
+    task = meta.get("task", "detect")
+    if task not in ("detect", "classify", "segment"):
+        task = "detect"
+    classes = read_json(ds / "classes.json")
     if not isinstance(classes, list) or not classes:
         raise RuntimeError("数据集还没有类别，请先添加类别")
     images_dir = ds / "images"
@@ -43,36 +62,80 @@ def load_dataset(ds: Path):
         if img_path.suffix.lower() not in (".jpg", ".jpeg", ".png", ".bmp"):
             continue
         uid = img_path.stem
-        lb_path = labels_dir / f"{uid}.json"
-        meta = {}
-        if lb_path.exists():
-            try:
-                meta = json.loads(lb_path.read_text(encoding="utf-8"))
-            except Exception:
-                meta = {}
-        boxes = meta.get("boxes", []) if isinstance(meta, dict) else []
-        clean = []
-        for b in boxes:
-            try:
-                c = int(b.get("cls", -1))
-                x = float(b.get("x", 0))
-                y = float(b.get("y", 0))
-                w = float(b.get("w", 0))
-                h = float(b.get("h", 0))
-            except Exception:
-                continue
-            if 0 <= c < len(classes) and w > 0.5 and h > 0.5:
-                clean.append({"cls": c, "x": x, "y": y, "w": w, "h": h})
+        lb = read_json(labels_dir / f"{uid}.json") or {}
+        meta_img = lb if isinstance(lb, dict) else {}
         items.append({
             "uid": uid, "image": img_path,
-            "width": int(meta.get("width", 0) or 0),
-            "height": int(meta.get("height", 0) or 0),
-            "boxes": clean, "has_label": bool(clean),
+            "width": int(meta_img.get("width", 0) or 0),
+            "height": int(meta_img.get("height", 0) or 0),
+            "raw": meta_img,
+            "has_label": False,
         })
+
+    def valid_cls(v):
+        try:
+            c = int(v)
+        except Exception:
+            return -1
+        return c if 0 <= c < len(classes) else -1
+
+    for it in items:
+        lb = it["raw"]
+        if task == "classify":
+            cid = lb.get("classId", -1)
+            try:
+                cid = int(cid)
+            except Exception:
+                cid = -1
+            if cid < 0 or cid >= len(classes):
+                cid = -1
+            it["class_id"] = cid
+            it["has_label"] = cid >= 0
+        elif task == "segment":
+            polys = []
+            for p in (lb.get("polygons") or []):
+                if not isinstance(p, dict):
+                    continue
+                c = valid_cls(p.get("cls", -1))
+                if c < 0:
+                    continue
+                pts = []
+                for pt in (p.get("points") or []):
+                    if not isinstance(pt, (list, tuple)) or len(pt) < 2:
+                        continue
+                    try:
+                        pts.append([float(pt[0]), float(pt[1])])
+                    except Exception:
+                        continue
+                if len(pts) >= 3:
+                    polys.append({"cls": c, "points": pts})
+            it["polygons"] = polys
+            it["has_label"] = bool(polys)
+        else:
+            boxes = []
+            for b in (lb.get("boxes") or []):
+                if not isinstance(b, dict):
+                    continue
+                c = valid_cls(b.get("cls", -1))
+                if c < 0:
+                    continue
+                try:
+                    x = float(b.get("x", 0)); y = float(b.get("y", 0))
+                    w = float(b.get("w", 0)); h = float(b.get("h", 0))
+                except Exception:
+                    continue
+                if w > 0.5 and h > 0.5:
+                    boxes.append({"cls": c, "x": x, "y": y, "w": w, "h": h})
+            it["boxes"] = boxes
+            it["has_label"] = bool(boxes)
+
     if len(items) < 2:
         raise RuntimeError("至少需要 2 张图片才能训练（建议每类几十张以上）")
     if not any(it["has_label"] for it in items):
-        raise RuntimeError("还没有任何标注框，请先在标注画布上画框")
+        hint = "请先在标注画布上画框" if task == "detect" else (
+            "请先给图片打类别" if task == "classify" else "请先在画布上画多边形")
+        raise RuntimeError(f"还没有任何标注，{hint}")
+
     # 缺尺寸的补读图片头
     for it in items:
         if it["width"] > 0 and it["height"] > 0:
@@ -86,10 +149,21 @@ def load_dataset(ds: Path):
             pass
         if it["width"] <= 0 or it["height"] <= 0:
             raise RuntimeError(f"无法读取图片尺寸: {it['image'].name}")
-    return classes, items
+
+    if task == "classify":
+        if len(classes) < 2:
+            raise RuntimeError("整图分类至少需要 2 个类别")
+        counts = [0] * len(classes)
+        for it in items:
+            if it["has_label"]:
+                counts[it["class_id"]] += 1
+        for i, n in enumerate(counts):
+            if n < 2:
+                raise RuntimeError(f"类别「{classes[i]}」只有 {n} 张标注图，至少需要 2 张才能切分训练/验证")
+    return task, classes, items
 
 
-def export_yolo(ds_id: str, classes, items, imgsz: int):
+def export_detect(ds_id: str, task: str, classes, items):
     work = WORK_ROOT / f"{ds_id}_{int(time.time())}"
     if work.exists():
         shutil.rmtree(work)
@@ -108,17 +182,26 @@ def export_yolo(ds_id: str, classes, items, imgsz: int):
         split = "val" if i in val_set else "train"
         counts[split] += 1
         ext = it["image"].suffix.lower()
-        dst_img = work / "images" / split / f"{it['uid']}{ext}"
-        shutil.copyfile(it["image"], dst_img)
+        shutil.copyfile(it["image"], work / "images" / split / f"{it['uid']}{ext}")
         W = max(1, it["width"])
         H = max(1, it["height"])
         lines = []
-        for b in it["boxes"]:
-            cx = (b["x"] + b["w"] / 2) / W
-            cy = (b["y"] + b["h"] / 2) / H
-            bw = b["w"] / W
-            bh = b["h"] / H
-            lines.append(f"{b['cls']} {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}")
+        if task == "segment":
+            for p in it.get("polygons", []):
+                coords = []
+                for x, y in p["points"]:
+                    nx = min(1.0, max(0.0, x / W))
+                    ny = min(1.0, max(0.0, y / H))
+                    coords.append(f"{nx:.6f} {ny:.6f}")
+                if len(coords) >= 3:
+                    lines.append(f"{p['cls']} " + " ".join(coords))
+        else:
+            for b in it.get("boxes", []):
+                cx = (b["x"] + b["w"] / 2) / W
+                cy = (b["y"] + b["h"] / 2) / H
+                bw = b["w"] / W
+                bh = b["h"] / H
+                lines.append(f"{b['cls']} {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}")
         (work / "labels" / split / f"{it['uid']}.txt").write_text("\n".join(lines), encoding="utf-8")
     names_yaml = "\n".join(f"  {i}: class_{i}" for i in range(len(classes)))
     yaml = (f"path: {work.as_posix()}\n"
@@ -130,28 +213,134 @@ def export_yolo(ds_id: str, classes, items, imgsz: int):
     return work, counts
 
 
+def export_classify(ds_id: str, classes, items):
+    work = WORK_ROOT / f"{ds_id}_{int(time.time())}"
+    if work.exists():
+        shutil.rmtree(work)
+    for split in ("train", "val"):
+        for ci in range(len(classes)):
+            (work / split / f"class_{ci}").mkdir(parents=True, exist_ok=True)
+    rng = random.Random(20241221)
+    counts = {"train": 0, "val": 0}
+    for ci in range(len(classes)):
+        group = [it for it in items if it.get("has_label") and it["class_id"] == ci]
+        rng.shuffle(group)
+        n = len(group)
+        n_val = max(1, int(round(n * 0.2)))
+        if n_val >= n:
+            n_val = max(1, n - 1)
+        for j, it in enumerate(group):
+            split = "val" if j < n_val else "train"
+            ext = it["image"].suffix.lower()
+            shutil.copyfile(it["image"], work / split / f"class_{ci}" / f"{it['uid']}{ext}")
+            counts[split] += 1
+    return work, counts
+
+
+def first_metric(m, keys):
+    if not isinstance(m, dict):
+        return 0.0
+    for k in keys:
+        if k in m:
+            try:
+                return round(float(m[k]), 4)
+            except Exception:
+                pass
+    return 0.0
+
+
+def read_results_csv(save_dir: Path):
+    """兜底解析 results.csv 最后一行（trainer.metrics 为空时用）。"""
+    p = save_dir / "results.csv"
+    if not p.exists():
+        return {}
+    try:
+        with p.open("r", encoding="utf-8", errors="ignore") as f:
+            rows = [r for r in csv.DictReader(f)]
+        if not rows:
+            return {}
+        last = rows[-1]
+        return {(k or "").strip(): v for k, v in last.items()}
+    except Exception:
+        return {}
+
+
+def header_metric(row: dict, matcher):
+    for k, v in row.items():
+        if matcher(k):
+            try:
+                return round(float(v), 4)
+            except Exception:
+                continue
+    return 0.0
+
+
+def collect_metrics(task: str, trainer, save_dir: Path):
+    m = getattr(trainer, "metrics", None) or {}
+    row = read_results_csv(save_dir)
+
+    def pick(mkeys, row_match):
+        v = first_metric(m, mkeys)
+        if v == 0.0:
+            v = header_metric(row, row_match)
+        return v
+
+    if task == "classify":
+        return {
+            "top1": pick(["metrics/accuracy_top1", "top1", "accuracy_top1"],
+                         lambda k: "top1" in k.lower()),
+            "top5": pick(["metrics/accuracy_top5", "top5", "accuracy_top5"],
+                         lambda k: "top5" in k.lower()),
+        }
+    # detect / segment：分割优先取 mask 指标 (M)，没有则回落 box (B)
+    prefix = "M" if task == "segment" else "B"
+    other = "B" if prefix == "M" else "M"
+    return {
+        "map50": pick([f"metrics/mAP50({prefix})", f"metrics/mAP50({other})"],
+                      lambda k: k.startswith("metrics/mAP50(") and f"({prefix})" in k)
+                 or header_metric(row, lambda k: k.startswith("metrics/mAP50(") and f"({other})" in k),
+        "map5095": pick([f"metrics/mAP50-95({prefix})", f"metrics/mAP50-95({other})"],
+                        lambda k: k.startswith("metrics/mAP50-95(") and f"({prefix})" in k)
+                   or header_metric(row, lambda k: k.startswith("metrics/mAP50-95(") and f"({other})" in k),
+        "precision": pick([f"metrics/precision({prefix})", f"metrics/precision({other})"],
+                          lambda k: k.startswith("metrics/precision(")),
+        "recall": pick([f"metrics/recall({prefix})", f"metrics/recall({other})"],
+                       lambda k: k.startswith("metrics/recall(")),
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", required=True)
     ap.add_argument("--name", default="yolo_model")
     ap.add_argument("--id", default="")
+    ap.add_argument("--task", default="")
     ap.add_argument("--epochs", type=int, default=30)
     ap.add_argument("--imgsz", type=int, default=448)
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--device", default="auto")
-    ap.add_argument("--base", default="yolo11n.pt")
+    ap.add_argument("--base", default="")
     args = ap.parse_args()
     t0 = time.time()
     try:
         ds = Path(args.dataset)
         if not ds.exists():
             raise RuntimeError("数据集目录不存在")
-        classes, items = load_dataset(ds)
+        task, classes, items = load_dataset(ds)
+        if args.task and args.task != task:
+            raise RuntimeError(f"训练任务 {args.task} 与数据集类型 {task} 不一致")
+        task_label = {"detect": "目标检测", "classify": "整图分类", "segment": "实例分割"}[task]
         n_labeled = sum(1 for x in items if x["has_label"])
-        msg = f"数据集 {ds.name}：{len(items)} 张图片，{n_labeled} 张有标注，{len(classes)} 类"
+        msg = f"数据集 {ds.name}（{task_label}）：{len(items)} 张图片，{n_labeled} 张有标注，{len(classes)} 类"
         emit({"type": "stage", "stage": "split", "text": msg})
         log("[data] " + msg)
-        work, counts = export_yolo(ds.name, classes, items, args.imgsz)
+
+        if task == "classify":
+            work, counts = export_classify(ds.name, classes, items)
+            data_arg = str(work)
+        else:
+            work, counts = export_detect(ds.name, task, classes, items)
+            data_arg = str(work / "data.yaml")
         log(f"[data] train {counts['train']} / val {counts['val']} → {work}")
 
         device = args.device
@@ -161,56 +350,50 @@ def main() -> None:
                 device = "0" if torch.cuda.is_available() else "cpu"
             except Exception:
                 device = "cpu"
-        stage_msg = f"开始训练：{args.name} · YOLO11n · {args.epochs} 轮 · imgsz {args.imgsz} · {device}"
+        base = args.base.strip() or DEFAULT_BASE[task]
+        if task == "classify" and "-cls" not in base:
+            base = DEFAULT_BASE["classify"]
+        elif task == "segment" and "-seg" not in base:
+            base = DEFAULT_BASE["segment"]
+        elif task == "detect" and any(s in base for s in ("-cls", "-seg", "-pose", "-obb")):
+            base = DEFAULT_BASE["detect"]
+
+        stage_msg = f"开始训练：{args.name} · {task_label} · {base} · {args.epochs} 轮 · imgsz {args.imgsz} · {device}"
         emit({"type": "stage", "stage": "train", "text": stage_msg})
         log("[train] " + stage_msg)
 
         from ultralytics import YOLO
 
-        model = YOLO(args.base)
+        model = YOLO(base)
 
         def on_fit_epoch_end(trainer):
             m = getattr(trainer, "metrics", None) or {}
-
-            def g(k):
-                try:
-                    return round(float(m.get(k, 0.0)), 4)
-                except Exception:
-                    return 0.0
-
-            ev = {
-                "type": "epoch",
-                "epoch": min(int(trainer.epoch) + 1, int(trainer.epochs)),
-                "epochs": int(trainer.epochs),
-                "map50": g("metrics/mAP50(B)"),
-                "map5095": g("metrics/mAP50-95(B)"),
-            }
-            emit(ev)
-            log(f"[epoch {ev['epoch']}/{ev['epochs']}] mAP50 {ev['map50']:.3f} · mAP50-95 {ev['map5095']:.3f}")
+            ep = min(int(trainer.epoch) + 1, int(trainer.epochs))
+            total = int(trainer.epochs)
+            if task == "classify":
+                top1 = first_metric(m, ["metrics/accuracy_top1", "top1", "accuracy_top1"])
+                top5 = first_metric(m, ["metrics/accuracy_top5", "top5", "accuracy_top5"])
+                emit({"type": "epoch", "epoch": ep, "epochs": total, "top1": top1, "top5": top5})
+                log(f"[epoch {ep}/{total}] top1 {top1:.3f} · top5 {top5:.3f}")
+            else:
+                m50 = first_metric(m, ["metrics/mAP50(M)", "metrics/mAP50(B)"]) if task == "segment" \
+                    else first_metric(m, ["metrics/mAP50(B)"])
+                m5095 = first_metric(m, ["metrics/mAP50-95(M)", "metrics/mAP50-95(B)"]) if task == "segment" \
+                    else first_metric(m, ["metrics/mAP50-95(B)"])
+                emit({"type": "epoch", "epoch": ep, "epochs": total, "map50": m50, "map5095": m5095})
+                log(f"[epoch {ep}/{total}] mAP50 {m50:.3f} · mAP50-95 {m5095:.3f}")
 
         model.add_callback("on_fit_epoch_end", on_fit_epoch_end)
         run_name = args.id or "run"
         model.train(
-            data=str(work / "data.yaml"), epochs=args.epochs, imgsz=args.imgsz,
+            data=data_arg, epochs=args.epochs, imgsz=args.imgsz,
             batch=args.batch, device=device, workers=0,
             project=str(ROOT / "data" / "yolo_runs"), name=run_name,
             exist_ok=True, plots=False, verbose=False,
         )
-        m = getattr(model.trainer, "metrics", None) or {}
 
-        def gv(k):
-            try:
-                return round(float(m.get(k, 0.0)), 4)
-            except Exception:
-                return 0.0
-
-        metrics = {
-            "map50": gv("metrics/mAP50(B)"),
-            "map5095": gv("metrics/mAP50-95(B)"),
-            "precision": gv("metrics/precision(B)"),
-            "recall": gv("metrics/recall(B)"),
-        }
         save_dir = Path(model.trainer.save_dir)
+        metrics = collect_metrics(task, model.trainer, save_dir)
         best = Path(str(getattr(model.trainer, "best", "") or (save_dir / "weights" / "best.pt")))
         if not best.exists():
             best = save_dir / "weights" / "best.pt"
@@ -227,12 +410,15 @@ def main() -> None:
         dst = MODELS / f"{file_id}.onnx"
         if Path(str(out)).resolve() != dst.resolve():
             shutil.copyfile(out, dst)
+        side = m2.names if isinstance(getattr(m2, "names", None), dict) else {}
+        ordered = [str(side[i]) for i in sorted(side)] if side else [f"class_{i}" for i in range(len(classes))]
         meta = {
             "name": args.name or file_id,
-            "task": "detect",
+            "task": task,
             "imgsz": args.imgsz,
             "classes": classes,
             "labels": classes,
+            "modelClasses": ordered,
             "metrics": metrics,
         }
         (MODELS / f"{file_id}.json").write_text(
@@ -240,9 +426,9 @@ def main() -> None:
         dur = round(time.time() - t0, 1)
         log(f"[done] 模型已导出 → data/models/yolo/{file_id}.onnx（{dur}s）")
         emit({
-            "type": "done", "modelId": file_id, "name": meta["name"], "imgsz": args.imgsz,
-            "epochs": args.epochs, "classes": classes, "labels": classes,
-            "metrics": metrics, "durationSec": dur,
+            "type": "done", "modelId": file_id, "name": meta["name"], "task": task,
+            "imgsz": args.imgsz, "epochs": args.epochs,
+            "classes": classes, "labels": classes, "metrics": metrics, "durationSec": dur,
         })
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()

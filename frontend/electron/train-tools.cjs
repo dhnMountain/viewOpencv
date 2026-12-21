@@ -67,20 +67,43 @@ function checkEnv() {
   })
 }
 
+function readDatasetTask(datasetDir) {
+  try {
+    const meta = JSON.parse(fs.readFileSync(path.join(datasetDir, 'meta.json'), 'utf8'))
+    const t = String(meta.task || 'detect')
+    return ['detect', 'classify', 'segment'].includes(t) ? t : 'detect'
+  } catch (e) {
+    return 'detect'
+  }
+}
+
+function baseForTask(task) {
+  if (task === 'classify') return 'yolo11n-cls.pt'
+  if (task === 'segment') return 'yolo11n-seg.pt'
+  return 'yolo11n.pt'
+}
+
 function start(opts, onEvent) {
   if (active) return { ok: false, error: '已有训练任务在运行' }
   const datasetId = String((opts && opts.datasetId) || '')
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(datasetId)) return { ok: false, error: '数据集 id 非法' }
   const datasetDir = path.join(DATASETS_DIR, datasetId)
   if (!fs.existsSync(path.join(datasetDir, 'meta.json'))) return { ok: false, error: '数据集不存在' }
+  const task = readDatasetTask(datasetDir)
 
   const name = String((opts && opts.name) || '').trim() || ('model_' + Date.now())
   const epochs = Math.max(1, Math.min(300, Number((opts && opts.epochs) || 30)))
-  const imgsz = Math.max(160, Math.min(1280, Number((opts && opts.imgsz) || 448)))
+  const defaultImg = task === 'classify' ? 224 : 448
+  const imgsz = Math.max(160, Math.min(1280, Number((opts && opts.imgsz) || defaultImg)))
   const batch = Math.max(1, Math.min(128, Number((opts && opts.batch) || 16)))
   const deviceRaw = String((opts && opts.device) || 'auto')
   const device = ['cpu', 'auto', '0'].includes(deviceRaw) ? deviceRaw : 'auto'
-  const base = String((opts && opts.base) || 'yolo11n.pt')
+  // 基础权重必须与任务匹配：分类/分割/检测各用对应的预训练权重
+  const want = baseForTask(task)
+  const baseGiven = String((opts && opts.base) || '')
+  const baseOk = task === 'classify' ? baseGiven.includes('-cls')
+    : task === 'segment' ? baseGiven.includes('-seg') : (baseGiven && !/-cls|-seg|-pose|-obb/.test(baseGiven))
+  const base = baseOk ? baseGiven : want
   const id = 'm' + Date.now().toString(36)
 
   const args = [
@@ -88,6 +111,7 @@ function start(opts, onEvent) {
     '--dataset', datasetDir,
     '--name', name,
     '--id', id,
+    '--task', task,
     '--epochs', String(epochs),
     '--imgsz', String(imgsz),
     '--batch', String(batch),

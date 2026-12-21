@@ -1425,10 +1425,11 @@ http::response<http::string_body> Server::route(const http::request<http::string
         }
         if (path == "/api/datasets" && method == http::verb::post) {
             std::string err, id;
-            if (!ops::DatasetStore::instance().create(queryValue(query, "name"), err, id)) {
+            if (!ops::DatasetStore::instance().create(queryValue(query, "name"),
+                                                       queryValue(query, "task"), err, id)) {
                 return makeJson({{"ok", false}, {"error", err}}, 400);
             }
-            return makeJson({{"ok", true}, {"id", id}});
+            return makeJson({{"ok", true}, {"id", id}, {"task", queryValue(query, "task").empty() ? "detect" : queryValue(query, "task")}});
         }
         if (path.rfind("/api/datasets/", 0) == 0) {
             const std::string rest = path.substr(std::string("/api/datasets/").size());

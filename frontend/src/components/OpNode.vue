@@ -99,6 +99,14 @@ const hitDetail = computed(() => {
         : ''
       return `${s.count} 处${cls ? ' · ' + cls : ''} · 最高 ${f(s.best || 0)} · 置信度`
     }
+    case 'yolo_seg': {
+      const cls = s.classes && typeof s.classes === 'object'
+        ? Object.entries(s.classes).map(([k, v]) => `${k}×${v}`).join(' ')
+        : ''
+      const ratio = s.maxAreaRatio !== undefined
+        ? ` · 最大占比 ${(Number(s.maxAreaRatio) * 100).toFixed(1)}%` : ''
+      return `${s.count} 处${cls ? ' · ' + cls : ''} · 最高 ${f(s.best || 0)} · 置信度${ratio}`
+    }
     case 'yolo_cls': {
       if (s.class === undefined) return s.error || ''
       return `${s.class} · 置信度 ${f(s.confidence || 0)}${s.expected ? ' · 期望 ' + s.expected : ''}`

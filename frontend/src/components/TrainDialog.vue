@@ -14,13 +14,19 @@ const visible = computed({
   set: (v) => emit('update:modelValue', v)
 })
 
+const TASK_LABEL = { detect: '目标检测', classify: '整图分类', segment: '实例分割' }
+const TASK_BASE = { detect: 'yolo11n.pt', classify: 'yolo11n-cls.pt', segment: 'yolo11n-seg.pt' }
+const TASK_IMGSZ = { detect: 448, classify: 224, segment: 448 }
+const task = computed(() => (props.dataset && props.dataset.task) || 'detect')
+const taskLabel = computed(() => TASK_LABEL[task.value] || '目标检测')
+
 const env = ref(null)
 const envLoading = ref(false)
 const form = reactive({ name: '', epochs: 30, imgsz: 448, batch: 16, device: 'auto', base: 'yolo11n.pt' })
 const running = ref(false)
 const logs = ref([])
 const logBox = ref(null)
-const progress = ref({ epoch: 0, epochs: 0, map50: 0, map5095: 0 })
+const progress = ref({ epoch: 0, epochs: 0, map50: 0, map5095: 0, top1: 0, top5: 0 })
 const stageText = ref('')
 const result = ref(null)
 const errorMsg = ref('')
@@ -49,6 +55,29 @@ function fmt(v) {
   const n = Number(v)
   return Number.isFinite(n) ? n.toFixed(3) : '—'
 }
+const resultMetrics = computed(() => {
+  const r = result.value
+  if (!r) return []
+  const m = r.metrics || {}
+  const t = r.task || task.value
+  if (t === 'classify') {
+    return [
+      { label: 'Top-1', value: fmt(m.top1) },
+      { label: 'Top-5', value: fmt(m.top5) },
+      { label: '类别数', value: String((r.classes || []).length) }
+    ]
+  }
+  return [
+    { label: 'mAP50', value: fmt(m.map50) },
+    { label: 'mAP50-95', value: fmt(m.map5095) },
+    { label: 'P · R', value: `${fmt(m.precision)} · ${fmt(m.recall)}` }
+  ]
+})
+const trainTip = computed(() => {
+  if (task.value === 'classify') return '训练前自动导出分类数据集（每类按 80/20 切分到 train/val）；完成后导出 ONNX + sidecar 并注册到模型库。'
+  if (task.value === 'segment') return '训练前自动导出 YOLO 分割多边形标注（80/20 切分）；完成后导出 ONNX + sidecar 并注册到模型库。'
+  return '训练前自动导出 YOLO 数据集（80/20 切分）；完成后自动导出 ONNX + sidecar 并注册到模型库。'
+})
 function appendLog(text, stream) {
   logs.value.push({ text: String(text || ''), stream: stream || 'stdout' })
   if (logs.value.length > 600) logs.value.splice(0, logs.value.length - 600)
@@ -82,16 +111,17 @@ function resetOnOpen() {
   running.value = false
   stageText.value = ''
   elapsed.value = 0
-  progress.value = { epoch: 0, epochs: Number(form.epochs) || 0, map50: 0, map5095: 0 }
+  progress.value = { epoch: 0, epochs: Number(form.epochs) || 0, map50: 0, map5095: 0, top1: 0, top5: 0 }
   stopTimer()
   const dsName = (props.dataset && props.dataset.name) || '模型'
   const stamp = new Date().toTimeString().slice(0, 5).replace(':', '')
-  form.name = `${dsName}_detect_${stamp}`
+  const t = task.value
+  form.name = `${dsName}_${t}_${stamp}`
   form.epochs = 30
-  form.imgsz = 448
+  form.imgsz = TASK_IMGSZ[t] || 448
   form.batch = 16
   form.device = 'auto'
-  form.base = 'yolo11n.pt'
+  form.base = TASK_BASE[t] || 'yolo11n.pt'
   checkEnv()
 }
 
@@ -105,7 +135,8 @@ function onEvent(ev) {
   } else if (ev.type === 'epoch') {
     progress.value = Object.assign({}, progress.value, {
       epoch: ev.epoch || 0, epochs: ev.epochs || 0,
-      map50: ev.map50 || 0, map5095: ev.map5095 || 0
+      map50: ev.map50 || 0, map5095: ev.map5095 || 0,
+      top1: ev.top1 || 0, top5: ev.top5 || 0
     })
   } else if (ev.type === 'done') {
     running.value = false
@@ -150,11 +181,12 @@ async function start() {
   result.value = null
   errorMsg.value = ''
   logs.value = []
-  progress.value = { epoch: 0, epochs: Number(form.epochs) || 0, map50: 0, map5095: 0 }
+  progress.value = { epoch: 0, epochs: Number(form.epochs) || 0, map50: 0, map5095: 0, top1: 0, top5: 0 }
   stageText.value = '正在启动训练…'
   try {
     const res = await window.vnTrain.start({
       datasetId: props.dataset.id,
+      task: task.value,
       name,
       epochs: form.epochs,
       imgsz: form.imgsz,
@@ -190,8 +222,10 @@ function useModel() {
   emit('use-model', {
     modelId: result.value.modelId,
     modelName: result.value.name || form.name,
+    task: result.value.task || task.value,
     imgsz: result.value.imgsz || form.imgsz,
-    classes: result.value.classes || []
+    classes: result.value.classes || [],
+    labels: result.value.labels || result.value.classes || []
   })
   visible.value = false
 }
@@ -221,7 +255,7 @@ onBeforeUnmount(() => {
   >
     <div class="td-wrap">
       <div class="td-head">
-        <span class="td-ds">{{ dataset ? dataset.name : '—' }} · 目标检测（YOLO11n）</span>
+        <span class="td-ds">{{ dataset ? dataset.name : '—' }} · {{ taskLabel }}（YOLO11n）</span>
         <span class="td-env" :class="{ bad: env && env.ok === false }">{{ envText }}</span>
       </div>
       <div class="td-grid">
@@ -247,9 +281,7 @@ onBeforeUnmount(() => {
               <el-option label="GPU 0" value="0" />
             </el-select>
           </div>
-          <div class="td-tip">
-            训练前自动导出 YOLO 数据集（80/20 切分）；完成后自动导出 ONNX + sidecar 并注册到模型库。
-          </div>
+          <div class="td-tip">{{ trainTip }}</div>
         </div>
         <div class="td-right">
           <div ref="logBox" class="td-log">
@@ -265,9 +297,9 @@ onBeforeUnmount(() => {
           <div v-if="stageText" class="td-stage">{{ stageText }}</div>
           <div v-if="errorMsg" class="td-error">{{ errorMsg }}</div>
           <div v-if="result" class="td-result">
-            <div class="td-metric"><span>mAP50</span><b>{{ fmt(result.metrics && result.metrics.map50) }}</b></div>
-            <div class="td-metric"><span>mAP50-95</span><b>{{ fmt(result.metrics && result.metrics.map5095) }}</b></div>
-            <div class="td-metric"><span>P · R</span><b>{{ fmt(result.metrics && result.metrics.precision) }} · {{ fmt(result.metrics && result.metrics.recall) }}</b></div>
+            <div v-for="m in resultMetrics" :key="m.label" class="td-metric">
+              <span>{{ m.label }}</span><b>{{ m.value }}</b>
+            </div>
           </div>
           <div v-if="result" class="td-registered">模型已注册：{{ result.name }}（{{ (result.classes || []).length }} 类）</div>
         </div>

@@ -13,15 +13,24 @@ const CLASS_COLORS = [
 ]
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 
+const TASK_LABEL = { detect: '目标检测', classify: '整图分类', segment: '实例分割' }
 const datasets = ref([])
 const activeDatasetId = ref('')
 const detail = ref(null)
 const classes = ref([])
 const images = computed(() => (detail.value && detail.value.images) || [])
 const activeImageId = ref('')
-const label = ref({ name: '', width: 0, height: 0, boxes: [] })
+function emptyLabel() { return { name: '', width: 0, height: 0, boxes: [], polygons: [], classId: -1 } }
+const label = ref(emptyLabel())
 const activeClassIdx = ref(0)
 const selectedBox = ref(-1)
+const selectedPoly = ref(-1)
+const polyDraft = ref([])
+const polyCursor = ref(null)
+let vpDrag = null
+const createDlg = ref(false)
+const newDsName = ref('')
+const newDsTask = ref('detect')
 const tool = ref('draw')
 const filterMode = ref('all')
 const newClass = ref('')
@@ -37,6 +46,8 @@ const draft = ref(null)
 const drag = ref(null)
 let saveTimer = null
 
+const task = computed(() => (detail.value && detail.value.task) || 'detect')
+const taskLabel = computed(() => TASK_LABEL[task.value] || '目标检测')
 const activeDataset = computed(() =>
   datasets.value.find(d => d.id === activeDatasetId.value) || null)
 const activeImage = computed(() =>
@@ -73,6 +84,29 @@ const draftStyle = computed(() => {
     width: `${r.w * scale.value}px`, height: `${r.h * scale.value}px`
   }
 })
+const draftPolyPoints = computed(() => {
+  const pts = [...polyDraft.value]
+  if (polyCursor.value) pts.push([polyCursor.value.x, polyCursor.value.y])
+  return pts.map(([x, y]) => `${x},${y}`).join(' ')
+})
+function polyPoints(p) { return (p.points || []).map(([x, y]) => `${x},${y}`).join(' ') }
+function polyArea(p) {
+  const pts = p.points || []
+  let s = 0
+  for (let i = 0; i < pts.length; i++) {
+    const [x1, y1] = pts[i]
+    const [x2, y2] = pts[(i + 1) % pts.length]
+    s += x1 * y2 - x2 * y1
+  }
+  return Math.abs(s) / 2
+}
+function imageStatus(img) {
+  if (task.value === 'classify') {
+    return (img.classId >= 0 && classes.value[img.classId]) ? classes.value[img.classId] : '未标注'
+  }
+  if (task.value === 'segment') return img.boxCount ? `多边形 ${img.boxCount}` : '未标注'
+  return img.boxCount ? `已标 ${img.boxCount}` : '未标注'
+}
 const trainCount = computed(() => {
   const n = images.value.length
   if (n < 2) return n
@@ -116,7 +150,7 @@ async function loadDatasets(preferId) {
     detail.value = null
     classes.value = []
     activeImageId.value = ''
-    label.value = { name: '', width: 0, height: 0, boxes: [] }
+    label.value = emptyLabel()
   }
 }
 
@@ -132,12 +166,16 @@ async function openDataset(id) {
   classes.value = detail.value.classes || []
   activeClassIdx.value = Math.min(activeClassIdx.value, Math.max(0, classes.value.length - 1))
   selectedBox.value = -1
+  selectedPoly.value = -1
+  polyDraft.value = []
+  polyCursor.value = null
   draft.value = null
+  tool.value = task.value === 'segment' ? 'poly' : 'draw'
   const first = images.value.find(i => i.id === activeImageId.value) || images.value[0]
   if (first) await selectImage(first.id)
   else {
     activeImageId.value = ''
-    label.value = { name: '', width: 0, height: 0, boxes: [] }
+    label.value = emptyLabel()
     imgLoaded.value = false
     dirty.value = false
   }
@@ -147,19 +185,20 @@ function onDatasetSelect(id) {
   if (id && id !== activeDatasetId.value) openDataset(id)
 }
 
+function openCreate() {
+  newDsName.value = `数据集 ${datasets.value.length + 1}`
+  newDsTask.value = 'detect'
+  createDlg.value = true
+}
+
 async function createDataset() {
-  let value = ''
+  const name = (newDsName.value || '').trim()
+  const t = newDsTask.value
   try {
-    const r = await ElMessageBox.prompt('给数据集起个名字', '新建数据集', {
-      inputValue: `数据集 ${datasets.value.length + 1}`,
-      confirmButtonText: '创建', cancelButtonText: '取消'
-    })
-    value = r.value
-  } catch (e) { return }
-  const name = (value || '').trim()
-  try {
-    const res = await api.post('/api/datasets?name=' + encodeURIComponent(name))
-    ElMessage.success(`已创建「${name || '数据集'}」`)
+    const res = await api.post(
+      `/api/datasets?name=${encodeURIComponent(name)}&task=${encodeURIComponent(t)}`)
+    createDlg.value = false
+    ElMessage.success(`已创建「${name || '数据集'}」（${TASK_LABEL[t] || t}）`)
     await loadDatasets(res.id)
   } catch (e) {
     ElMessage.error('创建失败: ' + e.message)
@@ -257,6 +296,9 @@ async function selectImage(uid, opts = {}) {
   if (!uid || !activeDatasetId.value) return
   if (dirty.value && !opts.skipSave) await saveLabel()
   selectedBox.value = -1
+  selectedPoly.value = -1
+  polyDraft.value = []
+  polyCursor.value = null
   draft.value = null
   drag.value = null
   activeImageId.value = uid
@@ -267,10 +309,12 @@ async function selectImage(uid, opts = {}) {
       name: lb.name || '',
       width: lb.width || 0,
       height: lb.height || 0,
-      boxes: (lb.boxes || []).map(b => ({ cls: Number(b.cls) || 0, x: Number(b.x) || 0, y: Number(b.y) || 0, w: Number(b.w) || 0, h: Number(b.h) || 0 }))
+      boxes: (lb.boxes || []).map(b => ({ cls: Number(b.cls) || 0, x: Number(b.x) || 0, y: Number(b.y) || 0, w: Number(b.w) || 0, h: Number(b.h) || 0 })),
+      polygons: (lb.polygons || []).map(p => ({ cls: Number(p.cls) || 0, points: (p.points || []).map(pt => [Number(pt[0]) || 0, Number(pt[1]) || 0]) })),
+      classId: Number.isInteger(lb.classId) ? lb.classId : -1
     }
   } catch (e) {
-    label.value = { name: '', width: 0, height: 0, boxes: [] }
+    label.value = emptyLabel()
     ElMessage.error('标注加载失败: ' + e.message)
   }
   dirty.value = false
@@ -299,7 +343,7 @@ async function deleteActiveImage() {
     await fetchDetail()
     if (!images.value.length) {
       activeImageId.value = ''
-      label.value = { name: '', width: 0, height: 0, boxes: [] }
+      label.value = emptyLabel()
       imgLoaded.value = false
     } else {
       const next = images.value[Math.min(Math.max(0, idx), images.value.length - 1)]
@@ -324,14 +368,40 @@ async function saveLabel() {
   if (savePromise) await savePromise
   const dsId = activeDatasetId.value
   const uid = activeImageId.value
-  const boxes = label.value.boxes.map(b => ({ cls: b.cls, x: Math.round(b.x * 10) / 10, y: Math.round(b.y * 10) / 10, w: Math.round(b.w * 10) / 10, h: Math.round(b.h * 10) / 10 }))
+  const t = task.value
+  let payload
+  let count = 0
+  if (t === 'classify') {
+    payload = { classId: label.value.classId }
+    count = label.value.classId >= 0 ? 1 : 0
+  } else if (t === 'segment') {
+    payload = {
+      polygons: label.value.polygons.map(p => ({
+        cls: p.cls,
+        points: p.points.map(([x, y]) => [Math.round(x * 10) / 10, Math.round(y * 10) / 10])
+      }))
+    }
+    count = payload.polygons.length
+  } else {
+    payload = {
+      boxes: label.value.boxes.map(b => ({
+        cls: b.cls, x: Math.round(b.x * 10) / 10, y: Math.round(b.y * 10) / 10,
+        w: Math.round(b.w * 10) / 10, h: Math.round(b.h * 10) / 10
+      }))
+    }
+    count = payload.boxes.length
+  }
   saving.value = true
   savePromise = (async () => {
     try {
-      await api.put(`/api/datasets/${dsId}/labels/${uid}`, { boxes })
+      await api.put(`/api/datasets/${dsId}/labels/${uid}`, payload)
       if (activeDatasetId.value === dsId && activeImageId.value === uid) dirty.value = false
       const im = images.value.find(i => i.id === uid)
-      if (im) im.boxCount = boxes.length
+      if (im) {
+        im.boxCount = count
+        im.labeled = count > 0
+        if (t === 'classify') im.classId = label.value.classId
+      }
     } catch (e) {
       ElMessage.error('标注保存失败: ' + e.message)
     } finally {
@@ -392,8 +462,11 @@ async function renameClass(i) {
 
 async function removeClass(i) {
   const name = classes.value[i]
+  const tip = task.value === 'classify'
+    ? `删除类别「${name}」？该类图片会变为未标注，后续类别索引前移。`
+    : `删除类别「${name}」？该类的标注会被删除，后续类别索引前移。`
   try {
-    await ElMessageBox.confirm(`删除类别「${name}」？该类的标注框会被删除，后续类别索引前移。`, '删除类别', {
+    await ElMessageBox.confirm(tip, '删除类别', {
       type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消'
     })
   } catch (e) { return }
@@ -460,6 +533,23 @@ function clampPoint(p) {
 function onStageDown(e) {
   if (e.button !== 0) return
   if (!imgLoaded.value) return
+  if (task.value === 'segment') {
+    if (tool.value === 'select') { selectedPoly.value = -1; return }
+    if (tool.value === 'poly') {
+      if (!classes.value.length) {
+        ElMessage.warning('请在右侧先添加类别')
+        return
+      }
+      const p = clampPoint(imgPoint(e))
+      const last = polyDraft.value[polyDraft.value.length - 1]
+      // 双击会触发两次 pointerdown：与上一点过近则忽略，避免重复顶点
+      if (last && Math.hypot(last[0] - p.x, last[1] - p.y) < 4) return
+      polyDraft.value.push([p.x, p.y])
+      selectedPoly.value = -1
+    }
+    return
+  }
+  if (task.value !== 'detect') return
   if (tool.value === 'select') {
     selectedBox.value = -1
     return
@@ -473,6 +563,86 @@ function onStageDown(e) {
   draft.value = { x0: p.x, y0: p.y, x1: p.x, y1: p.y }
   window.addEventListener('pointermove', onDrawMove)
   window.addEventListener('pointerup', onDrawUp, { once: true })
+}
+function onStageMove(e) {
+  if (task.value !== 'segment' || tool.value !== 'poly' || !polyDraft.value.length) return
+  polyCursor.value = clampPoint(imgPoint(e))
+}
+function onStageDblClick(e) {
+  if (task.value === 'segment' && tool.value === 'poly') {
+    e.preventDefault()
+    finishPoly()
+  }
+}
+function finishPoly() {
+  if (task.value !== 'segment') return
+  const pts = polyDraft.value
+  if (pts.length < 3) {
+    ElMessage.warning('多边形至少需要 3 个点')
+    return
+  }
+  const cls = clamp(activeClassIdx.value, 0, Math.max(0, classes.value.length - 1))
+  label.value.polygons.push({ cls, points: pts.map(([x, y]) => [x, y]) })
+  selectedPoly.value = label.value.polygons.length - 1
+  polyDraft.value = []
+  polyCursor.value = null
+  markDirty()
+}
+function cancelPoly() {
+  polyDraft.value = []
+  polyCursor.value = null
+}
+function selectPoly(i) {
+  selectedPoly.value = i
+  selectedBox.value = -1
+}
+function startVertexDrag(e, pi, vi) {
+  if (e.button !== 0) return
+  e.stopPropagation()
+  e.preventDefault()
+  selectedPoly.value = pi
+  vpDrag = { pi, vi }
+  window.addEventListener('pointermove', onVertexMove)
+  window.addEventListener('pointerup', onVertexUp, { once: true })
+}
+function onVertexMove(e) {
+  if (!vpDrag) return
+  const poly = label.value.polygons[vpDrag.pi]
+  if (!poly) return
+  const p = clampPoint(imgPoint(e))
+  poly.points[vpDrag.vi] = [p.x, p.y]
+}
+function onVertexUp() {
+  window.removeEventListener('pointermove', onVertexMove)
+  vpDrag = null
+  markDirty()
+}
+function setClassify(i) {
+  if (task.value !== 'classify' || !activeImageId.value) return
+  if (i < 0 || i >= classes.value.length) return
+  label.value.classId = i
+  activeClassIdx.value = i
+  dirty.value = true
+  clearTimeout(saveTimer)
+  saveLabel()
+}
+function clearClassify() {
+  if (task.value !== 'classify' || !activeImageId.value) return
+  label.value.classId = -1
+  dirty.value = true
+  clearTimeout(saveTimer)
+  saveLabel()
+}
+function onClassPick(i) {
+  if (task.value === 'classify') { setClassify(i); return }
+  activeClassIdx.value = i
+  if (task.value === 'segment' && selectedPoly.value >= 0) {
+    const p = label.value.polygons[selectedPoly.value]
+    if (p && p.cls !== i) { p.cls = i; markDirty() }
+  } else if (task.value === 'detect' && selectedBox.value >= 0) {
+    const b = label.value.boxes[selectedBox.value]
+    if (b && b.cls !== i) { b.cls = i; markDirty() }
+  }
 }
 function onDrawMove(e) {
   if (!draft.value) return
@@ -548,6 +718,13 @@ function onDragUp() {
 }
 
 function deleteSelected() {
+  if (task.value === 'segment') {
+    if (selectedPoly.value < 0) return
+    label.value.polygons.splice(selectedPoly.value, 1)
+    selectedPoly.value = -1
+    markDirty()
+    return
+  }
   if (selectedBox.value < 0) return
   label.value.boxes.splice(selectedBox.value, 1)
   selectedBox.value = -1
@@ -559,6 +736,11 @@ function onKey(e) {
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return
   if (!activeImageId.value) return
   if (e.key === 'Delete' || e.key === 'Backspace') {
+    if (task.value === 'segment') {
+      if (selectedPoly.value >= 0) { e.preventDefault(); deleteSelected() }
+      return
+    }
+    if (task.value === 'classify') return
     if (selectedBox.value >= 0) {
       e.preventDefault()
       deleteSelected()
@@ -566,9 +748,19 @@ function onKey(e) {
     return
   }
   if (e.key === 'Escape') {
+    if (task.value === 'segment' && polyDraft.value.length) { cancelPoly(); return }
     draft.value = null
     selectedBox.value = -1
+    selectedPoly.value = -1
     return
+  }
+  if (e.key === 'Enter' && task.value === 'segment' && polyDraft.value.length) {
+    e.preventDefault()
+    finishPoly()
+    return
+  }
+  if ((e.key === '0' || e.key === 'Backspace') && task.value === 'classify') {
+    if (e.key === '0') { clearClassify(); return }
   }
   if (e.key === 'a' || e.key === 'A' || e.key === 'ArrowLeft') {
     e.preventDefault()
@@ -583,8 +775,14 @@ function onKey(e) {
   if (/^[1-9]$/.test(e.key)) {
     const idx = Number(e.key) - 1
     if (idx < classes.value.length) {
+      if (task.value === 'classify') { setClassify(idx); return }
       activeClassIdx.value = idx
-      if (selectedBox.value >= 0) {
+      if (task.value === 'segment') {
+        if (selectedPoly.value >= 0) {
+          const p = label.value.polygons[selectedPoly.value]
+          if (p && p.cls !== idx) { p.cls = idx; markDirty() }
+        }
+      } else if (selectedBox.value >= 0) {
         const b = label.value.boxes[selectedBox.value]
         if (b && b.cls !== idx) {
           b.cls = idx
@@ -606,6 +804,23 @@ function openTrain() {
     ElMessage.warning('至少需要 2 张图片才能训练')
     return
   }
+  if (task.value === 'classify') {
+    if (classes.value.length < 2) {
+      ElMessage.warning('整图分类至少需要 2 个类别')
+      return
+    }
+    const labeled = images.value.filter(i => i.boxCount > 0).length
+    if (labeled < 2) {
+      ElMessage.warning('至少需要 2 张已标类别的图片才能训练')
+      return
+    }
+  } else if (task.value === 'segment') {
+    const labeled = images.value.filter(i => i.boxCount > 0).length
+    if (!labeled) {
+      ElMessage.warning('至少需要 1 张带多边形的标注图才能训练')
+      return
+    }
+  }
   if (dirty.value) saveLabel()
   trainDlg.value = true
 }
@@ -615,6 +830,7 @@ function onTrained(ev) {
 function onUseModel(modelPayload) {
   const img = activeImage.value || images.value.find(i => i.boxCount) || images.value[0]
   emit('use-model', {
+    task: modelPayload.task || task.value,
     ...modelPayload,
     datasetId: activeDatasetId.value,
     datasetName: detail.value ? detail.value.name : '',
@@ -632,6 +848,7 @@ onBeforeUnmount(() => {
   clearTimeout(saveTimer)
   window.removeEventListener('pointermove', onDrawMove)
   window.removeEventListener('pointermove', onDragMove)
+  window.removeEventListener('pointermove', onVertexMove)
   if (dirty.value) saveLabel()
 })
 
@@ -653,7 +870,7 @@ watch(activeDatasetId, () => {
       >
         <el-option v-for="d in datasets" :key="d.id" :label="d.name" :value="d.id" />
       </el-select>
-      <el-button size="small" :icon="Plus" @click="createDataset">新建</el-button>
+      <el-button size="small" :icon="Plus" @click="openCreate">新建</el-button>
       <el-tooltip content="删除当前数据集（含图片与标注）" placement="bottom" :show-after="400">
         <el-button size="small" :icon="Delete" :disabled="!activeDatasetId" @click="removeDataset">删除</el-button>
       </el-tooltip>
@@ -661,6 +878,7 @@ watch(activeDatasetId, () => {
       <el-tooltip content="把当前方案数据源的图像加入数据集，作为 NG / 困难样本" placement="bottom" :show-after="400">
         <el-button size="small" :disabled="!activeDatasetId" @click="captureSource">从数据源抓图</el-button>
       </el-tooltip>
+      <span v-if="detail" class="ds-task-badge" :class="'t-' + task">{{ taskLabel }}</span>
       <span v-if="detail" class="ds-stats">
         图片 {{ images.length }} · 已标 {{ labeledCount }} · 类别 {{ classes.length }}
       </span>
@@ -703,7 +921,7 @@ watch(activeDatasetId, () => {
             <img :src="`/api/datasets/${activeDatasetId}/images/${img.id}`" alt="" />
             <div class="ds-img-meta">
               <div class="nm">{{ img.name }}</div>
-              <div class="sub">{{ img.boxCount ? '已标 ' + img.boxCount : '未标注' }}</div>
+              <div class="sub">{{ imageStatus(img) }}</div>
             </div>
           </div>
           <div v-if="!filteredImages.length" class="ds-empty-small">
@@ -713,56 +931,169 @@ watch(activeDatasetId, () => {
         <div class="ds-side-ft">切图 / 失焦自动保存</div>
       </aside>
 
-      <section class="ds-center">
-        <div class="ds-toolbar">
-          <el-button size="small" :type="tool === 'select' ? 'primary' : ''" @click="tool = 'select'">选择</el-button>
-          <el-button size="small" :type="tool === 'draw' ? 'primary' : ''" @click="tool = 'draw'">画框</el-button>
-          <span class="ds-tb-sep"></span>
-          <el-button size="small" @click="zoomBy(0.85)">缩小</el-button>
-          <span class="ds-zoom">{{ Math.round(scale * 100) }}%</span>
-          <el-button size="small" @click="zoomBy(1.18)">放大</el-button>
-          <el-button size="small" @click="fitZoom">适应</el-button>
-          <span class="ds-spacer"></span>
-          <el-button size="small" :disabled="selectedBox < 0" @click="deleteSelected">删除选中框</el-button>
-          <el-button size="small" :disabled="!activeImageId" @click="deleteActiveImage">删除图片</el-button>
-        </div>
-
-        <div ref="stageRef" class="ds-stage" @wheel.prevent="onWheel" @pointerdown="onStageDown">
-          <div v-if="!activeImageId" class="ds-empty">
-            <p>选择左侧图片开始标注</p>
+      <section class="ds-center" :class="{ 'is-classify': task === 'classify' }">
+        <!-- 整图分类：点击类别即标注 -->
+        <template v-if="task === 'classify'">
+          <div class="ds-toolbar">
+            <span class="ds-tip">整图分类：给当前图片选择一个类别（点击即保存）</span>
+            <span class="ds-spacer"></span>
+            <el-button size="small" :disabled="!activeImageId" @click="deleteActiveImage">删除图片</el-button>
           </div>
-          <div v-else ref="wrapRef" class="ds-wrap" :style="wrapStyle">
-            <img :src="imageUrl" class="ds-img" draggable="false" @load="onImgLoad" @error="onImgError" />
-            <div
-              v-for="(b, i) in label.boxes"
-              :key="i"
-              class="ds-box"
-              :class="{ sel: selectedBox === i }"
-              :style="boxStyle(b)"
-              @pointerdown.stop="startDrag($event, i, '')"
-            >
-              <span class="ds-box-tag" :style="{ background: classColor(b.cls) }">{{ classLabel(b.cls) }} · {{ i + 1 }}</span>
-              <template v-if="selectedBox === i">
-                <span
-                  v-for="h in HANDLES"
-                  :key="h"
-                  class="ds-handle"
-                  :class="'h-' + h"
-                  @pointerdown.stop="startDrag($event, i, h)"
-                ></span>
-              </template>
+          <div class="ds-stage ds-cls-stage">
+            <div v-if="!activeImageId" class="ds-empty">
+              <p>选择左侧图片开始打标</p>
             </div>
-            <div v-if="draftRect" class="ds-box draft" :style="draftStyle"></div>
+            <template v-else>
+              <img :src="imageUrl" class="ds-cls-img" draggable="false" />
+              <div class="ds-cls-bar">
+                <button
+                  v-for="(c, i) in classes"
+                  :key="i"
+                  class="ds-cls-btn"
+                  :class="{ on: label.classId === i }"
+                  :style="label.classId === i ? { borderColor: classColor(i), color: classColor(i) } : {}"
+                  @click="setClassify(i)"
+                >
+                  <span class="dot" :style="{ background: classColor(i) }"></span>{{ c }}
+                </button>
+                <button class="ds-cls-btn clear" :class="{ on: label.classId === -1 }" @click="clearClassify">未标注</button>
+              </div>
+            </template>
+            <div v-if="activeImageId" class="ds-page">{{ imageIndex + 1 }} / {{ images.length }}</div>
+            <div v-if="saving" class="ds-saving">保存中…</div>
           </div>
-          <div v-if="activeImageId" class="ds-page">{{ imageIndex + 1 }} / {{ images.length }}</div>
-          <div v-if="saving" class="ds-saving">保存中…</div>
-        </div>
-        <div class="ds-hints">
-          <span>A / D 切换图片</span>
-          <span>1–9 选择类别</span>
-          <span>Delete 删除选中框</span>
-          <span>滚轮缩放 · 空白处拖拽画框</span>
-        </div>
+          <div class="ds-hints">
+            <span>A / D 切换图片</span>
+            <span>点击类别按钮 / 按 1–9 选择类别</span>
+            <span>按 0 清除标注</span>
+          </div>
+        </template>
+
+        <!-- 检测框 / 实例分割 -->
+        <template v-else>
+          <div class="ds-toolbar">
+            <el-button size="small" :type="tool === 'select' ? 'primary' : ''" @click="tool = 'select'">选择</el-button>
+            <el-button v-if="task === 'detect'" size="small" :type="tool === 'draw' ? 'primary' : ''" @click="tool = 'draw'">画框</el-button>
+            <el-button v-else size="small" :type="tool === 'poly' ? 'primary' : ''" @click="tool = 'poly'">多边形</el-button>
+            <template v-if="task === 'segment' && polyDraft.length">
+              <el-button size="small" type="success" plain @click="finishPoly">闭合（{{ polyDraft.length }} 点）</el-button>
+              <el-button size="small" @click="cancelPoly">取消</el-button>
+            </template>
+            <span class="ds-tb-sep"></span>
+            <el-button size="small" @click="zoomBy(0.85)">缩小</el-button>
+            <span class="ds-zoom">{{ Math.round(scale * 100) }}%</span>
+            <el-button size="small" @click="zoomBy(1.18)">放大</el-button>
+            <el-button size="small" @click="fitZoom">适应</el-button>
+            <span class="ds-spacer"></span>
+            <el-button size="small" :disabled="task === 'segment' ? selectedPoly < 0 : selectedBox < 0" @click="deleteSelected">
+              {{ task === 'segment' ? '删除选中多边形' : '删除选中框' }}
+            </el-button>
+            <el-button size="small" :disabled="!activeImageId" @click="deleteActiveImage">删除图片</el-button>
+          </div>
+
+          <div
+            ref="stageRef"
+            class="ds-stage"
+            :class="{ poly: task === 'segment' && tool === 'poly' }"
+            @wheel.prevent="onWheel"
+            @pointerdown="onStageDown"
+            @pointermove="onStageMove"
+            @dblclick="onStageDblClick"
+          >
+            <div v-if="!activeImageId" class="ds-empty">
+              <p>选择左侧图片开始标注</p>
+            </div>
+            <div v-else ref="wrapRef" class="ds-wrap" :style="wrapStyle">
+              <img :src="imageUrl" class="ds-img" draggable="false" @load="onImgLoad" @error="onImgError" />
+              <template v-if="task === 'detect'">
+                <div
+                  v-for="(b, i) in label.boxes"
+                  :key="i"
+                  class="ds-box"
+                  :class="{ sel: selectedBox === i }"
+                  :style="boxStyle(b)"
+                  @pointerdown.stop="startDrag($event, i, '')"
+                >
+                  <span class="ds-box-tag" :style="{ background: classColor(b.cls) }">{{ classLabel(b.cls) }} · {{ i + 1 }}</span>
+                  <template v-if="selectedBox === i">
+                    <span
+                      v-for="h in HANDLES"
+                      :key="h"
+                      class="ds-handle"
+                      :class="'h-' + h"
+                      @pointerdown.stop="startDrag($event, i, h)"
+                    ></span>
+                  </template>
+                </div>
+                <div v-if="draftRect" class="ds-box draft" :style="draftStyle"></div>
+              </template>
+              <svg
+                v-else
+                class="ds-svg"
+                :viewBox="`0 0 ${Math.max(1, label.width)} ${Math.max(1, label.height)}`"
+                preserveAspectRatio="none"
+              >
+                <polygon
+                  v-for="(p, i) in label.polygons"
+                  :key="i"
+                  class="ds-poly"
+                  :class="{ sel: selectedPoly === i }"
+                  :points="polyPoints(p)"
+                  :fill="classColor(p.cls)"
+                  :stroke="classColor(p.cls)"
+                  fill-opacity="0.16"
+                  stroke-width="2"
+                  vector-effect="non-scaling-stroke"
+                  @pointerdown.stop="selectPoly(i)"
+                />
+                <polyline
+                  v-if="polyDraft.length"
+                  class="ds-poly-draft"
+                  :points="draftPolyPoints"
+                  stroke-width="2"
+                  vector-effect="non-scaling-stroke"
+                />
+                <circle
+                  v-for="(pt, j) in polyDraft"
+                  :key="'dp' + j"
+                  class="ds-poly-pt"
+                  :cx="pt[0]"
+                  :cy="pt[1]"
+                  :r="4 / scale"
+                />
+                <template v-if="selectedPoly >= 0 && label.polygons[selectedPoly]">
+                  <circle
+                    v-for="(pt, j) in label.polygons[selectedPoly].points"
+                    :key="'vp' + j"
+                    class="ds-vtx"
+                    :cx="pt[0]"
+                    :cy="pt[1]"
+                    :r="5 / scale"
+                    :stroke-width="1.5 / scale"
+                    @pointerdown.stop="startVertexDrag($event, selectedPoly, j)"
+                  />
+                </template>
+              </svg>
+            </div>
+            <div v-if="activeImageId" class="ds-page">{{ imageIndex + 1 }} / {{ images.length }}</div>
+            <div v-if="saving" class="ds-saving">保存中…</div>
+          </div>
+          <div class="ds-hints">
+            <template v-if="task === 'segment'">
+              <span>A / D 切换图片</span>
+              <span>点击添加顶点 · 双击 / 回车闭合</span>
+              <span>Esc 取消当前多边形</span>
+              <span>1–9 选择类别</span>
+              <span>Delete 删除选中多边形 · 选中后拖拽顶点</span>
+            </template>
+            <template v-else>
+              <span>A / D 切换图片</span>
+              <span>1–9 选择类别</span>
+              <span>Delete 删除选中框</span>
+              <span>滚轮缩放 · 空白处拖拽画框</span>
+            </template>
+          </div>
+        </template>
       </section>
 
       <aside class="ds-side ds-right">
@@ -773,7 +1104,7 @@ watch(activeDatasetId, () => {
             :key="i"
             class="ds-class"
             :class="{ on: activeClassIdx === i }"
-            @click="activeClassIdx = i"
+            @click="onClassPick(i)"
           >
             <span class="dot" :style="{ background: classColor(i) }"></span>
             <span class="idx">{{ i + 1 }}</span>
@@ -781,7 +1112,9 @@ watch(activeDatasetId, () => {
             <el-button text size="small" class="mini-btn" :icon="EditPen" @click.stop="renameClass(i)" />
             <el-button text size="small" class="mini-btn del" :icon="Delete" @click.stop="removeClass(i)" />
           </div>
-          <div v-if="!classes.length" class="ds-empty-small">还没有类别，添加后才能在画布上画框</div>
+          <div v-if="!classes.length" class="ds-empty-small">
+            {{ task === 'classify' ? '还没有类别，添加后即可给图片打标' : task === 'segment' ? '还没有类别，添加后才能在画布上画多边形' : '还没有类别，添加后才能在画布上画框' }}
+          </div>
         </div>
         <div class="ds-add-class">
           <el-input v-model="newClass" size="small" placeholder="类别名，如 划痕" @keyup.enter="addClass" />
@@ -789,9 +1122,31 @@ watch(activeDatasetId, () => {
         </div>
 
         <div class="ds-side-hd" style="margin-top: 10px">
-          <span>本图标注</span><span class="mut">{{ label.boxes.length }}</span>
+          <span>{{ task === 'segment' ? '本图多边形' : task === 'classify' ? '本图类别' : '本图标注' }}</span>
+          <span class="mut">{{ task === 'segment' ? label.polygons.length : task === 'classify' ? (label.classId >= 0 ? 1 : 0) : label.boxes.length }}</span>
         </div>
-        <div class="ds-boxes">
+        <div v-if="task === 'classify'" class="ds-boxes">
+          <div class="ds-cls-cur" :class="{ on: label.classId >= 0 }">
+            <span class="dot" :style="{ background: label.classId >= 0 ? classColor(label.classId) : '#3a4150' }"></span>
+            <span class="nm">{{ label.classId >= 0 ? classLabel(label.classId) : '未标注' }}</span>
+          </div>
+          <div class="ds-empty-small">点击上方类别或按 1–9 直接标注，按 0 清除</div>
+        </div>
+        <div v-else-if="task === 'segment'" class="ds-boxes">
+          <div
+            v-for="(p, i) in label.polygons"
+            :key="i"
+            class="ds-box-item"
+            :class="{ on: selectedPoly === i }"
+            @click="selectPoly(selectedPoly === i ? -1 : i)"
+          >
+            <span class="dot" :style="{ background: classColor(p.cls) }"></span>
+            <span class="nm">多边形 {{ i + 1 }} · {{ classLabel(p.cls) }}</span>
+            <span class="mut coords">{{ Math.round(polyArea(p)) }}px²</span>
+          </div>
+          <div v-if="!label.polygons.length" class="ds-empty-small">当前图片还没有多边形，在画布上逐点点击，双击或回车闭合</div>
+        </div>
+        <div v-else class="ds-boxes">
           <div
             v-for="(b, i) in label.boxes"
             :key="i"
@@ -816,6 +1171,35 @@ watch(activeDatasetId, () => {
         </div>
       </aside>
     </div>
+
+    <el-dialog v-model="createDlg" title="新建数据集" width="460px" align-center append-to-body>
+      <div class="ds-create-form">
+        <label>名称</label>
+        <el-input v-model="newDsName" size="small" placeholder="数据集名称" @keyup.enter="createDataset" />
+        <label>任务类型</label>
+        <div class="ds-task-opts">
+          <div
+            v-for="opt in [
+              { value: 'detect', label: '目标检测', desc: '画矩形框：缺陷 / 物体位置与类别' },
+              { value: 'classify', label: '整图分类', desc: '整张图选类别：OK/NG、正反面等' },
+              { value: 'segment', label: '实例分割', desc: '画多边形：缺陷轮廓与面积' }
+            ]"
+            :key="opt.value"
+            class="ds-task-opt"
+            :class="{ on: newDsTask === opt.value }"
+            @click="newDsTask = opt.value"
+          >
+            <div class="nm">{{ opt.label }}</div>
+            <div class="desc">{{ opt.desc }}</div>
+          </div>
+        </div>
+        <div class="ds-create-tip">任务类型创建后不可修改；训练与推理会自动匹配对应模型。</div>
+      </div>
+      <template #footer>
+        <el-button size="small" @click="createDlg = false">取消</el-button>
+        <el-button size="small" type="primary" @click="createDataset">创建</el-button>
+      </template>
+    </el-dialog>
 
     <TrainDialog
       v-model="trainDlg"
@@ -948,4 +1332,54 @@ watch(activeDatasetId, () => {
 .ds-split { margin-top: auto; display: flex; flex-direction: column; gap: 4px; border-top: 1px solid #262b36; padding-top: 6px; }
 .ds-split-info { display: flex; gap: 10px; font-size: 11px; color: #aeb6c6; flex-wrap: wrap; }
 .ds-split-info .mut { color: #6f7889; }
+.ds-task-badge {
+  font-size: 10.5px; padding: 1px 7px; border-radius: 10px; margin-left: 4px;
+  color: #a78bfa; border: 1px solid #3f3566; background: #1d1930;
+}
+.ds-task-badge.t-classify { color: #3ddc97; border-color: #275444; background: #12251f; }
+.ds-task-badge.t-segment { color: #4a9eff; border-color: #2a4a72; background: #142238; }
+.ds-tip { font-size: 11px; color: #8b93a3; }
+.is-classify .ds-cls-stage {
+  align-items: center; justify-content: center; flex-direction: column; gap: 12px; padding: 16px;
+  overflow: hidden;
+}
+.ds-cls-img {
+  max-width: 100%; max-height: calc(100% - 66px); object-fit: contain; border-radius: 4px;
+  background: #0b0d12; display: block;
+}
+.ds-cls-bar { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+.ds-cls-btn {
+  display: inline-flex; align-items: center; gap: 6px; padding: 5px 14px; border-radius: 6px;
+  background: #1b1f28; border: 1px solid #2e3440; color: #c6cddb; font-size: 12px; cursor: pointer;
+  font-family: inherit;
+}
+.ds-cls-btn:hover { border-color: #4a5a75; }
+.ds-cls-btn.on { background: #16283f; font-weight: 500; }
+.ds-cls-btn .dot { width: 9px; height: 9px; border-radius: 2px; }
+.ds-cls-btn.clear { color: #8b93a3; }
+.ds-cls-cur {
+  display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 6px;
+  background: #1b1f28; border: 1px solid #2e3440; font-size: 12px;
+}
+.ds-cls-cur.on { border-color: #35527a; background: #16283f; color: #e8eaf0; }
+.ds-cls-cur .dot { width: 9px; height: 9px; border-radius: 2px; flex: none; }
+.ds-stage.poly { cursor: crosshair; }
+.ds-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.ds-svg .ds-poly { pointer-events: auto; cursor: pointer; }
+.ds-svg .ds-poly.sel { fill-opacity: 0.3; stroke-width: 3; }
+.ds-svg .ds-poly-draft { fill: none; stroke: #4a9eff; stroke-dasharray: 6 4; pointer-events: none; }
+.ds-svg .ds-poly-pt { fill: #4a9eff; pointer-events: none; }
+.ds-svg .ds-vtx { fill: #101218; stroke: #4a9eff; pointer-events: auto; cursor: move; }
+.ds-create-form { display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+.ds-create-form > label { font-size: 11.5px; color: #8b93a3; }
+.ds-task-opts { display: flex; flex-direction: column; gap: 6px; }
+.ds-task-opt {
+  padding: 8px 10px; border: 1px solid #2e3440; border-radius: 6px; cursor: pointer;
+  background: #1b1f28; display: flex; flex-direction: column; gap: 2px;
+}
+.ds-task-opt:hover { border-color: #4a5a75; }
+.ds-task-opt.on { border-color: #4a9eff; background: #16283f; }
+.ds-task-opt .nm { font-size: 12px; color: #e8eaf0; }
+.ds-task-opt .desc { font-size: 11px; color: #8b93a3; }
+.ds-create-tip { font-size: 11px; color: #6f7889; line-height: 1.6; }
 </style>

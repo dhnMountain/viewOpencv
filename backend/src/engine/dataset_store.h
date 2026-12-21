@@ -19,10 +19,13 @@ namespace fs = std::filesystem;
 namespace ops {
 
 // 标注数据集存储：data/datasets/<id>/
-//   meta.json        { id, name, createdAt }
+//   meta.json        { id, name, createdAt, task }  task ∈ detect / classify / segment
 //   classes.json     ["划痕", "缺口"]（下标 = 类别索引）
 //   images/<uid>.<ext>
-//   labels/<uid>.json { name, width, height, boxes:[{cls,x,y,w,h}] }（像素坐标）
+//   labels/<uid>.json { name, width, height, ...按任务 }（像素坐标）
+//     detect   : boxes:[{cls,x,y,w,h}]
+//     classify : classId:int（-1 = 未标）
+//     segment  : polygons:[{cls,points:[[x,y],...]}]（≥3 点）
 // 仅文件读写，无数据库；训练由 Python worker 读取后转 YOLO 格式。
 class DatasetStore {
 public:
@@ -48,6 +51,29 @@ public:
         return true;
     }
 
+    // 当前开放创建的任务类型；读取时未识别的 task 一律回落 detect
+    static bool creatableTask(const std::string& task) {
+        return task == "detect" || task == "classify" || task == "segment";
+    }
+
+    static std::string normTask(const std::string& task) {
+        if (task == "classify" || task == "segment") return task;
+        return "detect";
+    }
+
+    static int labelCountFor(const std::string& task, const json& lb) {
+        if (!lb.is_object()) return 0;
+        if (task == "classify") return lb.value("classId", -1) >= 0 ? 1 : 0;
+        if (task == "segment") {
+            if (lb.contains("polygons") && lb["polygons"].is_array())
+                return static_cast<int>(lb["polygons"].size());
+            return 0;
+        }
+        if (lb.contains("boxes") && lb["boxes"].is_array())
+            return static_cast<int>(lb["boxes"].size());
+        return 0;
+    }
+
     json list() const {
         std::lock_guard<std::mutex> lk(m_);
         json arr = json::array();
@@ -60,19 +86,18 @@ public:
             if (!validId(id)) continue;
             json meta = readJson(pathOf(id, "meta.json"));
             if (!meta.is_object()) continue;
+            const std::string task = normTask(meta.value("task", "detect"));
             json classes = readJson(pathOf(id, "classes.json"));
             if (!classes.is_array()) classes = json::array();
             int imgCount = 0, labeled = 0;
             for (const auto& item : imageFiles(id)) {
                 ++imgCount;
                 json lb = readJson(pathOf(id, "labels/" + item.first + ".json"));
-                if (lb.is_object() && lb.contains("boxes") && lb["boxes"].is_array() &&
-                    !lb["boxes"].empty()) {
-                    ++labeled;
-                }
+                if (labelCountFor(task, lb) > 0) ++labeled;
             }
             arr.push_back({{"id", id},
                            {"name", meta.value("name", id)},
+                           {"task", task},
                            {"createdAt", meta.value("createdAt", 0LL)},
                            {"classCount", static_cast<int>(classes.size())},
                            {"classes", classes},
@@ -85,7 +110,13 @@ public:
         return arr;
     }
 
-    bool create(const std::string& name, std::string& err, std::string& idOut) {
+    bool create(const std::string& name, const std::string& taskIn,
+                std::string& err, std::string& idOut) {
+        std::string task = taskIn.empty() ? "detect" : taskIn;
+        if (!creatableTask(task)) {
+            err = "不支持的任务类型: " + task + "（可选 detect / classify / segment）";
+            return false;
+        }
         std::lock_guard<std::mutex> lk(m_);
         if (dir_.empty()) { err = "数据集目录未初始化"; return false; }
         const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -100,7 +131,7 @@ public:
         fs::create_directories(fs::u8path(dir_ + "/" + id + "/labels"), ec);
         if (ec) { err = "创建数据集目录失败"; return false; }
         const std::string disp = name.empty() ? ("数据集 " + id.substr(2)) : name;
-        json meta = {{"id", id}, {"name", disp}, {"createdAt", ms}};
+        json meta = {{"id", id}, {"name", disp}, {"task", task}, {"createdAt", ms}};
         writeText(pathOf(id, "meta.json"), meta.dump(2));
         writeText(pathOf(id, "classes.json"), "[]");
         idOut = id;
@@ -134,6 +165,7 @@ public:
         std::lock_guard<std::mutex> lk(m_);
         json meta = readJson(pathOf(id, "meta.json"));
         if (!meta.is_object()) { err = "数据集不存在: " + id; return nullptr; }
+        const std::string task = normTask(meta.value("task", "detect"));
         json classes = readJson(pathOf(id, "classes.json"));
         if (!classes.is_array()) classes = json::array();
         json images = json::array();
@@ -147,14 +179,16 @@ public:
                 name = lb.value("name", name);
                 w = lb.value("width", 0);
                 h = lb.value("height", 0);
-                if (lb.contains("boxes") && lb["boxes"].is_array())
-                    boxes = static_cast<int>(lb["boxes"].size());
             }
-            images.push_back({{"id", uid}, {"name", name}, {"width", w}, {"height", h},
-                              {"boxCount", boxes}});
+            boxes = labelCountFor(task, lb);
+            json row = {{"id", uid}, {"name", name}, {"width", w}, {"height", h},
+                        {"boxCount", boxes}, {"labelCount", boxes}, {"labeled", boxes > 0}};
+            if (task == "classify") row["classId"] = lb.is_object() ? lb.value("classId", -1) : -1;
+            images.push_back(std::move(row));
         }
         json out = {{"id", id},
                     {"name", meta.value("name", id)},
+                    {"task", task},
                     {"createdAt", meta.value("createdAt", 0LL)},
                     {"classes", classes},
                     {"images", images}};
@@ -177,10 +211,12 @@ public:
         if (img.empty()) { err = "图片解码失败"; return false; }
 
         std::lock_guard<std::mutex> lk(m_);
-        if (!fs::exists(fs::u8path(dir_ + "/" + id + "/meta.json"))) {
+        json meta = readJson(pathOf(id, "meta.json"));
+        if (!meta.is_object()) {
             err = "数据集不存在: " + id;
             return false;
         }
+        const std::string task = normTask(meta.value("task", "detect"));
         const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
         std::string uid = "i" + std::to_string(ms);
@@ -195,6 +231,8 @@ public:
         if (!ofs) { err = "图片写入失败"; return false; }
         json label = {{"name", originalName.empty() ? (uid + ext) : originalName},
                       {"width", img.cols}, {"height", img.rows}, {"boxes", json::array()}};
+        if (task == "classify") label["classId"] = -1;
+        if (task == "segment") label["polygons"] = json::array();
         writeText(pathOf(id, "labels/" + uid + ".json"), label.dump(2));
         imgOut = {{"id", uid},
                   {"name", label["name"]},
@@ -271,34 +309,43 @@ public:
         return true;
     }
 
-    // 删除类别：移除该类别的框，后续类别索引前移，避免标注错位
+    // 删除类别：移除该类别标注、后续类别索引前移（分类数据集把该类图片置为未标）
     bool removeClass(const std::string& id, int idx, json& classesOut, std::string& err) {
         if (!validId(id)) { err = "数据集 id 非法"; return false; }
         std::lock_guard<std::mutex> lk(m_);
+        json meta = readJson(pathOf(id, "meta.json"));
         json classes = readJson(pathOf(id, "classes.json"));
-        if (!classes.is_array()) { err = "数据集不存在: " + id; return false; }
+        if (!meta.is_object() || !classes.is_array()) { err = "数据集不存在: " + id; return false; }
         if (idx < 0 || idx >= static_cast<int>(classes.size())) {
             err = "类别索引越界";
             return false;
         }
+        const std::string task = normTask(meta.value("task", "detect"));
         classes.erase(idx);
         for (const auto& item : imageFiles(id)) {
             const std::string lp = pathOf(id, "labels/" + item.first + ".json");
             json lb = readJson(lp);
-            if (!lb.is_object() || !lb.contains("boxes") || !lb["boxes"].is_array()) continue;
-            json kept = json::array();
+            if (!lb.is_object()) continue;
             bool changed = false;
-            for (const auto& b : lb["boxes"]) {
-                int cls = b.value("cls", 0);
-                if (cls == idx) { changed = true; continue; }
-                json nb = b;
-                if (cls > idx) { nb["cls"] = cls - 1; changed = true; }
-                kept.push_back(std::move(nb));
+            // detect boxes / segment polygons 共用 {cls} 字段
+            for (const char* key : {"boxes", "polygons"}) {
+                if (!lb.contains(key) || !lb[key].is_array()) continue;
+                json kept = json::array();
+                for (const auto& b : lb[key]) {
+                    int cls = b.value("cls", 0);
+                    if (cls == idx) { changed = true; continue; }
+                    json nb = b;
+                    if (cls > idx) { nb["cls"] = cls - 1; changed = true; }
+                    kept.push_back(std::move(nb));
+                }
+                if (changed) lb[key] = kept;
             }
-            if (changed) {
-                lb["boxes"] = kept;
-                writeText(lp, lb.dump(2));
+            if (task == "classify" && lb.contains("classId") && lb["classId"].is_number_integer()) {
+                int cid = lb["classId"].get<int>();
+                if (cid == idx) { lb["classId"] = -1; changed = true; }
+                else if (cid > idx) { lb["classId"] = cid - 1; changed = true; }
             }
+            if (changed) writeText(lp, lb.dump(2));
         }
         writeText(pathOf(id, "classes.json"), classes.dump(2));
         classesOut = classes;
@@ -320,11 +367,11 @@ public:
     bool setLabel(const std::string& id, const std::string& uid, const json& body,
                   std::string& err) {
         if (!validId(id) || !validId(uid)) { err = "参数非法"; return false; }
-        if (!body.is_object() || !body.contains("boxes") || !body["boxes"].is_array()) {
-            err = "缺少 boxes 数组";
-            return false;
-        }
+        if (!body.is_object()) { err = "标注数据非法"; return false; }
         std::lock_guard<std::mutex> lk(m_);
+        json meta = readJson(pathOf(id, "meta.json"));
+        if (!meta.is_object()) { err = "数据集不存在"; return false; }
+        const std::string task = normTask(meta.value("task", "detect"));
         const std::string lp = pathOf(id, "labels/" + uid + ".json");
         json lb = readJson(lp);
         if (!lb.is_object()) { err = "标注不存在"; return false; }
@@ -332,6 +379,59 @@ public:
         const int H = lb.value("height", 0);
         json classes = readJson(pathOf(id, "classes.json"));
         const int classCount = classes.is_array() ? static_cast<int>(classes.size()) : 0;
+
+        if (task == "classify") {
+            if (!body.contains("classId")) { err = "缺少 classId"; return false; }
+            int cid = body["classId"].is_number_integer() ? body["classId"].get<int>() : -1;
+            if (cid < 0) cid = -1;
+            if (cid >= classCount) { err = "类别索引越界"; return false; }
+            lb["classId"] = cid;
+            if (!writeText(lp, lb.dump(2))) { err = "标注保存失败"; return false; }
+            return true;
+        }
+
+        if (task == "segment") {
+            if (!body.contains("polygons") || !body["polygons"].is_array()) {
+                err = "缺少 polygons 数组";
+                return false;
+            }
+            json polys = json::array();
+            for (const auto& p : body["polygons"]) {
+                if (!p.is_object()) continue;
+                const int cls = p.value("cls", -1);
+                if (cls < 0 || (classCount > 0 && cls >= classCount)) {
+                    err = "多边形的类别索引非法";
+                    return false;
+                }
+                if (!p.contains("points") || !p["points"].is_array()) {
+                    err = "多边形缺少 points 数组";
+                    return false;
+                }
+                json pts = json::array();
+                for (const auto& pt : p["points"]) {
+                    if (!pt.is_array() || pt.size() < 2 ||
+                        !pt[0].is_number() || !pt[1].is_number()) continue;
+                    double x = pt[0].get<double>(), y = pt[1].get<double>();
+                    x = std::clamp(x, 0.0, static_cast<double>(std::max(W, 1)));
+                    y = std::clamp(y, 0.0, static_cast<double>(std::max(H, 1)));
+                    pts.push_back(json::array({x, y}));
+                }
+                if (pts.size() < 3) {
+                    err = "多边形至少需要 3 个点";
+                    return false;
+                }
+                polys.push_back({{"cls", cls}, {"points", pts}});
+            }
+            lb["polygons"] = polys;
+            if (!writeText(lp, lb.dump(2))) { err = "标注保存失败"; return false; }
+            return true;
+        }
+
+        // detect（默认）
+        if (!body.contains("boxes") || !body["boxes"].is_array()) {
+            err = "缺少 boxes 数组";
+            return false;
+        }
         json boxes = json::array();
         for (const auto& b : body["boxes"]) {
             if (!b.is_object()) continue;

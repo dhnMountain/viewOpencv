@@ -240,6 +240,12 @@ async function loadModels() {
 /* ---------- YOLO 模型库 ---------- */
 const aiModels = ref([])
 const aiModelInput = ref(null)
+const AI_TASK_BY_OP = { yolo_detect: 'detect', yolo_cls: 'classify', yolo_seg: 'segment' }
+const aiTask = computed(() =>
+  AI_TASK_BY_OP[(node.value && node.value.data.op) || ''] || 'detect')
+// 模型下拉只展示与当前算子任务一致的模型（检测/分类/分割）
+const aiModelOptions = computed(() =>
+  aiModels.value.filter(m => (m.task || 'detect') === aiTask.value))
 const selectedAiModel = computed(() =>
   aiModels.value.find(m => m.id === (node.value && node.value.data.params.aiModel)) || null
 )
@@ -265,7 +271,7 @@ async function onAiModelFile(e) {
     classes = (value || '').trim()
   } catch (e) { return }
   try {
-    const task = node.value && node.value.data && node.value.data.op === 'yolo_cls' ? 'classify' : 'detect'
+    const task = aiTask.value
     const q = new URLSearchParams({ name: f.name.replace(/\.onnx$/i, ''), classes, task })
     const res = await api.upload(`/api/ai/models?${q}`, f)
     await loadAiModels()
@@ -289,7 +295,7 @@ onBeforeUnmount(() => {
 })
 watch(() => node.value && node.value.id, () => {
   if (node.value && MATCH_MODEL_OPS.has(node.value.data.op)) loadModels()
-  if (node.value && node.value.data.op === 'yolo_detect') loadAiModels()
+  if (node.value && ['yolo_detect', 'yolo_cls', 'yolo_seg'].includes(node.value.data.op)) loadAiModels()
 })
 function selectModel(v) {
   if (state.locked || !node.value) return
@@ -456,7 +462,8 @@ const LABELS = {
   colorCounts: '分色计数', unknownCount: '未知颜色数',
   colorMode: '颜色模式', colorPreset: '颜色预设',
   colorFilter: '颜色过滤', judgeColor: '判定颜色',
-  model: '模型', classes: '类别计数', class: '分类', expected: '期望类别'
+  model: '模型', classes: '类别计数', class: '分类', expected: '期望类别',
+  area: '面积 px²', areaRatio: '面积占比', maxAreaRatio: '最大面积占比', totalArea: '总面积 px²'
 }
 const ORDER = ['count', 'best', 'judgeValue', 'judgeReason', 'topScore', 'matched', 'total', 'coverage',
   'widthMM', 'pitchMeanMM', 'pitchRangeMM', 'sequence', 'expected', 'match',
@@ -832,7 +839,7 @@ function remove() {
                 @update:model-value="v => set(p.key, v)"
               >
                 <el-option
-                  v-for="m in aiModels"
+                  v-for="m in aiModelOptions"
                   :key="m.id"
                   :label="`${m.name}（${m.classCount || 0} 类）`"
                   :value="m.id"

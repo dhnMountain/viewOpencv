@@ -47,8 +47,8 @@ def brushed_metal(rng: np.random.Generator, w=640, h=480) -> Image.Image:
     return Image.fromarray(rgb, "RGB")
 
 
-def add_scratch(img: Image.Image, rng: np.random.Generator) -> tuple[int, int, int, int]:
-    """在金属板上画一条可见划痕，返回其 bbox。"""
+def draw_scratch(img: Image.Image, rng: np.random.Generator):
+    """在金属板上画一条可见划痕，返回 (bbox, polygon)。polygon 为沿划痕轮廓的多边形。"""
     w, h = img.size
     x0 = y0 = x1 = y1 = 0.0
     for _ in range(30):
@@ -87,6 +87,27 @@ def add_scratch(img: Image.Image, rng: np.random.Generator) -> tuple[int, int, i
     pad = width + 4
     box = (max(0, int(min(xs) - pad)), max(0, int(min(ys) - pad)),
            min(w, int(max(xs) + pad)), min(h, int(max(ys) + pad)))
+    # 用中心线两侧偏移构造分割多边形（半宽稍大于线宽，保证覆盖）
+    hw = width / 2 + 2.5
+    left, right = [], []
+    for i, (px, py) in enumerate(pts):
+        if i == 0:
+            dx, dy = pts[1][0] - px, pts[1][1] - py
+        elif i == len(pts) - 1:
+            dx, dy = px - pts[i - 1][0], py - pts[i - 1][1]
+        else:
+            dx, dy = pts[i + 1][0] - pts[i - 1][0], pts[i + 1][1] - pts[i - 1][1]
+        ln = math.hypot(dx, dy) or 1.0
+        nx, ny = -dy / ln, dx / ln
+        left.append((min(max(px + nx * hw, 0.0), w - 1.0), min(max(py + ny * hw, 0.0), h - 1.0)))
+        right.append((min(max(px - nx * hw, 0.0), w - 1.0), min(max(py - ny * hw, 0.0), h - 1.0)))
+    polygon = left + right[::-1]
+    return box, polygon
+
+
+def add_scratch(img: Image.Image, rng: np.random.Generator) -> tuple[int, int, int, int]:
+    """在金属板上画一条可见划痕，返回其 bbox。"""
+    box, _ = draw_scratch(img, rng)
     return box
 
 
@@ -255,6 +276,30 @@ def gen_cls_split(split: str, per_class: int, seed: int):
             make_part(kind, rng).save(d / f"{split}_{kind}_{i:03d}.jpg", quality=92)
 
 
+def gen_seg_split(split: str, count: int, seed: int):
+    """划痕分割数据集：多边形标注（YOLO-seg 文本格式 0 x1 y1 x2 y2 ...）。"""
+    img_dir = DATASET / "seg" / "images" / split
+    lbl_dir = DATASET / "seg" / "labels" / split
+    img_dir.mkdir(parents=True, exist_ok=True)
+    lbl_dir.mkdir(parents=True, exist_ok=True)
+    w, h = 640, 480
+    for i in range(count):
+        rng = np.random.default_rng(seed + i)
+        im = brushed_metal(rng, w, h)
+        n = 0 if rng.random() < 0.12 else int(rng.integers(1, 4))
+        lines = []
+        for _ in range(n):
+            _, poly = draw_scratch(im, rng)
+            coords = " ".join(f"{x / w:.6f} {y / h:.6f}" for x, y in poly)
+            lines.append(f"0 {coords}")
+        im.save(img_dir / f"{split}_seg{idx_pad(i)}.jpg", quality=92)
+        (lbl_dir / f"{split}_seg{idx_pad(i)}.txt").write_text("\n".join(lines), encoding="utf-8")
+
+
+def idx_pad(i: int) -> str:
+    return f"{i:03d}"
+
+
 def make_match_samples():
     S = 96
     patch = Image.new("RGB", (S, S), (24, 28, 36))
@@ -288,6 +333,8 @@ def main():
     gen_detect_split("val", 22, 16, 5000)
     gen_cls_split("train", 48, 100)
     gen_cls_split("val", 14, 7000)
+    gen_seg_split("train", 60, 3000)
+    gen_seg_split("val", 20, 8000)
 
     yaml = (
         f"path: {DATASET.as_posix()}/detect\n"
@@ -298,7 +345,16 @@ def main():
         "  1: workpiece\n"
     )
     (DATASET / "detect" / "data.yaml").write_text(yaml, encoding="utf-8")
-    meta = {"detect": {"classes": ["scratch", "workpiece"]}, "cls": {"classes": ["front", "back"]}}
+    seg_yaml = (
+        f"path: {DATASET.as_posix()}/seg\n"
+        "train: images/train\n"
+        "val: images/val\n"
+        "names:\n"
+        "  0: scratch\n"
+    )
+    (DATASET / "seg" / "data.yaml").write_text(seg_yaml, encoding="utf-8")
+    meta = {"detect": {"classes": ["scratch", "workpiece"]}, "cls": {"classes": ["front", "back"]},
+            "seg": {"classes": ["scratch"]}}
     (DATASET / "dataset.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
     # ---- 示例方案样本图 ----
@@ -325,7 +381,9 @@ def main():
     n_val = sum(1 for _ in (DATASET / "detect" / "images" / "val").glob("*.jpg"))
     n_cls_tr = sum(1 for _ in (DATASET / "cls" / "train").rglob("*.jpg"))
     n_cls_va = sum(1 for _ in (DATASET / "cls" / "val").rglob("*.jpg"))
-    print(f"detect: train={n_train} val={n_val}; cls: train={n_cls_tr} val={n_cls_va}")
+    n_seg_tr = sum(1 for _ in (DATASET / "seg" / "images" / "train").glob("*.jpg"))
+    n_seg_va = sum(1 for _ in (DATASET / "seg" / "images" / "val").glob("*.jpg"))
+    print(f"detect: train={n_train} val={n_val}; cls: train={n_cls_tr} val={n_cls_va}; seg: train={n_seg_tr} val={n_seg_va}")
     print("samples:", sorted(p.name for p in SAMPLES.glob("ex-*.png")))
 
 

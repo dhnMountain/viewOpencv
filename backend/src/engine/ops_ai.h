@@ -316,6 +316,348 @@ private:
     std::vector<std::string> filter_;
 };
 
+// YOLO11-seg / Ultralytics 实例分割 ONNX：
+//   output0: [1, 4+nc+32, N]（框 + 类别分数 + 32 维掩膜系数）
+//   output1: [1, 32, H/4, W/4]（掩膜原型）
+// 预处理同 detect（letterbox 114），后处理：框 NMS → 掩膜 = sigmoid(coeff · proto) →
+// 按框裁剪/缩放/阈值 → 像素面积、占比与半透明叠加绘制。
+class YoloSegOp : public Node {
+public:
+    const OpInfo& info() const override {
+        static OpInfo i{"yolo_seg", "YOLO 实例分割", "识别",
+                        {mkModel("aiModel", "模型"),
+                         mkFloat("conf", "置信度阈值", 0.05, 0.95, 0.25, 0.05, true),
+                         mkFloat("iou", "NMS IoU", 0.05, 0.95, 0.45, 0.05),
+                         mkInt("imgsz", "输入尺寸", 320, 1280, 448, "int", "number"),
+                         mkInt("maxCount", "最多目标数", 1, 200, 20),
+                         mkStr("classFilter", "类别过滤（逗号分隔）", ""),
+                         mkFloat("maskThresh", "掩膜阈值", 0.05, 0.95, 0.5, 0.05),
+                         mkInt("minArea", "最小面积 px²", 0, 1000000, 0),
+                         mkBool("draw", "绘制掩膜与框", true)}};
+        return i;
+    }
+
+    void setParams(const json& p) override {
+        model_ = pStr(p, "aiModel", "");
+        conf_ = pNum(p, "conf", 0.25, 0.01, 0.99);
+        iou_ = pNum(p, "iou", 0.45, 0.01, 0.99);
+        imgsz_ = pInt(p, "imgsz", 448, 160, 1280);
+        maxCount_ = pInt(p, "maxCount", 20, 1, 200);
+        maskThresh_ = pNum(p, "maskThresh", 0.5, 0.01, 0.99);
+        minArea_ = pInt(p, "minArea", 0, 0, 1000000);
+        draw_ = pBool(p, "draw", true);
+        filter_.clear();
+        const std::string raw = pStr(p, "classFilter", "");
+        std::string cur;
+        const auto flush = [&]() {
+            if (cur.empty()) return;
+            filter_.push_back(lowerCopy(cur));
+            cur.clear();
+        };
+        for (char c : raw) {
+            if (c == ',' || c == ';' || c == '，') flush();
+            else if (c != ' ' && c != '\t') cur.push_back(c);
+        }
+        flush();
+    }
+
+    void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
+        out = in;
+        if (in.empty()) return;
+        if (model_.empty()) {
+            stats["error"] = "未选择 YOLO 模型";
+            stats["hit"] = false;
+            return;
+        }
+        YoloModelStore::Item item;
+        std::string err;
+        if (!YoloModelStore::instance().get(model_, item, err)) {
+            stats["error"] = err;
+            stats["hit"] = false;
+            return;
+        }
+        auto net = YoloModelStore::instance().net(model_, err);
+        if (!net) {
+            stats["error"] = err;
+            stats["hit"] = false;
+            return;
+        }
+
+        cv::Mat src = (in.channels() == 3) ? in : asBGR(in);
+        const int srcW = src.cols, srcH = src.rows;
+        const int imgsz = imgsz_;
+        const double scl = std::min(imgsz / static_cast<double>(srcW),
+                                    imgsz / static_cast<double>(srcH));
+        const int nw = std::max(1, static_cast<int>(std::lround(srcW * scl)));
+        const int nh = std::max(1, static_cast<int>(std::lround(srcH * scl)));
+        const int padL = (imgsz - nw) / 2;
+        const int padT = (imgsz - nh) / 2;
+        cv::Mat canvas(imgsz, imgsz, CV_8UC3, cv::Scalar(114, 114, 114));
+        {
+            cv::Mat resized;
+            cv::resize(src, resized, cv::Size(nw, nh), 0, 0, cv::INTER_LINEAR);
+            resized.copyTo(canvas(cv::Rect(padL, padT, nw, nh)));
+        }
+        cv::Mat blob;
+        cv::dnn::blobFromImage(canvas, blob, 1.0 / 255.0, cv::Size(imgsz, imgsz),
+                               cv::Scalar(), true, false);
+
+        std::vector<cv::Mat> outs;
+        try {
+            net->setInput(blob);
+            std::vector<cv::String> outNames = net->getUnconnectedOutLayersNames();
+            net->forward(outs, outNames);
+        } catch (const std::exception& e) {
+            stats["error"] = std::string("推理失败（请确认输入尺寸与模型导出一致）: ") + e.what();
+            stats["hit"] = false;
+            return;
+        }
+        if (outs.size() < 2) {
+            stats["error"] = "分割模型需要两路输出（预测 + 掩膜原型），请确认为 YOLO-seg 导出";
+            stats["hit"] = false;
+            return;
+        }
+        cv::Mat detRaw, protoRaw;
+        for (auto& o : outs) {
+            if (o.empty()) continue;
+            if (o.dims == 3 && detRaw.empty() && o.size[1] >= 5 && o.size[1] <= o.size[2]) detRaw = o;
+            else if (o.dims == 4 && o.size[1] == 32 && protoRaw.empty()) protoRaw = o;
+        }
+        if (detRaw.empty() || protoRaw.empty()) {
+            stats["error"] = "分割模型输出格式异常：需要 [1, 4+nc+32, N] 与 [1, 32, H/4, W/4]";
+            stats["hit"] = false;
+            return;
+        }
+        if (detRaw.type() != CV_32F) { cv::Mat f; detRaw.convertTo(f, CV_32F); detRaw = f; }
+        if (protoRaw.type() != CV_32F) { cv::Mat f; protoRaw.convertTo(f, CV_32F); protoRaw = f; }
+        if (!detRaw.isContinuous()) detRaw = detRaw.clone();
+        if (!protoRaw.isContinuous()) protoRaw = protoRaw.clone();
+
+        const int C = detRaw.size[1];
+        const int N = detRaw.size[2];
+        const int nMasks = 32;
+        if (C <= 4 + nMasks) {
+            stats["error"] = "分割模型输出通道数异常（C=" + std::to_string(C) + "）";
+            stats["hit"] = false;
+            return;
+        }
+        const int nc = C - 4 - nMasks;
+        const int ph = protoRaw.size[2];
+        const int pw = protoRaw.size[3];
+
+        std::vector<std::string> names = item.classes;
+        if (static_cast<int>(names.size()) != nc) names.resize(nc);
+        for (int c = 0; c < nc; ++c) {
+            if (names[c].empty()) names[c] = "class" + std::to_string(c);
+            if (hasNonAscii(names[c])) names[c] = "class" + std::to_string(c);
+        }
+        std::vector<std::string> labels = item.labels;
+        if (static_cast<int>(labels.size()) != nc) labels.resize(nc);
+        for (int c = 0; c < nc; ++c) {
+            if (labels[c].empty()) labels[c] = names[c];
+        }
+        std::vector<char> allow(nc, 1);
+        if (!filter_.empty()) {
+            for (int c = 0; c < nc; ++c) {
+                const std::string idx = std::to_string(c);
+                const std::string nm = lowerCopy(names[c]);
+                const std::string lb = lowerCopy(labels[c]);
+                allow[c] = 0;
+                for (const auto& f : filter_) {
+                    if (f == idx || f == nm || f == lb) { allow[c] = 1; break; }
+                }
+            }
+        }
+
+        struct Det { int cls; float score; cv::Rect box; int anchor; };
+        std::vector<Det> dets;
+        const float* base = detRaw.ptr<float>();
+        const float confT = static_cast<float>(conf_);
+        for (int i = 0; i < N; ++i) {
+            int bestC = -1;
+            float bestS = -1.f;
+            for (int c = 0; c < nc; ++c) {
+                if (!allow[c]) continue;
+                const float s = base[static_cast<size_t>(4 + c) * N + i];
+                if (s > bestS) { bestS = s; bestC = c; }
+            }
+            if (bestC < 0 || bestS < confT) continue;
+            const float cx = base[static_cast<size_t>(0) * N + i];
+            const float cy = base[static_cast<size_t>(1) * N + i];
+            const float w  = base[static_cast<size_t>(2) * N + i];
+            const float h  = base[static_cast<size_t>(3) * N + i];
+            float x1 = static_cast<float>((cx - w / 2.0 - padL) / scl);
+            float y1 = static_cast<float>((cy - h / 2.0 - padT) / scl);
+            float x2 = static_cast<float>((cx + w / 2.0 - padL) / scl);
+            float y2 = static_cast<float>((cy + h / 2.0 - padT) / scl);
+            x1 = std::clamp(x1, 0.f, static_cast<float>(srcW));
+            y1 = std::clamp(y1, 0.f, static_cast<float>(srcH));
+            x2 = std::clamp(x2, 0.f, static_cast<float>(srcW));
+            y2 = std::clamp(y2, 0.f, static_cast<float>(srcH));
+            const int bx = static_cast<int>(std::lround(x1));
+            const int by = static_cast<int>(std::lround(y1));
+            const int bw = static_cast<int>(std::lround(x2 - x1));
+            const int bh = static_cast<int>(std::lround(y2 - y1));
+            if (bw < 1 || bh < 1) continue;
+            dets.push_back({bestC, bestS, cv::Rect(bx, by, bw, bh), i});
+        }
+
+        std::map<int, std::vector<Det>> byClass;
+        for (const auto& d : dets) byClass[d.cls].push_back(d);
+        const float iouT = static_cast<float>(iou_);
+        std::vector<Det> kept;
+        for (auto& kv : byClass) {
+            std::vector<cv::Rect> boxes;
+            std::vector<float> scores;
+            for (auto& d : kv.second) { boxes.push_back(d.box); scores.push_back(d.score); }
+            std::vector<int> idx;
+            cv::dnn::NMSBoxes(boxes, scores, confT, iouT, idx);
+            for (int k : idx) kept.push_back(kv.second[k]);
+        }
+        std::sort(kept.begin(), kept.end(),
+                  [](const Det& a, const Det& b) { return a.score > b.score; });
+        if (static_cast<int>(kept.size()) > maxCount_) kept.resize(maxCount_);
+
+        const float* proto = protoRaw.ptr<float>();
+        const float mThresh = static_cast<float>(maskThresh_);
+        cv::Mat outImg = src.clone();
+        json byCls = json::object();
+        json boxes = json::array();
+        float best = 0.f;
+        double maxAreaRatio = 0.0;
+        long long totalArea = 0;
+        int count = 0;
+
+        for (const auto& d : kept) {
+            // 框在输入画布（letterbox 后）的坐标 → 映射到原型网格
+            const float bxIn1 = static_cast<float>((d.box.x) * scl + padL);
+            const float byIn1 = static_cast<float>((d.box.y) * scl + padT);
+            const float bxIn2 = static_cast<float>((d.box.x + d.box.width) * scl + padL);
+            const float byIn2 = static_cast<float>((d.box.y + d.box.height) * scl + padT);
+            const double kx = pw / static_cast<double>(imgsz);
+            const double ky = ph / static_cast<double>(imgsz);
+            int px1 = std::clamp(static_cast<int>(std::floor(bxIn1 * kx)), 0, pw - 1);
+            int py1 = std::clamp(static_cast<int>(std::floor(byIn1 * ky)), 0, ph - 1);
+            int px2 = std::clamp(static_cast<int>(std::ceil(bxIn2 * kx)), px1 + 1, pw);
+            int py2 = std::clamp(static_cast<int>(std::ceil(byIn2 * ky)), py1 + 1, ph);
+            const int mw = px2 - px1;
+            const int mh = py2 - py1;
+
+            // 掩膜 logits = Σ coeff_k · proto_k → sigmoid
+            cv::Mat mf(mh, mw, CV_32F);
+            for (int y = 0; y < mh; ++y) {
+                float* row = mf.ptr<float>(y);
+                const int gy = py1 + y;
+                for (int x = 0; x < mw; ++x) {
+                    const int gx = px1 + x;
+                    float s = 0.f;
+                    for (int k = 0; k < nMasks; ++k) {
+                        const float coef = base[static_cast<size_t>(4 + nc + k) * N + d.anchor];
+                        s += coef * proto[static_cast<size_t>(k) * ph * pw + gy * pw + gx];
+                    }
+                    row[x] = 1.0f / (1.0f + std::exp(-s));
+                }
+            }
+            // 缩放到框大小并二值化（先转 8U，findContours/overlay 需要单通道 8 位）
+            cv::Mat mres;
+            cv::resize(mf, mres, cv::Size(d.box.width, d.box.height), 0, 0, cv::INTER_LINEAR);
+            cv::Mat mres8;
+            mres.convertTo(mres8, CV_8U, 255.0);
+            cv::Mat bin;
+            cv::threshold(mres8, bin, static_cast<double>(mThresh) * 255.0, 255, cv::THRESH_BINARY);
+            const int area = cv::countNonZero(bin);
+            if (area < minArea_) continue;
+            const double areaRatio = static_cast<double>(area) /
+                                     std::max(1.0, static_cast<double>(srcW) * srcH);
+            ++count;
+            best = std::max(best, d.score);
+            maxAreaRatio = std::max(maxAreaRatio, areaRatio);
+            totalArea += area;
+            const std::string& disp = labels[d.cls];
+            byCls[disp] = byCls.value(disp, 0) + 1;
+            boxes.push_back({{"cls", disp}, {"conf", d.score},
+                             {"x", d.box.x}, {"y", d.box.y},
+                             {"w", d.box.width}, {"h", d.box.height},
+                             {"cx", d.box.x + d.box.width / 2},
+                             {"cy", d.box.y + d.box.height / 2},
+                             {"area", area}, {"areaRatio", areaRatio}});
+            if (draw_) {
+                const cv::Scalar col = segColorOf(d.cls);
+                // 半透明掩膜叠加
+                cv::Rect roi = d.box & cv::Rect(0, 0, outImg.cols, outImg.rows);
+                if (roi.width == d.box.width && roi.height == d.box.height) {
+                    cv::Mat roiMat = outImg(roi);
+                    for (int y = 0; y < roi.height; ++y) {
+                        const uchar* mrow = bin.ptr<uchar>(y);
+                        cv::Vec3b* prow = roiMat.ptr<cv::Vec3b>(y);
+                        for (int x = 0; x < roi.width; ++x) {
+                            if (!mrow[x]) continue;
+                            prow[x][0] = static_cast<uchar>(prow[x][0] * 0.55 + col[0] * 0.45);
+                            prow[x][1] = static_cast<uchar>(prow[x][1] * 0.55 + col[1] * 0.45);
+                            prow[x][2] = static_cast<uchar>(prow[x][2] * 0.55 + col[2] * 0.45);
+                        }
+                    }
+                    std::vector<std::vector<cv::Point>> cs;
+                    cv::findContours(bin.clone(), cs, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+                    cv::drawContours(outImg, cs, -1, col, 2, cv::LINE_AA, cv::noArray(), INT_MAX,
+                                     cv::Point(d.box.x, d.box.y));
+                }
+                cv::rectangle(outImg, d.box, col, 1, cv::LINE_AA);
+                std::ostringstream oss;
+                oss << names[d.cls] << " " << static_cast<int>(std::lround(d.score * 100))
+                    << "% " << area << "px";
+                const std::string label = oss.str();
+                int baseline = 0;
+                const double fs = 0.5;
+                const cv::Size ts = cv::getTextSize(label, cv::FONT_HERSHEY_SIMPLEX, fs, 1, &baseline);
+                int ly = d.box.y - 5;
+                if (ly - ts.height < 0) ly = d.box.y + ts.height + 6;
+                const int lx = std::clamp(d.box.x, 0, std::max(0, outImg.cols - ts.width - 10));
+                cv::rectangle(outImg,
+                              cv::Rect(lx, ly - ts.height - 5, ts.width + 8, ts.height + 7),
+                              col, cv::FILLED);
+                cv::putText(outImg, label, cv::Point(lx + 4, ly - 2), cv::FONT_HERSHEY_SIMPLEX,
+                            fs, cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
+            }
+        }
+
+        stats["count"] = count;
+        stats["hit"] = count > 0;
+        stats["best"] = best;
+        stats["classes"] = byCls;
+        stats["boxes"] = boxes;
+        stats["maxAreaRatio"] = maxAreaRatio;
+        stats["totalArea"] = totalArea;
+        stats["model"] = item.name;
+        if (draw_) {
+            const std::string head = "YOLO seg " + std::to_string(count) + " obj";
+            drawTag(outImg, cv::Point(12, 26), head, accentColor(), 0.6);
+        }
+        out = outImg;
+    }
+
+private:
+    static cv::Scalar segColorOf(int cls) {
+        static const std::vector<cv::Scalar> palette = {
+            cv::Scalar(80, 220, 120), cv::Scalar(74, 158, 255), cv::Scalar(255, 165, 80),
+            cv::Scalar(230, 120, 200), cv::Scalar(70, 210, 230), cv::Scalar(255, 110, 110),
+            cv::Scalar(160, 220, 60), cv::Scalar(200, 160, 255), cv::Scalar(60, 190, 240),
+            cv::Scalar(240, 200, 90)};
+        const int n = static_cast<int>(palette.size());
+        return palette[((cls % n) + n) % n];
+    }
+
+    std::string model_;
+    double conf_ = 0.25;
+    double iou_ = 0.45;
+    int imgsz_ = 448;
+    int maxCount_ = 20;
+    double maskThresh_ = 0.5;
+    int minArea_ = 0;
+    bool draw_ = true;
+    std::vector<std::string> filter_;
+};
+
 // YOLOv11 / Ultralytics 导出的 ONNX 图像分类（输出 [1, nc] 概率或 logits）。
 // 预处理与 Ultralytics classify_transforms 对齐：短边缩放到 imgsz + 中心裁剪 +
 // RGB + ImageNet 均值/方差归一化；后处理取 top1，可设期望类别做 OK/NG 判定。
@@ -490,6 +832,7 @@ private:
 inline void registerAiOps(Registry& r) {
     r.add("yolo_detect", [] { return std::make_unique<YoloDetectOp>(); });
     r.add("yolo_cls", [] { return std::make_unique<YoloClsOp>(); });
+    r.add("yolo_seg", [] { return std::make_unique<YoloSegOp>(); });
 }
 
 } // namespace ops
