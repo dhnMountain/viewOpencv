@@ -416,6 +416,7 @@ private:
 #include "ops_preset.h"
 #include "ops_binary.h"
 #include "ops_sequence.h"
+#include "ops_ai.h"
 
 namespace ops {
 
@@ -508,6 +509,9 @@ inline void registerAll() {
 
     // 识别扩展（线序检测：颜色分割 + 排序 + 序列判定）
     registerRecognitionOps(r);
+
+    // AI 深度学习检测（YOLOv11n ONNX，OpenCV DNN 推理）
+    registerAiOps(r);
 
     // 逻辑 / 条件判定（对齐 VM 的条件检测；读取上游结果总线）
     registerControlOps(r);

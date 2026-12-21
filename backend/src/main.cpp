@@ -44,6 +44,7 @@ int main(int argc, char** argv) {
     std::filesystem::path dataRoot = std::filesystem::path(webRoot).parent_path() / "data";
     AssetStore::instance().init((dataRoot / "templates").string());
     ops::ContourModelStore::instance().init((dataRoot / "models" / "contour").string());
+    ops::YoloModelStore::instance().init((dataRoot / "models" / "yolo").string());
     CalibrationStore::instance().init((dataRoot / "calib").string());
     plane_calib::PlaneCalibStore::instance().init(
         (dataRoot / "calib" / "plane").string());

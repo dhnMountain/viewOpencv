@@ -141,6 +141,15 @@ inline ParamDef mkStr(const char* key, const char* label, const std::string& def
     return d;
 }
 
+// 模型下拉：type=model 由前端从模型库拉取选项（value 为模型 id）
+inline ParamDef mkModel(const char* key, const char* label, bool primary = true) {
+    ParamDef d;
+    d.key = key; d.label = label; d.type = "model"; d.control = "select";
+    d.def = "";
+    d.primary = primary;
+    return d;
+}
+
 // ---------- 通道助手（均为浅拷贝，不复制像素） ----------
 
 // 任意通道 → 单通道灰度

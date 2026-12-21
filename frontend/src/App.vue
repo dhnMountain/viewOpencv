@@ -954,6 +954,11 @@ const DEMO_SCHEMES = [
     params: { win: 11, threshold: 0.5, heatmap: true, overlay: true } },
   { key: 'hash',       name: '图像哈希',   op: 'img_hash',
     params: { method: 'phash', maxDist: 12 } },
+  // YOLO11n 目标检测：模型由模型库自动选择（先运行 tools/fetch_yolo_demo.py 下载示例 ONNX）
+  { key: 'yolo', sampleKey: 'yolo', name: 'YOLO 目标检测', op: 'yolo_detect',
+    noGray: true, noTemplate: true, needsYoloModel: true,
+    hint: 'YOLO11n（COCO 80 类）示例：可替换成自己训练的工业缺陷模型',
+    params: { conf: 0.25, iou: 0.45, imgsz: 640, maxCount: 50, classFilter: '', draw: true } },
   // 视频示例放在最后：生成耗时较长，选中后显示实时进度。
   { key: 'contour_video', sampleKey: 'contour1280center', backendVideo: true,
     name: '轮廓匹配（运动视频）', op: 'contour_match',
@@ -1072,6 +1077,16 @@ async function generateDemo(key) {
     const sampleKey = d.sampleKey || d.key
     let sourceName = ''
     let videoAsset = ''
+    let yoloModelId = ''
+    if (d.needsYoloModel) {
+      const models = await api.get('/api/ai/models')
+      const list = (models || []).filter(m => (m.task || 'detect') === 'detect')
+      if (!list.length) {
+        ElMessage.warning('还没有 YOLO 模型：先运行 tools/fetch_yolo_demo.py 下载示例模型，或在参数面板上传 ONNX')
+        return
+      }
+      yoloModelId = (list.find(m => /yolo11n/i.test(m.name) || /yolo11n/i.test(m.id)) || list[0]).id
+    }
     if (d.backendVideo) {
       // 由后端实时绘制 100 帧并编码 MP4；模板也由同一次绘制生成，
       // 不依赖预生成视频、Python 或静态示例模板。
@@ -1112,6 +1127,7 @@ async function generateDemo(key) {
     }
     const opParams = { ...d.params }
     if (tpl) opParams[d.templateParam || 'asset'] = tpl.id
+    if (yoloModelId) opParams.aiModel = yoloModelId
     nodes.push({ id: 'n2', op: d.op, params: opParams, position: { x: opX, y: 210 } })
     edges.push({ source: prev, target: 'n2', type: 'default' })
     prev = 'n2'

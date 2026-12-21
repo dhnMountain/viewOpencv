@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -1415,6 +1416,32 @@ http::response<http::string_body> Server::route(const http::request<http::string
             }
             stats["asset"] = asset;
             return makeJson({{"ok", true}, {"stats", stats}});
+        }
+
+        // ---- YOLO 模型库（data/models/yolo/）----
+        if (path == "/api/ai/models" && method == http::verb::get) {
+            return makeJson(ops::YoloModelStore::instance().list());
+        }
+
+        if (path == "/api/ai/models" && method == http::verb::post) {
+            const std::string name = queryValue(query, "name");
+            const std::string classes = queryValue(query, "classes");
+            const int imgsz = std::atoi(queryValue(query, "imgsz").c_str());
+            std::string err, id;
+            if (!ops::YoloModelStore::instance().add(name, req.body(), imgsz > 0 ? imgsz : 640,
+                                                     classes, err, id)) {
+                return makeJson({{"ok", false}, {"error", err}}, 400);
+            }
+            return makeJson({{"ok", true}, {"id", id}, {"name", name}});
+        }
+
+        if (path.rfind("/api/ai/models/", 0) == 0 && method == http::verb::delete_) {
+            const std::string id = path.substr(std::string("/api/ai/models/").size());
+            std::string err;
+            if (!ops::YoloModelStore::instance().remove(id, err)) {
+                return makeJson({{"ok", false}, {"error", err}}, 400);
+            }
+            return makeJson({{"ok", true}});
         }
 
         // ---- 模板库 ----

@@ -13,7 +13,7 @@ const props = defineProps({
 
 const primaries = computed(() =>
   (props.data.defs || []).filter(p =>
-    p.primary && !p.hidden && p.type !== 'asset' && p.control !== 'switch')
+    p.primary && !p.hidden && p.type !== 'asset' && p.type !== 'model' && p.control !== 'switch')
 )
 
 // 卡片只放主参数，其余在右侧参数面板；这里给出数量提示，避免误以为参数不全。
@@ -93,6 +93,12 @@ const hitDetail = computed(() => {
       if (!s.valid) return '无效位姿，模拟发送停止'
       return `模拟 TX · seq ${s.seq} · X ${f(s.x, 2)} ${s.unit} · Y ${f(s.y, 2)} · ${f(s.angle, 2)}°`
     case 'sift_match': return `内点 ${s.inliers ?? 0}/${s.matched ?? 0} · SIFT 几何一致点`
+    case 'yolo_detect': {
+      const cls = s.classes && typeof s.classes === 'object'
+        ? Object.entries(s.classes).map(([k, v]) => `${k}×${v}`).join(' ')
+        : ''
+      return `${s.count} 处${cls ? ' · ' + cls : ''} · 最高 ${f(s.best || 0)} · 置信度`
+    }
     case 'shape_match': return `${s.count} 处 · 最高 ${f(s.best, 3)} · 轮廓相似度`
     case 'backproject': return `占比 ${f((s.hitRatio || 0) * 100, 1)}% · 目标颜色覆盖率`
     case 'compare_hist': return `${f(s.score, 3)} · 直方图相关性`

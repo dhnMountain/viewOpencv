@@ -236,14 +236,54 @@ async function loadModels() {
     contourModels.value = []
   }
 }
+
+/* ---------- YOLO 模型库 ---------- */
+const aiModels = ref([])
+const aiModelInput = ref(null)
+const selectedAiModel = computed(() =>
+  aiModels.value.find(m => m.id === (node.value && node.value.data.params.aiModel)) || null
+)
+async function loadAiModels() {
+  try {
+    aiModels.value = await api.get('/api/ai/models')
+  } catch (e) {
+    aiModels.value = []
+  }
+}
+function pickAiModel() { aiModelInput.value && aiModelInput.value.click() }
+async function onAiModelFile(e) {
+  const f = e.target.files && e.target.files[0]
+  e.target.value = ''
+  if (!f || !node.value) return
+  let classes = ''
+  try {
+    const { value } = await ElMessageBox.prompt(
+      '类别名（逗号分隔；留空则按模型输出自动命名 class0、class1…）',
+      '上传 YOLO 模型',
+      { inputPlaceholder: 'scratch, crack, missing', confirmButtonText: '上传', cancelButtonText: '取消' }
+    )
+    classes = (value || '').trim()
+  } catch (e) { return }
+  try {
+    const q = new URLSearchParams({ name: f.name.replace(/\.onnx$/i, ''), classes })
+    const res = await api.upload(`/api/ai/models?${q}`, f)
+    await loadAiModels()
+    if (res && res.id) set('aiModel', res.id)
+    ElMessage.success(`模型「${f.name}」已上传并选用`)
+  } catch (err) {
+    ElMessage.error('模型上传失败: ' + (err.message || err))
+  }
+}
 function onModelsChanged() { loadModels() }
 onMounted(() => {
   loadModels()
+  loadAiModels()
   window.addEventListener('vn:models-changed', onModelsChanged)
 })
 onBeforeUnmount(() => window.removeEventListener('vn:models-changed', onModelsChanged))
 watch(() => node.value && node.value.id, () => {
   if (node.value && MATCH_MODEL_OPS.has(node.value.data.op)) loadModels()
+  if (node.value && node.value.data.op === 'yolo_detect') loadAiModels()
 })
 function selectModel(v) {
   if (state.locked || !node.value) return
@@ -409,7 +449,8 @@ const LABELS = {
   spanPx: '跨度 px', spanMM: '跨度 mm',
   colorCounts: '分色计数', unknownCount: '未知颜色数',
   colorMode: '颜色模式', colorPreset: '颜色预设',
-  colorFilter: '颜色过滤', judgeColor: '判定颜色'
+  colorFilter: '颜色过滤', judgeColor: '判定颜色',
+  model: '模型', classes: '类别计数'
 }
 const ORDER = ['count', 'best', 'judgeValue', 'judgeReason', 'topScore', 'matched', 'total', 'coverage',
   'widthMM', 'pitchMeanMM', 'pitchRangeMM', 'sequence', 'expected', 'match',
@@ -425,7 +466,7 @@ const resultRows = computed(() => {
   const s = stats.value
   if (!s || typeof s !== 'object') return []
   const keys = Object.keys(s).filter(k =>
-    (typeof s[k] !== 'object' || k === 'colorCounts') &&
+    (typeof s[k] !== 'object' || k === 'colorCounts' || k === 'classes') &&
     k !== 'hit' && k !== 'template' && k !== 'error'
   )
   keys.sort((a, b) => {
@@ -778,6 +819,20 @@ function remove() {
               </el-select>
 
               <el-select
+                v-else-if="p.type === 'model'"
+                size="small"
+                :model-value="node.data.params[p.key] || ''"
+                placeholder="选择 YOLO 模型"
+                @update:model-value="v => set(p.key, v)"
+              >
+                <el-option
+                  v-for="m in aiModels"
+                  :key="m.id"
+                  :label="`${m.name}（${m.classCount || 0} 类）`"
+                  :value="m.id"
+                />
+              </el-select>
+              <el-select
                 v-else-if="p.type === 'assetList'"
                 size="small"
                 multiple
@@ -847,6 +902,14 @@ function remove() {
               </div>
               <div v-else-if="p.type === 'asset' && !assetOptions(p).length" class="p-model-hint">
                 还没有{{ p.assetKind === 'mask' ? '掩膜' : '模板' }}资产，可到左侧「样本库」上传或新建。
+              </div>
+              <div v-if="p.type === 'model'" class="p-model-hint p-ai-model">
+                <span v-if="selectedAiModel">
+                  {{ selectedAiModel.name }} · {{ selectedAiModel.classCount || 0 }} 类 · 输入 {{ selectedAiModel.imgsz }}
+                </span>
+                <span v-else>还没有 YOLO 模型：上传 ONNX，或运行 python tools/fetch_yolo_demo.py 下载示例模型</span>
+                <el-button size="small" text type="primary" @click="pickAiModel">上传 ONNX</el-button>
+                <input ref="aiModelInput" type="file" accept=".onnx" style="display:none" @change="onAiModelFile" />
               </div>
             </div>
           </div>
