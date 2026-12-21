@@ -118,7 +118,12 @@ function resetOnOpen() {
   const dsName = (props.dataset && props.dataset.name) || '模型'
   const stamp = new Date().toTimeString().slice(0, 5).replace(':', '')
   const t = task.value
-  form.name = `${dsName}_${t}_${stamp}`
+  // 示例数据集：默认模型名固定为「示例·xxx v1」，与生成示例弹窗的模型匹配规则一致
+  if (dsName.startsWith('示例·')) {
+    form.name = `${dsName} v1`
+  } else {
+    form.name = `${dsName}_${t}_${stamp}`
+  }
   form.epochs = 30
   form.imgsz = TASK_IMGSZ[t] || 448
   form.batch = 16

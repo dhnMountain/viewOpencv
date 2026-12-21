@@ -29,6 +29,73 @@ inline std::string lowerCopy(std::string s) {
     return s;
 }
 
+// ---- 位置 / 角度绘制辅助（各 YOLO 算子共用；参考轮廓匹配的 drawCenter / drawAngle / drawIndex 开关）----
+inline void drawHudText(cv::Mat& img, const std::string& text, cv::Point org, cv::Scalar col,
+                        double scale = 0.46) {
+    cv::putText(img, text, org, cv::FONT_HERSHEY_SIMPLEX, scale, cv::Scalar(8, 10, 14), 3,
+                cv::LINE_AA);
+    cv::putText(img, text, org, cv::FONT_HERSHEY_SIMPLEX, scale, col, 1, cv::LINE_AA);
+}
+
+inline cv::Point2f dirDegFast(double deg) {
+    const double a = deg * CV_PI / 180.0;
+    return cv::Point2f(static_cast<float>(std::cos(a)), static_cast<float>(std::sin(a)));
+}
+
+inline double normDeg180(double deg) {
+    // 归一到 (-90, 90]（与 OBB 角度展示一致；170° 与 -10° 等价时取等价角）
+    double d = std::fmod(deg + 90.0, 180.0);
+    if (d < 0) d += 180.0;
+    return d - 90.0;
+}
+
+// 掩膜质心（图像坐标）与主轴角度（最小外接矩形长边，归一到 (-90,90]）
+inline void segMaskCenterAngle(const cv::Mat& bin, const cv::Rect& box, double& ccx, double& ccy,
+                               double& angleDeg) {
+    ccx = box.x + box.width / 2.0;
+    ccy = box.y + box.height / 2.0;
+    angleDeg = 0.0;
+    const cv::Moments mm = cv::moments(bin, true);
+    if (mm.m00 > 1e-6) {
+        ccx = box.x + mm.m10 / mm.m00;
+        ccy = box.y + mm.m01 / mm.m00;
+    }
+    std::vector<std::vector<cv::Point>> cs;
+    cv::findContours(bin.clone(), cs, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+    int best = -1;
+    double bestArea = 0.0;
+    for (int i = 0; i < static_cast<int>(cs.size()); ++i) {
+        const double a = cv::contourArea(cs[i]);
+        if (a > bestArea) {
+            bestArea = a;
+            best = i;
+        }
+    }
+    if (best >= 0 && cs[best].size() >= 3) {
+        const cv::RotatedRect rr = cv::minAreaRect(cs[best]);
+        cv::Point2f p[4];
+        rr.points(p);
+        const double d01 = std::hypot(p[1].x - p[0].x, p[1].y - p[0].y);
+        const double d12 = std::hypot(p[2].x - p[1].x, p[2].y - p[1].y);
+        const cv::Point2f a = d01 >= d12 ? p[0] : p[1];
+        const cv::Point2f b = d01 >= d12 ? p[1] : p[2];
+        angleDeg = normDeg180(std::atan2(b.y - a.y, b.x - a.x) * 180.0 / CV_PI);
+    }
+}
+
+// 以 p 为顶点，绘制从 q 方向到 t 方向的圆弧（角度可视化）
+inline void drawAngleArc(cv::Mat& img, cv::Point2f p, cv::Point2f q, cv::Point2f t,
+                         cv::Scalar col, int rad = 34) {
+    const double a1 = std::atan2(q.y - p.y, q.x - p.x) * 180.0 / CV_PI;
+    const double a2 = std::atan2(t.y - p.y, t.x - p.x) * 180.0 / CV_PI;
+    double diff = a2 - a1;
+    while (diff > 180.0) diff -= 360.0;
+    while (diff < -180.0) diff += 360.0;
+    cv::ellipse(img,
+                cv::Point(static_cast<int>(std::lround(p.x)), static_cast<int>(std::lround(p.y))),
+                cv::Size(rad, rad), 0, a1, a1 + diff, col, 2, cv::LINE_AA);
+}
+
 // YOLOv11 / Ultralytics 导出的 ONNX 目标检测（detect 版式 [1, 4+nc, N]）。
 // 预处理按 Ultralytics letterbox（等比缩放 + 114 灰边），后处理手动解码 + 按类别 NMS。
 // 推理走 OpenCV DNN（零新增依赖），模型由 YoloModelStore 提供并缓存。
@@ -43,7 +110,8 @@ public:
                          mkInt("maxCount", "最多目标数", 1, 200, 50),
                          mkStr("classFilter", "类别过滤（逗号分隔）", ""),
                          mkBool("draw", "绘制检测框", true),
-                         mkBool("drawCenter", "绘制中心与编号", false)}};
+                         mkBool("drawCenter", "绘制中心与坐标", false),
+                         mkBool("drawIndex", "绘制序号", false)}};
         return i;
     }
 
@@ -55,6 +123,7 @@ public:
         maxCount_ = pInt(p, "maxCount", 50, 1, 200);
         draw_ = pBool(p, "draw", true);
         drawCenter_ = pBool(p, "drawCenter", false);
+        drawIndex_ = pBool(p, "drawIndex", false);
         filter_.clear();
         const std::string raw = pStr(p, "classFilter", "");
         std::string cur;
@@ -224,7 +293,7 @@ public:
             for (int k : idx) kept.push_back({kv.first, scores[k], boxes[k]});
         }
         // 目标定位场景按左上→右下排序更直观，其它场景按置信度降序
-        if (drawCenter_) {
+        if (drawCenter_ || drawIndex_) {
             std::sort(kept.begin(), kept.end(), [](const Det& a, const Det& b) {
                 if (a.box.y != b.box.y) return a.box.y < b.box.y;
                 return a.box.x < b.box.x;
@@ -275,13 +344,20 @@ public:
                               col, cv::FILLED);
                 cv::putText(outImg, label, cv::Point(lx + 4, ly - 2), cv::FONT_HERSHEY_SIMPLEX,
                             fs, cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
+                const cv::Point c(d.box.x + d.box.width / 2, d.box.y + d.box.height / 2);
                 if (drawCenter_) {
-                    const cv::Point c(d.box.x + d.box.width / 2, d.box.y + d.box.height / 2);
                     cv::drawMarker(outImg, c, cv::Scalar(0, 255, 255), cv::MARKER_CROSS, 16, 1,
                                    cv::LINE_AA);
-                    cv::putText(outImg, "#" + std::to_string(idx + 1),
-                                cv::Point(c.x + 7, c.y - 6), cv::FONT_HERSHEY_SIMPLEX,
-                                0.5, cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
+                    std::ostringstream coss;
+                    coss << "(" << c.x << "," << c.y << ") " << d.box.width << "x"
+                         << d.box.height;
+                    drawHudText(outImg, coss.str(), cv::Point(c.x + 7, c.y - 8),
+                                cv::Scalar(0, 255, 255), 0.42);
+                }
+                if (drawIndex_) {
+                    drawHudText(outImg, "#" + std::to_string(idx + 1),
+                                cv::Point(d.box.x + 4, d.box.y + 16), cv::Scalar(0, 255, 255),
+                                0.5);
                 }
                 ++idx;
             }
@@ -314,6 +390,7 @@ private:
     int maxCount_ = 50;
     bool draw_ = true;
     bool drawCenter_ = false;
+    bool drawIndex_ = false;
     std::vector<std::string> filter_;
 };
 
@@ -334,7 +411,10 @@ public:
                          mkStr("classFilter", "类别过滤（逗号分隔）", ""),
                          mkFloat("maskThresh", "掩膜阈值", 0.05, 0.95, 0.5, 0.05),
                          mkInt("minArea", "最小面积 px²", 0, 1000000, 0),
-                         mkBool("draw", "绘制掩膜与框", true)}};
+                         mkBool("draw", "绘制掩膜与框", true),
+                         mkBool("drawCenter", "绘制质心与面积", false),
+                         mkBool("drawAngle", "绘制主轴角度", false),
+                         mkBool("drawIndex", "绘制序号", false)}};
         return i;
     }
 
@@ -347,6 +427,9 @@ public:
         maskThresh_ = pNum(p, "maskThresh", 0.5, 0.01, 0.99);
         minArea_ = pInt(p, "minArea", 0, 0, 1000000);
         draw_ = pBool(p, "draw", true);
+        drawCenter_ = pBool(p, "drawCenter", false);
+        drawAngle_ = pBool(p, "drawAngle", false);
+        drawIndex_ = pBool(p, "drawIndex", false);
         filter_.clear();
         const std::string raw = pStr(p, "classFilter", "");
         std::string cur;
@@ -576,11 +659,14 @@ public:
             totalArea += area;
             const std::string& disp = labels[d.cls];
             byCls[disp] = byCls.value(disp, 0) + 1;
+            double ccx = 0.0, ccy = 0.0, axisAngle = 0.0;
+            segMaskCenterAngle(bin, d.box, ccx, ccy, axisAngle);
             boxes.push_back({{"cls", disp}, {"conf", d.score},
                              {"x", d.box.x}, {"y", d.box.y},
                              {"w", d.box.width}, {"h", d.box.height},
                              {"cx", d.box.x + d.box.width / 2},
                              {"cy", d.box.y + d.box.height / 2},
+                             {"ccx", ccx}, {"ccy", ccy}, {"angle", axisAngle},
                              {"area", area}, {"areaRatio", areaRatio}});
             if (draw_) {
                 const cv::Scalar col = segColorOf(d.cls);
@@ -619,6 +705,39 @@ public:
                               col, cv::FILLED);
                 cv::putText(outImg, label, cv::Point(lx + 4, ly - 2), cv::FONT_HERSHEY_SIMPLEX,
                             fs, cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
+                const cv::Point cc(static_cast<int>(std::lround(ccx)),
+                                   static_cast<int>(std::lround(ccy)));
+                const cv::Scalar infoCol(0, 255, 255);
+                if (drawCenter_) {
+                    cv::drawMarker(outImg, cc, infoCol, cv::MARKER_CROSS, 16, 1, cv::LINE_AA);
+                    std::ostringstream coss;
+                    coss << "(" << cc.x << "," << cc.y << ") " << area << "px";
+                    drawHudText(outImg, coss.str(), cv::Point(cc.x + 7, cc.y + 16), infoCol, 0.42);
+                }
+                if (drawAngle_) {
+                    const double arad = axisAngle * CV_PI / 180.0;
+                    const cv::Point2f dir(static_cast<float>(std::cos(arad)),
+                                          static_cast<float>(std::sin(arad)));
+                    const float len = 0.42f * static_cast<float>(
+                        std::max(d.box.width, d.box.height));
+                    cv::Point p1(static_cast<int>(std::lround(ccx - dir.x * len)),
+                                 static_cast<int>(std::lround(ccy - dir.y * len)));
+                    cv::Point p2(static_cast<int>(std::lround(ccx + dir.x * len)),
+                                 static_cast<int>(std::lround(ccy + dir.y * len)));
+                    cv::line(outImg, p1, p2, infoCol, 2, cv::LINE_AA);
+                    cv::circle(outImg, p2, 4, infoCol, cv::FILLED, cv::LINE_AA);
+                    std::ostringstream aoss;
+                    aoss << "ang " << std::fixed << std::setprecision(1) << axisAngle << " deg";
+                    drawHudText(outImg, aoss.str(),
+                                cv::Point(std::clamp(cc.x + 6, 0,
+                                                     std::max(0, outImg.cols - 110)),
+                                          std::clamp(cc.y - 4, 14, outImg.rows - 6)),
+                                infoCol, 0.44);
+                }
+                if (drawIndex_) {
+                    drawHudText(outImg, "#" + std::to_string(count),
+                                cv::Point(d.box.x + 4, d.box.y + 15), infoCol, 0.5);
+                }
             }
         }
 
@@ -656,6 +775,9 @@ private:
     double maskThresh_ = 0.5;
     int minArea_ = 0;
     bool draw_ = true;
+    bool drawCenter_ = false;
+    bool drawAngle_ = false;
+    bool drawIndex_ = false;
     std::vector<std::string> filter_;
 };
 
@@ -673,7 +795,10 @@ public:
                          mkInt("maxCount", "最多目标数", 1, 200, 20),
                          mkStr("classFilter", "类别过滤（逗号分隔）", ""),
                          mkFloat("kptConf", "关键点阈值", 0.05, 0.95, 0.5, 0.05),
-                         mkBool("draw", "绘制骨架与框", true)}};
+                         mkBool("draw", "绘制骨架与框", true),
+                         mkBool("drawCenter", "绘制关键点坐标", false),
+                         mkBool("drawAngle", "绘制角度弧线与数值", true),
+                         mkBool("drawIndex", "绘制序号", false)}};
         return i;
     }
 
@@ -685,6 +810,9 @@ public:
         maxCount_ = pInt(p, "maxCount", 20, 1, 200);
         kptConf_ = pNum(p, "kptConf", 0.5, 0.01, 0.99);
         draw_ = pBool(p, "draw", true);
+        drawCenter_ = pBool(p, "drawCenter", false);
+        drawAngle_ = pBool(p, "drawAngle", true);
+        drawIndex_ = pBool(p, "drawIndex", false);
         filter_.clear();
         const std::string raw = pStr(p, "classFilter", "");
         std::string cur;
@@ -861,6 +989,7 @@ public:
         float best = 0.f;
         double firstAngle = -1e9;
         const double rad2deg = 180.0 / CV_PI;
+        int idx = 0;
         for (const auto& d : kept) {
             const std::string& disp = labels[d.cls];
             byCls[disp] = byCls.value(disp, 0) + 1;
@@ -917,6 +1046,22 @@ public:
                                 cv::Point(static_cast<int>(pts[k].x) + 6,
                                           static_cast<int>(pts[k].y) - 6),
                                 cv::FONT_HERSHEY_SIMPLEX, 0.42, col, 1, cv::LINE_AA);
+                    if (drawCenter_) {
+                        std::ostringstream koss;
+                        koss << k + 1 << ":(" << static_cast<int>(std::lround(pts[k].x)) << ","
+                             << static_cast<int>(std::lround(pts[k].y)) << ")";
+                        drawHudText(outImg, koss.str(),
+                                    cv::Point(std::clamp(static_cast<int>(pts[k].x) + 6, 0,
+                                                         std::max(0, outImg.cols - 90)),
+                                              std::clamp(static_cast<int>(pts[k].y) + 16, 12,
+                                                         outImg.rows - 6)),
+                                    cv::Scalar(0, 255, 255), 0.4);
+                    }
+                }
+                if (drawIndex_) {
+                    drawHudText(outImg, "#" + std::to_string(idx + 1),
+                                cv::Point(d.box.x + 4, d.box.y + 15), cv::Scalar(0, 255, 255),
+                                0.5);
                 }
                 std::ostringstream oss;
                 oss << names[d.cls] << " " << static_cast<int>(std::lround(d.score * 100)) << "%";
@@ -931,15 +1076,19 @@ public:
                               col, cv::FILLED);
                 cv::putText(outImg, label, cv::Point(lx + 4, ly - 2), cv::FONT_HERSHEY_SIMPLEX,
                             fs, cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
-                if (angleDeg > -1e8) {
+                if (angleDeg > -1e8 && drawAngle_) {
+                    if (kcs[0] >= kT && kcs[1] >= kT && kcs[2] >= kT) {
+                        drawAngleArc(outImg, pts[0], pts[2], pts[1], col, 34);
+                    }
                     std::ostringstream aoss;
-                    aoss << "angle " << std::fixed << std::setprecision(1) << angleDeg << " deg";
-                    cv::putText(outImg, aoss.str(),
+                    aoss << "ang " << std::fixed << std::setprecision(1) << angleDeg << " deg";
+                    drawHudText(outImg, aoss.str(),
                                 cv::Point(std::clamp(d.box.x, 0, std::max(0, outImg.cols - 120)),
                                           std::min(outImg.rows - 8, d.box.y + d.box.height + 18)),
-                                cv::FONT_HERSHEY_SIMPLEX, 0.5, col, 1, cv::LINE_AA);
+                                col, 0.5);
                 }
             }
+            ++idx;
         }
 
         stats["count"] = static_cast<int>(kept.size());
@@ -975,6 +1124,9 @@ private:
     int maxCount_ = 20;
     double kptConf_ = 0.5;
     bool draw_ = true;
+    bool drawCenter_ = false;
+    bool drawAngle_ = true;
+    bool drawIndex_ = false;
     std::vector<std::string> filter_;
 };
 
@@ -991,7 +1143,10 @@ public:
                          mkInt("imgsz", "输入尺寸", 320, 1280, 448, "int", "number"),
                          mkInt("maxCount", "最多目标数", 1, 200, 50),
                          mkStr("classFilter", "类别过滤（逗号分隔）", ""),
-                         mkBool("draw", "绘制旋转框", true)}};
+                         mkBool("draw", "绘制旋转框", true),
+                         mkBool("drawCenter", "绘制中心与坐标", false),
+                         mkBool("drawAngle", "绘制方向线与角度", true),
+                         mkBool("drawIndex", "绘制序号", false)}};
         return i;
     }
 
@@ -1002,6 +1157,9 @@ public:
         imgsz_ = pInt(p, "imgsz", 448, 160, 1280);
         maxCount_ = pInt(p, "maxCount", 50, 1, 200);
         draw_ = pBool(p, "draw", true);
+        drawCenter_ = pBool(p, "drawCenter", false);
+        drawAngle_ = pBool(p, "drawAngle", true);
+        drawIndex_ = pBool(p, "drawIndex", false);
         filter_.clear();
         const std::string raw = pStr(p, "classFilter", "");
         std::string cur;
@@ -1186,6 +1344,7 @@ public:
         json byCls = json::object();
         json boxes = json::array();
         float best = 0.f;
+        int idx = 0;
         for (const auto& d : kept) {
             const std::string& disp = labels[d.cls];
             byCls[disp] = byCls.value(disp, 0) + 1;
@@ -1208,11 +1367,47 @@ public:
                 const cv::Scalar col = obbColorOf(d.cls);
                 cv::polylines(outImg, poly, true, col, 2, cv::LINE_AA);
                 // 中心标记
-                cv::circle(outImg, cv::Point(static_cast<int>(d.cx), static_cast<int>(d.cy)),
-                           3, col, cv::FILLED, cv::LINE_AA);
+                const cv::Point c(static_cast<int>(std::lround(d.cx)),
+                                  static_cast<int>(std::lround(d.cy)));
+                cv::circle(outImg, c, 3, col, cv::FILLED, cv::LINE_AA);
+                const cv::Scalar infoCol(0, 255, 255);
+                if (drawCenter_) {
+                    cv::drawMarker(outImg, c, infoCol, cv::MARKER_CROSS, 16, 1, cv::LINE_AA);
+                    std::ostringstream coss;
+                    coss << "(" << c.x << "," << c.y << ") "
+                         << static_cast<int>(std::lround(d.w)) << "x"
+                         << static_cast<int>(std::lround(d.h));
+                    drawHudText(outImg, coss.str(), cv::Point(c.x + 7, c.y + 16), infoCol, 0.42);
+                }
+                if (drawAngle_) {
+                    // 方向线沿旋转框宽度方向 + 角度弧（0° → angleDeg）
+                    const cv::Point2f dir =
+                        dirDegFast(d.angleDeg);
+                    const cv::Point tip(static_cast<int>(std::lround(d.cx + dir.x * (d.w / 2 + 16))),
+                                        static_cast<int>(std::lround(d.cy + dir.y * (d.w / 2 + 16))));
+                    cv::line(outImg, c, tip, infoCol, 2, cv::LINE_AA);
+                    cv::circle(outImg, tip, 4, infoCol, cv::FILLED, cv::LINE_AA);
+                    const cv::Point2f q(static_cast<float>(d.cx + 26.0),
+                                        static_cast<float>(d.cy));
+                    const cv::Point2f t(static_cast<float>(d.cx + 26.0 * std::cos(d.angleDeg * CV_PI / 180.0)),
+                                        static_cast<float>(d.cy + 26.0 * std::sin(d.angleDeg * CV_PI / 180.0)));
+                    drawAngleArc(outImg, cv::Point2f(static_cast<float>(d.cx), static_cast<float>(d.cy)),
+                                 q, t, infoCol, 26);
+                    std::ostringstream aoss;
+                    aoss << "ang " << std::fixed << std::setprecision(1) << d.angleDeg << " deg";
+                    drawHudText(outImg, aoss.str(),
+                                cv::Point(std::clamp(c.x + 7, 0, std::max(0, outImg.cols - 100)),
+                                          std::clamp(c.y - 8, 12, outImg.rows - 6)),
+                                infoCol, 0.44);
+                }
+                if (drawIndex_) {
+                    drawHudText(outImg, "#" + std::to_string(idx + 1),
+                                cv::Point(std::clamp(c.x + 8, 0, std::max(0, outImg.cols - 40)),
+                                          std::clamp(c.y - 24, 12, outImg.rows - 6)),
+                                infoCol, 0.5);
+                }
                 std::ostringstream oss;
-                oss << names[d.cls] << " " << static_cast<int>(std::lround(d.score * 100))
-                    << "% " << static_cast<int>(std::lround(d.angleDeg)) << "deg";
+                oss << names[d.cls] << " " << static_cast<int>(std::lround(d.score * 100)) << "%";
                 const std::string label = oss.str();
                 int baseline = 0;
                 const double fs = 0.5;
@@ -1227,6 +1422,7 @@ public:
                 cv::putText(outImg, label, cv::Point(tx + 1, ty), cv::FONT_HERSHEY_SIMPLEX,
                             fs, cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
             }
+            ++idx;
         }
 
         stats["count"] = static_cast<int>(kept.size());
@@ -1291,6 +1487,9 @@ private:
     int imgsz_ = 448;
     int maxCount_ = 50;
     bool draw_ = true;
+    bool drawCenter_ = false;
+    bool drawAngle_ = true;
+    bool drawIndex_ = false;
     std::vector<std::string> filter_;
 };
 
@@ -1304,7 +1503,8 @@ public:
                         {mkModel("aiModel", "模型"),
                          mkStr("expected", "期望类别", "正面"),
                          mkFloat("minConf", "置信度阈值", 0.05, 0.99, 0.5, 0.05, true),
-                         mkBool("draw", "绘制结果", true)}};
+                         mkBool("draw", "绘制结果", true),
+                         mkBool("drawProb", "绘制 Top-2 概率条", false)}};
         return i;
     }
 
@@ -1313,6 +1513,7 @@ public:
         expected_ = pStr(p, "expected", "");
         minConf_ = pNum(p, "minConf", 0.5, 0.01, 0.99);
         draw_ = pBool(p, "draw", true);
+        drawProb_ = pBool(p, "drawProb", false);
     }
 
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
@@ -1454,6 +1655,32 @@ public:
             cv::rectangle(outImg, cv::Rect(10, 10, ts.width + 16, ts.height + 14), col, cv::FILLED);
             cv::putText(outImg, tag, cv::Point(18, 10 + ts.height + 4), cv::FONT_HERSHEY_SIMPLEX,
                         fs, cv::Scalar(255, 255, 255), 2, cv::LINE_AA);
+            if (drawProb_) {
+                // Top-2 概率条
+                std::vector<int> order(nc);
+                for (int i = 0; i < nc; ++i) order[i] = i;
+                std::sort(order.begin(), order.end(),
+                          [&probs](int a, int b) { return probs[a] > probs[b]; });
+                int by = 10 + ts.height + 24;
+                const int barW = 190, barH = 14;
+                for (int k = 0; k < std::min(2, nc); ++k) {
+                    const int ci = order[k];
+                    const cv::Rect bar(12, by, barW, barH);
+                    cv::rectangle(outImg, bar, cv::Scalar(30, 34, 40), cv::FILLED);
+                    cv::rectangle(outImg, bar, cv::Scalar(96, 102, 110), 1, cv::LINE_AA);
+                    const int fw = static_cast<int>(std::clamp(probs[ci] * barW, 0.0, (double)barW));
+                    cv::rectangle(outImg, cv::Rect(12, by, fw, barH),
+                                  ci == bestIdx ? cv::Scalar(80, 220, 120)
+                                                : cv::Scalar(74, 158, 255),
+                                  cv::FILLED);
+                    std::ostringstream poss;
+                    poss << (hasNonAscii(classes[ci]) ? "cls" : classes[ci]) << ci << " "
+                         << static_cast<int>(std::lround(probs[ci] * 100)) << "%";
+                    drawHudText(outImg, poss.str(), cv::Point(12 + barW + 8, by + 11),
+                                cv::Scalar(255, 255, 255), 0.42);
+                    by += barH + 10;
+                }
+            }
         }
         out = outImg;
     }
@@ -1463,6 +1690,7 @@ private:
     std::string expected_;
     double minConf_ = 0.5;
     bool draw_ = true;
+    bool drawProb_ = false;
 };
 
 inline void registerAiOps(Registry& r) {

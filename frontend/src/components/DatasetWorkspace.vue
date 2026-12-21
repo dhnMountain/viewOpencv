@@ -1057,7 +1057,59 @@ function openTrain() {
 }
 function onTrained(ev) {
   loadDatasets(activeDatasetId.value)
+  // 训练完成：通知方案页刷新示例模型状态
+  window.dispatchEvent(new Event('vn:models-changed'))
 }
+
+/* ---------------- 示例数据（软件自动生成） ---------------- */
+const demoDlg = ref(false)
+const demoCatalog = ref(null)
+const demoGenLoading = ref(false)
+const demoProgress = ref(null)
+let demoPoll = null
+async function refreshDemoCatalog() {
+  try { demoCatalog.value = await api.get('/api/demo/catalog') } catch (e) { demoCatalog.value = null }
+}
+async function openDemoData() {
+  demoDlg.value = true
+  await refreshDemoCatalog()
+}
+async function generateDemoData(force) {
+  if (demoGenLoading.value) return
+  demoGenLoading.value = true
+  try {
+    await api.post('/api/demo/datasets', { tasks: [], force: !!force })
+  } catch (e) { /* 已在生成中时继续轮询进度 */ }
+  clearInterval(demoPoll)
+  demoPoll = setInterval(async () => {
+    try {
+      const p = await api.get('/api/demo/datasets/progress')
+      demoProgress.value = p
+      if (p && !p.running) {
+        clearInterval(demoPoll)
+        demoPoll = null
+        demoGenLoading.value = false
+        await refreshDemoCatalog()
+        await loadDatasets(activeDatasetId.value)
+        if (p && p.error) ElMessage.error('示例数据生成失败: ' + p.error)
+        else ElMessage.success('示例数据已就绪（5 个数据集）')
+      }
+    } catch (e) { /* 忽略轮询失败 */ }
+  }, 400)
+}
+function selectByName(name) {
+  const hit = (datasets.value || []).find(d => d.name === name)
+  if (hit) {
+    onDatasetSelect(hit.id)
+    return true
+  }
+  loadDatasets().then(() => {
+    const h2 = (datasets.value || []).find(d => d.name === name)
+    if (h2) onDatasetSelect(h2.id)
+  })
+  return false
+}
+defineExpose({ selectByName })
 function onUseModel(modelPayload) {
   const img = activeImage.value || images.value.find(i => i.boxCount) || images.value[0]
   emit('use-model', {
@@ -1077,6 +1129,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
   clearTimeout(saveTimer)
+  clearInterval(demoPoll)
   window.removeEventListener('pointermove', onDrawMove)
   window.removeEventListener('pointermove', onDragMove)
   window.removeEventListener('pointermove', onVertexMove)
@@ -1114,6 +1167,9 @@ watch(activeDatasetId, () => {
       <el-button size="small" :icon="Upload" :disabled="!activeDatasetId" @click="pickImages">导入图片</el-button>
       <el-tooltip content="把当前方案数据源的图像加入数据集，作为 NG / 困难样本" placement="bottom" :show-after="400">
         <el-button size="small" :disabled="!activeDatasetId" @click="captureSource">从数据源抓图</el-button>
+      </el-tooltip>
+      <el-tooltip content="生成 / 补齐五类 YOLO 示例数据集（软件自动绘制，无需脚本）" placement="bottom" :show-after="400">
+        <el-button size="small" @click="openDemoData">示例数据</el-button>
       </el-tooltip>
       <span v-if="detail" class="ds-task-badge" :class="'t-' + task">{{ taskLabel }}</span>
       <span v-if="detail" class="ds-stats">
@@ -1597,6 +1653,30 @@ watch(activeDatasetId, () => {
       </template>
     </el-dialog>
 
+    <el-dialog v-model="demoDlg" title="示例数据（软件自动生成）" width="600px" align-center append-to-body>
+      <p class="ds-demo-tip">
+        五个示例数据集各含 5 类场景，由后端 OpenCV 自动绘制：训练数据与使用示例的测试样本同源；
+        已存在且完整的数据集会自动跳过，删除后可在此恢复。训练一次即可支撑该类型全部 5 个示例。
+      </p>
+      <div v-for="d in (demoCatalog && demoCatalog.datasets) || []" :key="d.key" class="ds-demo-row">
+        <span class="ds-demo-name">{{ d.name }}</span>
+        <span class="ds-task-badge" :class="'t-' + d.task">{{ TASK_LABEL[d.task] || d.task }}</span>
+        <span class="ds-demo-stat" :class="{ ok: d.complete }">
+          {{ d.exists ? (d.complete ? `${d.imageCount}/${d.count} 已就绪` : `${d.imageCount}/${d.count} 不完整`) : `${d.count} 张待生成` }}
+        </span>
+        <span class="ds-demo-model">{{ d.modelName }}</span>
+      </div>
+      <div v-if="demoProgress && demoProgress.running" class="ds-demo-progress">
+        <el-progress :percentage="demoProgress.percent || 0" :stroke-width="10" />
+        <p class="ds-demo-stage">{{ demoProgress.stage }}（{{ demoProgress.done }}/{{ demoProgress.total }}）</p>
+      </div>
+      <template #footer>
+        <el-button size="small" @click="demoDlg = false">关闭</el-button>
+        <el-button size="small" :disabled="demoGenLoading" @click="generateDemoData(false)">生成缺失项</el-button>
+        <el-button size="small" type="warning" plain :loading="demoGenLoading" @click="generateDemoData(true)">全部重新生成</el-button>
+      </template>
+    </el-dialog>
+
     <TrainDialog
       v-model="trainDlg"
       :dataset="detail"
@@ -1788,4 +1868,18 @@ watch(activeDatasetId, () => {
 .ds-task-opt .nm { font-size: 12px; color: #e8eaf0; }
 .ds-task-opt .desc { font-size: 11px; color: #8b93a3; }
 .ds-create-tip { font-size: 11px; color: #6f7889; line-height: 1.6; }
+
+/* 示例数据弹窗 */
+.ds-demo-tip { margin: 0 0 10px; font-size: 12px; color: #8b93a3; line-height: 1.65; }
+.ds-demo-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 6px 8px; border-radius: 6px; background: #171b23; border: 1px solid #232936;
+  margin-bottom: 6px;
+}
+.ds-demo-name { font-size: 12px; color: #e8eaf0; font-weight: 600; }
+.ds-demo-stat { font-size: 11px; color: #f5a524; }
+.ds-demo-stat.ok { color: #3ddc97; }
+.ds-demo-model { font-size: 10.5px; color: #6f7889; margin-left: auto; }
+.ds-demo-progress { margin-top: 10px; }
+.ds-demo-stage { margin: 8px 0 0; font-size: 11.5px; color: #aeb6c6; }
 </style>

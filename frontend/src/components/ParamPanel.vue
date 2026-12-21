@@ -464,7 +464,8 @@ const LABELS = {
   colorFilter: '颜色过滤', judgeColor: '判定颜色',
   model: '模型', classes: '类别计数', class: '分类', expected: '期望类别',
   area: '面积 px²', areaRatio: '面积占比', maxAreaRatio: '最大面积占比', totalArea: '总面积 px²',
-  angle: '角度 °', kpts: '关键点', kptNames: '关键点名称'
+  angle: '角度 °', kpts: '关键点', kptNames: '关键点名称',
+  ccx: '质心 X', ccy: '质心 Y'
 }
 const ORDER = ['count', 'best', 'judgeValue', 'judgeReason', 'topScore', 'matched', 'total', 'coverage',
   'widthMM', 'pitchMeanMM', 'pitchRangeMM', 'sequence', 'expected', 'match',

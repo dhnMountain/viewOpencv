@@ -1,5 +1,6 @@
 #include "engine/ops.h"
 #include "engine/dataset_store.h"
+#include "engine/demo_gen.h"
 #include "http_server.h"
 #include "plane_calib.h"
 #include "session.h"
@@ -47,6 +48,13 @@ int main(int argc, char** argv) {
     ops::ContourModelStore::instance().init((dataRoot / "models" / "contour").string());
     ops::YoloModelStore::instance().init((dataRoot / "models" / "yolo").string());
     ops::DatasetStore::instance().init((dataRoot / "datasets").string());
+    demo::DemoGen::instance().init(dataRoot.string());
+    // 首次启动 / 缺失时后台自动补齐五类示例数据集（不阻塞启动；幂等）
+    {
+        std::string demoErr;
+        if (!demo::DemoGen::instance().startEnsure({}, false, demoErr) && !demoErr.empty())
+            std::cout << "[demo] " << demoErr << std::endl;
+    }
     CalibrationStore::instance().init((dataRoot / "calib").string());
     plane_calib::PlaneCalibStore::instance().init(
         (dataRoot / "calib" / "plane").string());

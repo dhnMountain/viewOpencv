@@ -181,8 +181,10 @@ const hitItems = computed(() => {
       detail = `最高 ${Number(s.best).toFixed(2)}`
       if (['yolo_detect', 'yolo_seg', 'yolo_pose', 'yolo_obb'].includes(n.op) && s.count !== undefined) detail = `${s.count} 处 · ` + detail
       if (n.op === 'yolo_seg' && s.maxAreaRatio !== undefined) detail += ` · 占比 ${(s.maxAreaRatio * 100).toFixed(1)}%`
+      if (n.op === 'yolo_seg' && s.boxes && s.boxes[0] && s.boxes[0].angle !== undefined) detail += ` · 角度 ${Number(s.boxes[0].angle).toFixed(1)}°`
       if (n.op === 'yolo_pose' && s.angle !== undefined) detail += ` · 角度 ${Number(s.angle).toFixed(1)}°`
       if (n.op === 'yolo_obb' && s.boxes && s.boxes[0] && s.boxes[0].angle !== undefined) detail += ` · ${Number(s.boxes[0].angle).toFixed(0)}°`
+      if (n.op === 'yolo_detect' && s.boxes && s.boxes[0]) detail += ` · #1 (${s.boxes[0].cx},${s.boxes[0].cy})`
       const cov = s.items && s.items[0] && s.items[0].coverage
       if (cov !== undefined) detail += ` · 覆盖 ${Math.round(cov * 100)}%`
     }

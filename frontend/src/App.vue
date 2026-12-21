@@ -419,15 +419,15 @@ const colorPresenceDemo = (key, name, roi, hsv, sampleKey = 'colorpresence-multi
 // 五种 YOLO 训练类型元数据：示例弹窗、示例生成提示与方案命名共用，确保每个示例都标清对应训练类型。
 const TRAIN_TASK_ORDER = ['detect', 'classify', 'segment', 'pose', 'obb']
 const TRAIN_TASK_META = {
-  detect:   { label: '目标检测',   tag: '检测',   dataset: '示例·缺陷检测',
+  detect:   { label: '目标检测',   tag: '检测',   dataset: '示例·表面缺陷',   modelName: '示例·表面缺陷 v1',
               tip: '矩形框标注 · 定位 / 计数 / 缺陷' },
-  classify: { label: '整图分类',   tag: '分类',   dataset: '示例·正反面分类',
+  classify: { label: '整图分类',   tag: '分类',   dataset: '示例·外观分类',   modelName: '示例·外观分类 v1',
               tip: '整图选类别 · 正反面 / OK-NG' },
-  segment:  { label: '实例分割',   tag: '分割',   dataset: '示例·划痕分割',
+  segment:  { label: '实例分割',   tag: '分割',   dataset: '示例·缺陷分割',   modelName: '示例·缺陷分割 v1',
               tip: '多边形标注 · 掩膜面积占比' },
-  pose:     { label: '姿态关键点', tag: '姿态',   dataset: '示例·拨杆姿态',
+  pose:     { label: '姿态关键点', tag: '姿态',   dataset: '示例·机构姿态',   modelName: '示例·机构姿态 v1',
               tip: '框 + 关键点 · 角度 / 位姿' },
-  obb:      { label: '旋转框 OBB', tag: '旋转框', dataset: '示例·斜放工件',
+  obb:      { label: '旋转框 OBB', tag: '旋转框', dataset: '示例·旋转框定位', modelName: '示例·旋转框定位 v1',
               tip: '带角度旋转框 · 斜放工件定位' }
 }
 function taskMeta(task) { return TRAIN_TASK_META[task] || TRAIN_TASK_META.detect }
@@ -972,38 +972,6 @@ const DEMO_SCHEMES = [
     params: { win: 11, threshold: 0.5, heatmap: true, overlay: true } },
   { key: 'hash',       name: '图像哈希',   op: 'img_hash',
     params: { method: 'phash', maxDist: 12 } },
-  // ---- YOLO 训练类型示例（五类各至少一个；模型见 data/models/yolo，可由 tools/seed_demo_datasets.py 生成示例数据集后应用内训练）----
-  // needsYoloModel + modelTask 标明该示例对应的训练类型；desc 用于示例弹窗说明。
-  { key: 'scratch', sampleKey: 'scratch', name: '划痕检测', op: 'yolo_detect',
-    noGray: true, noTemplate: true, needsYoloModel: true, modelTask: 'detect', modelMatch: 'industrial',
-    desc: '矩形框定位划痕与工件 · 有划痕即 NG',
-    hint: '目标检测示例：命中数 > 0 即判 NG；模型 industrial_v1',
-    params: { conf: 0.25, iou: 0.25, imgsz: 448, maxCount: 20, classFilter: 'scratch', draw: true, drawCenter: false } },
-  { key: 'workpiece', sampleKey: 'workpiece', name: '工件定位', op: 'yolo_detect',
-    noGray: true, noTemplate: true, needsYoloModel: true, modelTask: 'detect', modelMatch: 'industrial',
-    desc: '多工件定位、编号与中心坐标',
-    hint: '目标检测示例：输出编号与中心坐标（boxes 含 cx/cy），可接测量或机器人',
-    params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 50, classFilter: 'workpiece', draw: true, drawCenter: true } },
-  { key: 'frontback', sampleKey: 'frontback', name: '正反面识别', op: 'yolo_cls',
-    noGray: true, noTemplate: true, needsYoloModel: true, modelTask: 'classify', modelMatch: 'frontback',
-    desc: '整图判定正面 / 反面',
-    hint: '整图分类示例：正面图应判定「正面」；数据源换成 ex-frontback-back.png 可验证「反面」',
-    params: { expected: '正面', minConf: 0.5, draw: true } },
-  { key: 'scratchseg', sampleKey: 'scratch', name: '划痕分割', op: 'yolo_seg',
-    noGray: true, noTemplate: true, needsYoloModel: true, modelTask: 'segment', modelMatch: 'demoseg|划痕分割',
-    desc: '划痕轮廓、掩膜面积与最大占比',
-    hint: '实例分割示例：输出掩膜面积与最大占比；模型 示例·划痕分割 v1',
-    params: { conf: 0.3, iou: 0.3, imgsz: 448, maxCount: 20, classFilter: '', maskThresh: 0.5, minArea: 0, draw: true } },
-  { key: 'pose', sampleKey: 'pose', name: '拨杆角度', op: 'yolo_pose',
-    noGray: true, noTemplate: true, needsYoloModel: true, modelTask: 'pose', modelMatch: 'demopose|拨杆',
-    desc: '轴心 / 杆端 / 基准点 + 拨杆角度',
-    hint: '姿态关键点示例：输出轴心/杆端/基准点与拨杆角度；模型 示例·拨杆姿态 v1',
-    params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 20, classFilter: '', kptConf: 0.5, draw: true } },
-  { key: 'obb', sampleKey: 'obb', name: '斜放工件', op: 'yolo_obb',
-    noGray: true, noTemplate: true, needsYoloModel: true, modelTask: 'obb', modelMatch: 'demoobb|斜放',
-    desc: '斜放工件旋转框 cx/cy/w/h/angle',
-    hint: '旋转框示例：输出带角度的旋转框（cx/cy/w/h/angle）；模型 示例·斜放工件 v1',
-    params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 50, classFilter: '', draw: true } },
   { key: 'indmatch', sampleKey: 'indmatch', name: '工业件匹配', op: 'template_match',
     params: { method: 'ccoeff', threshold: 0.6, maxCount: 5, scaleMin: 0.8, scaleMax: 1.2, scaleSteps: 9, draw: true } },
   // 视频示例放在最后：生成耗时较长，选中后显示实时进度。
@@ -1016,44 +984,286 @@ const DEMO_SCHEMES = [
               draw: true, drawCenter: false, drawAngle: true, drawIndex: true } }
 ]
 
-const DEFAULT_DEMO = DEMO_SCHEMES.find(d => !d.backendVideo) || DEMO_SCHEMES[0]
 let demoLoading = false          // 防重入
 const demoDialog = ref(false)    // 选择匹配类型的弹窗
-const demoChoice = ref(DEFAULT_DEMO.key)   // 图片示例优先
+const demoChoice = ref('det-scratch')      // 当前选中的示例
+const demoType = ref('detect')   // 弹窗左侧选中的训练类型；'classic' = 传统 / 视频示例
 
-// 示例模型就绪状态：打开弹窗时查询模型库，按训练类型 + 名称/ID 匹配，卡片上直接标出「模型就绪 / 待训练」。
+// ---- YOLO 训练类型示例（五类 × 5 = 25 个；数据集与测试样本由后端 /api/demo/* 自动生成）----
+// 数据集与示例模型命名见 TRAIN_TASK_META（示例·xxx / 示例·xxx v1），旧示例模型通过 modelMatch 兜底兼容。
+const YOLO_OP = { detect: 'yolo_detect', classify: 'yolo_cls', segment: 'yolo_seg', pose: 'yolo_pose', obb: 'yolo_obb' }
+const yoloDemo = o => ({ noGray: true, noTemplate: true, needsYoloModel: true, op: YOLO_OP[o.task], ...o })
+const YOLO_DEMOS = [
+  // 目标检测 detect —— 示例·表面缺陷（划痕 / 污渍 / 凹坑 / 裂纹 / 工件）
+  yoloDemo({ key: 'det-scratch', task: 'detect', name: '划痕检测', sceneKey: 'det-scratch',
+    desc: '金属板划痕检出即 NG', chips: ['位置', '编号', '判定'],
+    modelName: '示例·表面缺陷 v1', modelMatch: '示例·表面缺陷|industrial',
+    params: { conf: 0.25, iou: 0.25, imgsz: 448, maxCount: 50, classFilter: '划痕',
+              draw: true, drawCenter: true, drawIndex: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'count', op: 'between', low: 1, high: 99, draw: true } }],
+    hint: '目标检测 · 划痕：命中数 > 0 判 NG；中心坐标 / 序号可开关' }),
+  yoloDemo({ key: 'det-stain', task: 'detect', name: '污渍检测', sceneKey: 'det-stain',
+    desc: '油污斑块检出即 NG', chips: ['位置', '编号', '判定'],
+    modelName: '示例·表面缺陷 v1', modelMatch: '示例·表面缺陷|industrial',
+    params: { conf: 0.25, iou: 0.3, imgsz: 448, maxCount: 50, classFilter: '污渍',
+              draw: true, drawCenter: true, drawIndex: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'count', op: 'between', low: 1, high: 99, draw: true } }],
+    hint: '目标检测 · 污渍：命中数 > 0 判 NG' }),
+  yoloDemo({ key: 'det-dent', task: 'detect', name: '凹坑检测', sceneKey: 'det-dent',
+    desc: '圆形凹坑检出即 NG', chips: ['位置', '编号', '判定'],
+    modelName: '示例·表面缺陷 v1', modelMatch: '示例·表面缺陷|industrial',
+    params: { conf: 0.25, iou: 0.3, imgsz: 448, maxCount: 50, classFilter: '凹坑',
+              draw: true, drawCenter: true, drawIndex: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'count', op: 'between', low: 1, high: 99, draw: true } }],
+    hint: '目标检测 · 凹坑：命中数 > 0 判 NG' }),
+  yoloDemo({ key: 'det-crack', task: 'detect', name: '裂纹检测', sceneKey: 'det-crack',
+    desc: '锯齿裂纹检出即 NG', chips: ['位置', '编号', '判定'],
+    modelName: '示例·表面缺陷 v1', modelMatch: '示例·表面缺陷|industrial',
+    params: { conf: 0.25, iou: 0.3, imgsz: 448, maxCount: 50, classFilter: '裂纹',
+              draw: true, drawCenter: true, drawIndex: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'count', op: 'between', low: 1, high: 99, draw: true } }],
+    hint: '目标检测 · 裂纹：命中数 > 0 判 NG' }),
+  yoloDemo({ key: 'det-workpiece', task: 'detect', name: '工件定位', sceneKey: 'det-workpiece',
+    desc: '4 个工件定位、编号与中心坐标', chips: ['位置', '编号', '判定'],
+    modelName: '示例·表面缺陷 v1', modelMatch: '示例·表面缺陷|industrial',
+    params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 50, classFilter: '工件',
+              draw: true, drawCenter: true, drawIndex: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'count', op: 'expectedCount', low: 4, draw: true } }],
+    hint: '目标检测 · 工件定位：数量应为 4；输出编号与 cx/cy 可接测量或机器人' }),
+  // 整图分类 classify —— 示例·外观分类（正面 / 反面 / 划伤 / 污渍 / 缺角）
+  yoloDemo({ key: 'cls-front', task: 'classify', name: '正反面·正面', sceneKey: 'cls-front',
+    desc: '整图判定「正面」', chips: ['概率条', '判定'],
+    modelName: '示例·外观分类 v1', modelMatch: '示例·外观分类|frontback',
+    params: { expected: '正面', minConf: 0.5, draw: true, drawProb: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'hit', op: 'equals', low: 1, draw: true } }],
+    hint: '整图分类 · 正面：Top-1 应为「正面」且置信度达标' }),
+  yoloDemo({ key: 'cls-back', task: 'classify', name: '正反面·反面', sceneKey: 'cls-back',
+    desc: '整图判定「反面」', chips: ['概率条', '判定'],
+    modelName: '示例·外观分类 v1', modelMatch: '示例·外观分类|frontback',
+    params: { expected: '反面', minConf: 0.5, draw: true, drawProb: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'hit', op: 'equals', low: 1, draw: true } }],
+    hint: '整图分类 · 反面：Top-1 应为「反面」' }),
+  yoloDemo({ key: 'cls-scratch', task: 'classify', name: '表面划伤分类', sceneKey: 'cls-scratch',
+    desc: '整图判定「划伤」不良', chips: ['概率条', '判定'],
+    modelName: '示例·外观分类 v1', modelMatch: '示例·外观分类|frontback',
+    params: { expected: '划伤', minConf: 0.5, draw: true, drawProb: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'hit', op: 'equals', low: 1, draw: true } }],
+    hint: '整图分类 · 划伤：Top-1 应为「划伤」' }),
+  yoloDemo({ key: 'cls-stain', task: 'classify', name: '表面污渍分类', sceneKey: 'cls-stain',
+    desc: '整图判定「污渍」不良', chips: ['概率条', '判定'],
+    modelName: '示例·外观分类 v1', modelMatch: '示例·外观分类|frontback',
+    params: { expected: '污渍', minConf: 0.5, draw: true, drawProb: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'hit', op: 'equals', low: 1, draw: true } }],
+    hint: '整图分类 · 污渍：Top-1 应为「污渍」' }),
+  yoloDemo({ key: 'cls-chip', task: 'classify', name: '缺角不良分类', sceneKey: 'cls-chip',
+    desc: '整图判定「缺角」不良', chips: ['概率条', '判定'],
+    modelName: '示例·外观分类 v1', modelMatch: '示例·外观分类|frontback',
+    params: { expected: '缺角', minConf: 0.5, draw: true, drawProb: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'hit', op: 'equals', low: 1, draw: true } }],
+    hint: '整图分类 · 缺角：Top-1 应为「缺角」' }),
+  // 实例分割 segment —— 示例·缺陷分割（划痕 / 污渍 / 凹坑 / 裂纹 / 缺口）
+  yoloDemo({ key: 'seg-scratch', task: 'segment', name: '划痕分割', sceneKey: 'seg-scratch',
+    desc: '划痕掩膜、面积与主轴角度', chips: ['质心', '角度', '判定'],
+    modelName: '示例·缺陷分割 v1', modelMatch: '示例·缺陷分割|demoseg|划痕分割',
+    params: { conf: 0.3, iou: 0.3, imgsz: 448, maxCount: 20, classFilter: '划痕',
+              maskThresh: 0.5, minArea: 0, draw: true, drawCenter: true, drawAngle: true, drawIndex: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'count', op: 'between', low: 1, high: 99, draw: true } }],
+    hint: '实例分割 · 划痕：输出掩膜面积 / 质心 / 主轴角度' }),
+  yoloDemo({ key: 'seg-stain', task: 'segment', name: '污渍分割', sceneKey: 'seg-stain',
+    desc: '污渍轮廓与面积占比', chips: ['质心', '角度', '判定'],
+    modelName: '示例·缺陷分割 v1', modelMatch: '示例·缺陷分割|demoseg|划痕分割',
+    params: { conf: 0.3, iou: 0.3, imgsz: 448, maxCount: 20, classFilter: '污渍',
+              maskThresh: 0.5, minArea: 0, draw: true, drawCenter: true, drawAngle: true, drawIndex: false },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'count', op: 'between', low: 1, high: 99, draw: true } }],
+    hint: '实例分割 · 污渍：输出掩膜面积与占比' }),
+  yoloDemo({ key: 'seg-dent', task: 'segment', name: '凹坑分割', sceneKey: 'seg-dent',
+    desc: '凹坑掩膜与面积', chips: ['质心', '角度', '判定'],
+    modelName: '示例·缺陷分割 v1', modelMatch: '示例·缺陷分割|demoseg|划痕分割',
+    params: { conf: 0.3, iou: 0.3, imgsz: 448, maxCount: 20, classFilter: '凹坑',
+              maskThresh: 0.5, minArea: 0, draw: true, drawCenter: true, drawAngle: true, drawIndex: false },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'count', op: 'between', low: 1, high: 99, draw: true } }],
+    hint: '实例分割 · 凹坑：输出掩膜面积与占比' }),
+  yoloDemo({ key: 'seg-crack', task: 'segment', name: '裂纹分割', sceneKey: 'seg-crack',
+    desc: '裂纹掩膜与主轴角度', chips: ['质心', '角度', '判定'],
+    modelName: '示例·缺陷分割 v1', modelMatch: '示例·缺陷分割|demoseg|划痕分割',
+    params: { conf: 0.3, iou: 0.3, imgsz: 448, maxCount: 20, classFilter: '裂纹',
+              maskThresh: 0.5, minArea: 0, draw: true, drawCenter: true, drawAngle: true, drawIndex: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'count', op: 'between', low: 1, high: 99, draw: true } }],
+    hint: '实例分割 · 裂纹：输出掩膜 / 主轴角度' }),
+  yoloDemo({ key: 'seg-chip', task: 'segment', name: '缺口分割', sceneKey: 'seg-chip',
+    desc: '边缘缺口掩膜与面积', chips: ['质心', '角度', '判定'],
+    modelName: '示例·缺陷分割 v1', modelMatch: '示例·缺陷分割|demoseg|划痕分割',
+    params: { conf: 0.3, iou: 0.3, imgsz: 448, maxCount: 20, classFilter: '缺口',
+              maskThresh: 0.5, minArea: 0, draw: true, drawCenter: true, drawAngle: true, drawIndex: false },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'count', op: 'between', low: 1, high: 99, draw: true } }],
+    hint: '实例分割 · 缺口：输出掩膜面积与占比' }),
+  // 姿态关键点 pose —— 示例·机构姿态（拨杆 / 指针 / 旋钮 / 夹爪 / 连杆；关键点：轴心/杆端/基准点）
+  yoloDemo({ key: 'pose-lever', task: 'pose', name: '拨杆角度', sceneKey: 'pose-lever',
+    desc: '轴心 / 杆端 / 基准点，拨杆角度约 28°', chips: ['坐标', '角度', '判定'],
+    modelName: '示例·机构姿态 v1', modelMatch: '示例·机构姿态|demopose|拨杆',
+    params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 20, classFilter: '拨杆',
+              kptConf: 0.5, draw: true, drawCenter: true, drawAngle: true, drawIndex: false },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'angle', op: 'between', low: 13, high: 43, draw: true } }],
+    hint: '姿态关键点 · 拨杆：角度应在 13~43°（真值 28°，允差 ±15°）' }),
+  yoloDemo({ key: 'pose-gauge', task: 'pose', name: '指针角度', sceneKey: 'pose-gauge',
+    desc: '表盘指针角度约 35°', chips: ['坐标', '角度', '判定'],
+    modelName: '示例·机构姿态 v1', modelMatch: '示例·机构姿态|demopose|拨杆',
+    params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 20, classFilter: '指针',
+              kptConf: 0.5, draw: true, drawCenter: true, drawAngle: true, drawIndex: false },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'angle', op: 'between', low: 20, high: 50, draw: true } }],
+    hint: '姿态关键点 · 指针：角度应在 20~50°（真值 35°，允差 ±15°）' }),
+  yoloDemo({ key: 'pose-knob', task: 'pose', name: '旋钮档位', sceneKey: 'pose-knob',
+    desc: '旋钮指示角度约 45°', chips: ['坐标', '角度', '判定'],
+    modelName: '示例·机构姿态 v1', modelMatch: '示例·机构姿态|demopose|拨杆',
+    params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 20, classFilter: '旋钮',
+              kptConf: 0.5, draw: true, drawCenter: true, drawAngle: true, drawIndex: false },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'angle', op: 'between', low: 20, high: 70, draw: true } }],
+    hint: '姿态关键点 · 旋钮：角度应在 20~70°（真值 45°，允差 ±25°，指示线短、角度误差偏大）' }),
+  yoloDemo({ key: 'pose-gripper', task: 'pose', name: '夹爪开合', sceneKey: 'pose-gripper',
+    desc: '夹爪单边张角约 30°', chips: ['坐标', '角度', '判定'],
+    modelName: '示例·机构姿态 v1', modelMatch: '示例·机构姿态|demopose|拨杆',
+    params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 20, classFilter: '夹爪',
+              kptConf: 0.5, draw: true, drawCenter: true, drawAngle: true, drawIndex: false },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'angle', op: 'between', low: 15, high: 45, draw: true } }],
+    hint: '姿态关键点 · 夹爪：张角应在 15~45°（真值 30°，允差 ±15°）' }),
+  yoloDemo({ key: 'pose-link', task: 'pose', name: '连杆摆角', sceneKey: 'pose-link',
+    desc: '连杆摆角约 42°', chips: ['坐标', '角度', '判定'],
+    modelName: '示例·机构姿态 v1', modelMatch: '示例·机构姿态|demopose|拨杆',
+    params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 20, classFilter: '连杆',
+              kptConf: 0.5, draw: true, drawCenter: true, drawAngle: true, drawIndex: false },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'angle', op: 'between', low: 27, high: 57, draw: true } }],
+    hint: '姿态关键点 · 连杆：摆角应在 27~57°（真值 42°，允差 ±15°）' }),
+  // 旋转框 obb —— 示例·旋转框定位（长条 / 板件 / 标签 / 连接器 / 包装盒）
+  yoloDemo({ key: 'obb-bar', task: 'obb', name: '斜放长条', sceneKey: 'obb-bar',
+    desc: '4 根斜放长条的旋转框与角度', chips: ['位置', '角度', '编号', '判定'],
+    modelName: '示例·旋转框定位 v1', modelMatch: '示例·旋转框定位|demoobb|斜放',
+    params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 50, classFilter: '长条',
+              draw: true, drawCenter: true, drawAngle: true, drawIndex: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'count', op: 'between', low: 1, high: 99, draw: true } }],
+    hint: '旋转框 · 长条：输出 cx/cy/w/h/angle' }),
+  yoloDemo({ key: 'obb-plate', task: 'obb', name: '斜放板件', sceneKey: 'obb-plate',
+    desc: '斜放板件定位与角度', chips: ['位置', '角度', '判定'],
+    modelName: '示例·旋转框定位 v1', modelMatch: '示例·旋转框定位|demoobb|斜放',
+    params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 50, classFilter: '板件',
+              draw: true, drawCenter: true, drawAngle: true, drawIndex: false },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'count', op: 'between', low: 1, high: 99, draw: true } }],
+    hint: '旋转框 · 板件：输出带角度旋转框' }),
+  yoloDemo({ key: 'obb-label', task: 'obb', name: '斜放标签', sceneKey: 'obb-label',
+    desc: '斜放标签角度检测', chips: ['位置', '角度', '判定'],
+    modelName: '示例·旋转框定位 v1', modelMatch: '示例·旋转框定位|demoobb|斜放',
+    params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 50, classFilter: '标签',
+              draw: true, drawCenter: true, drawAngle: true, drawIndex: false },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'count', op: 'between', low: 1, high: 99, draw: true } }],
+    hint: '旋转框 · 标签：输出带角度旋转框' }),
+  yoloDemo({ key: 'obb-connector', task: 'obb', name: '斜放连接器', sceneKey: 'obb-connector',
+    desc: '5 个连接器计数与角度', chips: ['位置', '角度', '编号', '判定'],
+    modelName: '示例·旋转框定位 v1', modelMatch: '示例·旋转框定位|demoobb|斜放',
+    params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 50, classFilter: '连接器',
+              draw: true, drawCenter: true, drawAngle: true, drawIndex: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'count', op: 'expectedCount', low: 5, draw: true } }],
+    hint: '旋转框 · 连接器：数量应为 5' }),
+  yoloDemo({ key: 'obb-mixed', task: 'obb', name: '斜放工件混检', sceneKey: 'obb-mixed',
+    desc: '五类工件混合检测（各 1 个）', chips: ['位置', '角度', '编号', '判定'],
+    modelName: '示例·旋转框定位 v1', modelMatch: '示例·旋转框定位|demoobb|斜放',
+    params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 50, classFilter: '',
+              draw: true, drawCenter: true, drawAngle: true, drawIndex: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'count', op: 'between', low: 4, high: 6, draw: true } }],
+    hint: '旋转框 · 混检：五类各 1 个，按类别计数' })
+]
+
+// 示例模型与示例数据集状态：打开弹窗时查询，卡片 / 类型行上直接标出「就绪 / 待训练」。
 const demoModels = ref([])
+const demoCatalog = ref(null)
 function findDemoModel(d) {
   if (!d || !d.needsYoloModel) return null
-  const want = d.modelTask || 'detect'
+  const want = d.task || d.modelTask || 'detect'
   const re = d.modelMatch ? new RegExp(d.modelMatch, 'i') : null
-  return demoModels.value.find(m => (m.task || 'detect') === want &&
-    (!re || re.test(m.id || '') || re.test(m.name || ''))) || null
+  const list = demoModels.value.filter(m => (m.task || 'detect') === want)
+  // 优先精确匹配示例模型名（示例·xxx v1），其次按正则兜底旧模型
+  if (d.modelName) {
+    const exact = list.find(m => m.name === d.modelName || m.id === d.modelName)
+    if (exact) return exact
+  }
+  if (re) return list.find(m => re.test(m.id || '') || re.test(m.name || '')) || null
+  return null
 }
 async function refreshDemoModels() {
   try { demoModels.value = await api.get('/api/ai/models') } catch (e) { /* 后端未就绪时保留空列表 */ }
 }
-// 五类训练类型 → 示例（每类至少一个示例，顺序：检测 → 分类 → 分割 → 姿态 → 旋转框）
+async function refreshDemoCatalog() {
+  try { demoCatalog.value = await api.get('/api/demo/catalog') } catch (e) { demoCatalog.value = null }
+}
+function catalogDataset(task) {
+  const c = demoCatalog.value
+  if (!c || !Array.isArray(c.datasets)) return null
+  return c.datasets.find(x => x.task === task) || null
+}
+// 五类训练类型 → 5 个示例（顺序：检测 → 分类 → 分割 → 姿态 → 旋转框）
 const demoTaskGroups = computed(() => TRAIN_TASK_ORDER.map(task => ({
   task, ...taskMeta(task),
-  items: DEMO_SCHEMES.filter(d => d.needsYoloModel && (d.modelTask || 'detect') === task)
-})).filter(g => g.items.length))
-const demoClassic = computed(() => DEMO_SCHEMES.filter(d => !d.needsYoloModel && !d.backendVideo))
+  items: YOLO_DEMOS.filter(d => d.task === task)
+})))
+const demoTypeItems = computed(() => {
+  const g = demoTaskGroups.value.find(x => x.task === demoType.value)
+  return g ? g.items : []
+})
+const demoClassic = computed(() => DEMO_SCHEMES.filter(d => !d.backendVideo))
 const demoVideos = computed(() => DEMO_SCHEMES.filter(d => d.backendVideo))
-const demoSelected = computed(() => DEMO_SCHEMES.find(d => d.key === demoChoice.value) || null)
+const demoSelected = computed(() =>
+  YOLO_DEMOS.find(d => d.key === demoChoice.value) ||
+  DEMO_SCHEMES.find(d => d.key === demoChoice.value) || null)
 const demoSelectedModel = computed(() => findDemoModel(demoSelected.value))
-const demoMissingModel = computed(() => !!(demoSelected.value && demoSelected.value.needsYoloModel && !demoSelectedModel.value))
+const demoMissingModel = computed(() => !!(demoSelected.value && demoSelected.value.task && !demoSelectedModel.value))
 function demoTaskLabel(d) {
-  return d && d.needsYoloModel ? taskMeta(d.modelTask || 'detect').label : ''
+  return d && d.task ? taskMeta(d.task).label : ''
 }
+function demoTypeDatasetReady(task) {
+  const ds = catalogDataset(task)
+  return !!(ds && ds.complete)
+}
+function demoTypeDatasetText(task) {
+  const ds = catalogDataset(task)
+  if (!ds || !ds.exists) return '数据集未生成'
+  return ds.complete ? '数据集就绪' : '数据集不完整'
+}
+function demoTypeModelReady(task) {
+  return YOLO_DEMOS.some(d => d.task === task && findDemoModel(d))
+}
+// 幂等生成缺失的示例数据集并等待完成（通常几秒）
+async function ensureDemoDataset(task) {
+  await refreshDemoCatalog()
+  if (demoTypeDatasetReady(task)) return true
+  try {
+    await api.post('/api/demo/datasets', { tasks: [task], force: false })
+  } catch (e) { /* 已在生成中时忽略，继续轮询进度 */ }
+  for (let i = 0; i < 240; ++i) {
+    await new Promise(r => setTimeout(r, 500))
+    try {
+      const p = await api.get('/api/demo/datasets/progress')
+      if (p && p.error) {
+        ElMessage.warning('示例数据生成失败: ' + p.error)
+        return false
+      }
+      if (p && !p.running) break
+    } catch (e) { /* 忽略轮询失败 */ }
+  }
+  await refreshDemoCatalog()
+  return demoTypeDatasetReady(task)
+}
+const dsWorkspaceRef = ref(null)
 function goTrainForDemo() {
   const d = demoSelected.value
   demoDialog.value = false
   if (!d) return
-  const meta = taskMeta(d.modelTask || 'detect')
+  const meta = taskMeta(d.task)
   workspaceMode.value = 'dataset'
-  ElMessage({ type: 'info', duration: 8000, showClose: true,
-    message: `请选择数据集「${meta.dataset}」训练${meta.label}模型；训练完成后回到「方案」页重新点「生成示例」` })
+  nextTick(() => {
+    if (dsWorkspaceRef.value && dsWorkspaceRef.value.selectByName) {
+      dsWorkspaceRef.value.selectByName(meta.dataset)
+    }
+  })
+  ElMessage({ type: 'info', duration: 9000, showClose: true,
+    message: `已选中数据集「${meta.dataset}」；建议模型名「${meta.modelName}」，训练完成后回「方案」页生成示例` })
 }
 const schemeOptions = computed(() => schemes.value.map(s => ({ id: s.id, name: s.name })))
 
@@ -1118,17 +1328,20 @@ function finishVideoGenProgress(ok) {
   }
 }
 
-function openDemoDialog() {
-  // 优先定位到第一个「模型已就绪」的训练类型示例，方便直接生成；否则回到默认图片示例
-  const readyDemo = DEMO_SCHEMES.find(d => d.needsYoloModel && findDemoModel(d))
-  demoChoice.value = readyDemo ? readyDemo.key : DEFAULT_DEMO.key
+async function openDemoDialog() {
+  // 先取模型与示例数据集状态再开弹窗，避免打开后二次渲染（类型行/卡片状态稳定后再交互）
+  await refreshDemoModels()
+  await refreshDemoCatalog()
+  // 优先定位到第一个「模型已就绪」的训练类型示例；否则回到默认示例
+  const readyDemo = YOLO_DEMOS.find(d => findDemoModel(d))
+  if (readyDemo) {
+    demoChoice.value = readyDemo.key
+    demoType.value = readyDemo.task
+  } else {
+    demoChoice.value = 'det-scratch'
+    demoType.value = 'detect'
+  }
   demoDialog.value = true
-  refreshDemoModels().then(() => {
-    if (!readyDemo) {
-      const firstReady = DEMO_SCHEMES.find(d => d.needsYoloModel && findDemoModel(d))
-      if (firstReady && demoChoice.value === DEFAULT_DEMO.key) demoChoice.value = firstReady.key
-    }
-  })
 }
 function confirmDemo() {
   demoDialog.value = false
@@ -1157,7 +1370,8 @@ async function registerSampleTemplate(key) {
 async function generateDemo(key) {
   if (demoLoading) return
   demoLoading = true
-  const d = DEMO_SCHEMES.find(x => x.key === key) || DEMO_SCHEMES[0]
+  const yd = YOLO_DEMOS.find(x => x.key === key)
+  const d = yd || DEMO_SCHEMES.find(x => x.key === key) || DEMO_SCHEMES[0]
   const isVideoDemo = !!d.backendVideo
   if (isVideoDemo) {
     genProgressApi.value = d.videoProgressApi || '/api/examples/contour-motion/progress'
@@ -1168,8 +1382,32 @@ async function generateDemo(key) {
     let sourceName = ''
     let videoAsset = ''
     let yoloModelId = ''
-    if (d.needsYoloModel) {
-      // 统一按训练类型 + 模型名称/ID 匹配示例模型，与示例弹窗的「模型就绪」状态保持一致
+    if (yd) {
+      // 1) 示例数据集（缺失时自动生成，通常几秒；幂等）
+      const dsOk = await ensureDemoDataset(d.task)
+      if (!dsOk) {
+        ElMessage.warning(`示例数据集「${taskMeta(d.task).dataset}」未就绪，无法生成示例`)
+        return
+      }
+      // 2) 匹配示例模型（与弹窗「模型就绪」状态一致）
+      await refreshDemoModels()
+      const hit = findDemoModel(d)
+      if (!hit) {
+        const meta = taskMeta(d.task)
+        ElMessage.warning(`未找到「${meta.label}」示例模型（建议模型名「${meta.modelName}」）：请到「标注训练」页用数据集「${meta.dataset}」训练`)
+        return
+      }
+      yoloModelId = hit.id
+      // 3) 自动生成测试场景（后端 OpenCV 绘制，缓存到 data/demo/scenes）
+      const resp = await fetch(`/api/demo/scene/${d.sceneKey}`)
+      if (!resp.ok) throw new Error(`示例场景生成失败: ${d.sceneKey}`)
+      const blob = await resp.blob()
+      const fname = `${d.sceneKey}.png`
+      await api.upload('/api/source/upload?name=' + fname, blob)
+      await refreshSources()
+      sourceName = fname
+    } else if (d.needsYoloModel) {
+      // 兼容旧示例：按训练类型 + 名称/ID 匹配
       try { demoModels.value = await api.get('/api/ai/models') } catch (e) { /* 用上次缓存 */ }
       const hit = findDemoModel(d)
       if (!hit) {
@@ -1189,7 +1427,7 @@ async function generateDemo(key) {
       videoGenStage.value = '视频已生成，正在加载…'
       await refreshTemplates()
       await refreshSources()
-    } else {
+    } else if (!yd) {
       const scene = `/samples/ex-${sampleKey}-scene.png`
       const blob = await fetch(scene).then(r => {
         if (!r.ok) throw new Error(`场景图缺失: ${sampleKey}`)
@@ -1391,6 +1629,8 @@ onMounted(async () => {
     ElMessage.error('样本库加载失败: ' + err.message)
   }
   refreshDemoModels()
+  refreshDemoCatalog()
+  window.addEventListener('vn:models-changed', refreshDemoModels)
   try {
     await loadSource()
   } catch (err) {
@@ -1415,6 +1655,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   if (pollTimer) clearInterval(pollTimer)
   if (autoSaveTimer) clearTimeout(autoSaveTimer)
+  window.removeEventListener('vn:models-changed', refreshDemoModels)
 })
 </script>
 
@@ -1549,7 +1790,7 @@ onBeforeUnmount(() => {
           <ParamPanel />
         </div>
       </aside>
-      <DatasetWorkspace v-if="workspaceMode === 'dataset'" @use-model="onUseTrainedModel" />
+      <DatasetWorkspace ref="dsWorkspaceRef" v-if="workspaceMode === 'dataset'" @use-model="onUseTrainedModel" />
     </div>
 
     <VideoBar v-show="workspaceMode === 'flow'" />
@@ -1582,67 +1823,92 @@ onBeforeUnmount(() => {
       </div>
     </footer>
 
-    <el-dialog v-model="demoDialog" title="生成示例方案" width="720px" align-center>
-      <p class="demo-tip">五种 YOLO 训练类型各有对应示例：选择后按训练类型自动匹配已训练模型（未就绪时会提示先去「标注训练」）。方案和模板均可编辑或删除，删除后再次生成即可恢复。</p>
-      <el-radio-group v-model="demoChoice" class="demo-body">
-        <div class="demo-section-hd demo-section-hd-top">
-          <span class="demo-section-title">YOLO 训练类型示例</span>
-          <span class="demo-section-sub">每种训练类型至少一个示例 · 自动匹配同类型模型</span>
-        </div>
-        <div v-for="g in demoTaskGroups" :key="g.task" class="demo-type-row">
-          <div class="demo-type-label" :class="'t-' + g.task">
-            <div class="demo-type-name">{{ g.label }}<code>{{ g.task }}</code></div>
-            <div class="demo-type-tip">{{ g.tip }}</div>
+    <el-dialog v-model="demoDialog" title="生成示例方案" width="780px" align-center>
+      <p class="demo-tip">五种 YOLO 训练类型各配 5 个示例，训练数据集与测试样本由软件自动生成；选择后按训练类型匹配模型（未就绪时先去「标注训练」训练）。方案均可编辑或删除，删除后再次生成即可恢复。</p>
+      <div class="demo-two-pane">
+        <div class="demo-types">
+          <div
+            v-for="g in demoTaskGroups"
+            :key="g.task"
+            class="demo-type-item"
+            :class="{ on: demoType === g.task }"
+            @click="demoType = g.task"
+          >
+            <div class="demo-type-head">
+              <span class="demo-type-name" :class="'t-' + g.task">{{ g.label }}</span>
+              <code>{{ g.task }}</code>
+            </div>
+            <div class="demo-type-sub">
+              <span class="demo-dot" :class="demoTypeDatasetReady(g.task) ? 'ok' : 'warn'"></span>
+              <span>{{ demoTypeDatasetText(g.task) }}</span>
+              <span class="demo-dot" :class="demoTypeModelReady(g.task) ? 'ok' : 'warn'"></span>
+              <span>{{ demoTypeModelReady(g.task) ? '模型就绪' : '模型待训练' }}</span>
+            </div>
           </div>
-          <div class="demo-type-items">
-            <el-radio
-              v-for="d in g.items"
-              :key="d.key"
-              :value="d.key"
-              border
-              class="demo-card"
-              :class="{ 'model-missing': !findDemoModel(d) }"
-            >
-              <div class="demo-card-hd">
+          <div class="demo-type-item demo-classic-entry" :class="{ on: demoType === 'classic' }" @click="demoType = 'classic'">
+            <div class="demo-type-head">
+              <span class="demo-type-name t-classic">传统 / 视频示例</span>
+            </div>
+            <div class="demo-type-sub"><span>模板匹配 · 定位测量 · 读码 · 视频</span></div>
+          </div>
+        </div>
+        <div class="demo-items">
+          <template v-if="demoType !== 'classic'">
+            <el-radio-group v-model="demoChoice" class="demo-items-grid">
+              <el-radio
+                v-for="d in demoTypeItems"
+                :key="d.key"
+                :value="d.key"
+                border
+                class="demo-card"
+                :class="{ 'model-missing': !findDemoModel(d) }"
+              >
+                <div class="demo-card-hd">
+                  <span class="demo-name">{{ d.name }}</span>
+                  <span class="demo-chip" :class="findDemoModel(d) ? 'ok' : 'warn'">
+                    {{ findDemoModel(d) ? '模型就绪' : '模型待训练' }}
+                  </span>
+                </div>
+                <div class="demo-card-sub">
+                  <span class="demo-desc">{{ d.desc }}</span>
+                </div>
+                <div class="demo-card-chips">
+                  <span v-for="c in (d.chips || [])" :key="c" class="demo-feat">{{ c }}</span>
+                </div>
+              </el-radio>
+            </el-radio-group>
+            <div v-if="!demoTypeDatasetReady(demoType)" class="demo-dataset-tip">
+              示例数据集{{ demoTypeDatasetText(demoType) }}：生成时会自动补齐；模型需先到「标注训练」训练
+            </div>
+          </template>
+          <template v-else>
+            <div class="demo-section-hd demo-section-hd-top">
+              <span class="demo-section-title">传统视觉示例</span>
+              <span class="demo-section-sub">模板匹配 / 定位测量 / 识别读码 / 图像质量</span>
+            </div>
+            <el-radio-group v-model="demoChoice" class="demo-classic-grid">
+              <el-radio v-for="d in demoClassic" :key="d.key" :value="d.key" border>
                 <span class="demo-name">{{ d.name }}</span>
-                <span class="demo-chip" :class="findDemoModel(d) ? 'ok' : 'warn'">
-                  {{ findDemoModel(d) ? '模型就绪' : '模型待训练' }}
-                </span>
-              </div>
-              <div class="demo-card-sub">
-                <span class="demo-desc">{{ d.desc }}</span>
                 <code>{{ d.op }}</code>
-              </div>
-            </el-radio>
-          </div>
+              </el-radio>
+            </el-radio-group>
+            <div class="demo-section-hd">
+              <span class="demo-section-title">视频示例</span>
+              <span class="demo-section-sub">生成约 4 秒 · 实时进度</span>
+            </div>
+            <el-radio-group v-model="demoChoice" class="demo-classic-grid">
+              <el-radio v-for="d in demoVideos" :key="d.key" :value="d.key" border>
+                <span class="demo-name">{{ d.name }}</span>
+                <code>{{ d.op }}</code>
+              </el-radio>
+            </el-radio-group>
+          </template>
         </div>
-
-        <div class="demo-section-hd">
-          <span class="demo-section-title">传统视觉示例</span>
-          <span class="demo-section-sub">模板匹配 / 定位测量 / 识别读码 / 图像质量</span>
-        </div>
-        <div class="demo-classic-grid">
-          <el-radio v-for="d in demoClassic" :key="d.key" :value="d.key" border>
-            <span class="demo-name">{{ d.name }}</span>
-            <code>{{ d.op }}</code>
-          </el-radio>
-        </div>
-
-        <div class="demo-section-hd">
-          <span class="demo-section-title">视频示例</span>
-          <span class="demo-section-sub">生成约 4 秒 · 实时进度</span>
-        </div>
-        <div class="demo-classic-grid">
-          <el-radio v-for="d in demoVideos" :key="d.key" :value="d.key" border>
-            <span class="demo-name">{{ d.name }}</span>
-            <code>{{ d.op }}</code>
-          </el-radio>
-        </div>
-      </el-radio-group>
+      </div>
       <template #footer>
         <div class="demo-footer">
           <span class="demo-footer-hint">
-            <template v-if="demoSelected && demoSelected.needsYoloModel">
+            <template v-if="demoSelected && demoSelected.task">
               <template v-if="demoMissingModel">所选示例需要「{{ demoTaskLabel(demoSelected) }}」模型，尚未训练</template>
               <template v-else>将使用「{{ demoTaskLabel(demoSelected) }}」模型：{{ demoSelectedModel.name || demoSelectedModel.id }}</template>
             </template>

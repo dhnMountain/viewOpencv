@@ -7,6 +7,7 @@
 #include "feature_motion.h"
 #include "engine/ops.h"
 #include "engine/dataset_store.h"
+#include "engine/demo_gen.h"
 #include "plane_calib.h"
 #include "probe.h"
 #include "system.h"
@@ -1417,6 +1418,53 @@ http::response<http::string_body> Server::route(const http::request<http::string
             }
             stats["asset"] = asset;
             return makeJson({{"ok", true}, {"stats", stats}});
+        }
+
+        // ---- 示例资产自动生成（五类示例数据集 + 25 个测试场景）----
+        if (path == "/api/demo/catalog" && method == http::verb::get) {
+            return makeJson(demo::DemoGen::instance().catalog());
+        }
+        if (path == "/api/demo/datasets/progress" && method == http::verb::get) {
+            return makeJson(demo::DemoGen::instance().progressJson());
+        }
+        if (path == "/api/demo/datasets" && method == http::verb::post) {
+            json body = json::object();
+            try {
+                if (!req.body().empty()) body = json::parse(req.body());
+            } catch (...) { /* 空 body / 非 JSON 时使用默认参数 */ }
+            std::vector<std::string> tasks;
+            if (body.contains("tasks") && body["tasks"].is_array()) {
+                for (const auto& t : body["tasks"])
+                    if (t.is_string()) tasks.push_back(t.get<std::string>());
+            }
+            const bool force = body.value("force", false);
+            std::string derr;
+            if (!demo::DemoGen::instance().startEnsure(tasks, force, derr)) {
+                return makeJson({{"ok", false}, {"error", derr}}, 409);
+            }
+            return makeJson({{"ok", true}, {"started", true},
+                             {"progress", demo::DemoGen::instance().progressJson()}});
+        }
+        if (path.rfind("/api/demo/scene/", 0) == 0 && method == http::verb::get) {
+            std::string key = path.substr(std::string("/api/demo/scene/").size());
+            bool truthOnly = false;
+            if (key.size() > 6 && key.compare(key.size() - 6, 6, "/truth") == 0) {
+                truthOnly = true;
+                key.resize(key.size() - 6);
+            }
+            std::string bytes, derr;
+            json truth;
+            const bool refresh = queryValue(query, "refresh") == "1";
+            if (!demo::DemoGen::instance().scenePng(key, refresh, bytes, truth, derr)) {
+                return makeJson({{"ok", false}, {"error", derr}}, 404);
+            }
+            if (truthOnly) return makeJson(truth);
+            http::response<http::string_body> res{http::status::ok, 11};
+            res.set(http::field::content_type, "image/png");
+            res.set("Cache-Control", "no-store");
+            res.body() = std::move(bytes);
+            res.keep_alive(false);
+            return res;
         }
 
         // ---- 标注数据集（data/datasets/）----
