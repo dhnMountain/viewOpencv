@@ -1096,11 +1096,16 @@ watch(activeDatasetId, () => {
       <el-select
         :model-value="activeDatasetId"
         size="small"
-        style="width: 180px"
+        style="width: 236px"
         placeholder="选择数据集"
         @change="onDatasetSelect"
       >
-        <el-option v-for="d in datasets" :key="d.id" :label="d.name" :value="d.id" />
+        <el-option
+          v-for="d in datasets"
+          :key="d.id"
+          :label="`${d.name} · ${TASK_LABEL[d.task || 'detect']}`"
+          :value="d.id"
+        />
       </el-select>
       <el-button size="small" :icon="Plus" @click="openCreate">新建</el-button>
       <el-tooltip content="删除当前数据集（含图片与标注）" placement="bottom" :show-after="400">

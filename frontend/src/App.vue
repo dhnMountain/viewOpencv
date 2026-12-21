@@ -416,6 +416,22 @@ const colorPresenceDemo = (key, name, roi, hsv, sampleKey = 'colorpresence-multi
             op: 'equals', low: 1, draw: true } }]
 })
 
+// 五种 YOLO 训练类型元数据：示例弹窗、示例生成提示与方案命名共用，确保每个示例都标清对应训练类型。
+const TRAIN_TASK_ORDER = ['detect', 'classify', 'segment', 'pose', 'obb']
+const TRAIN_TASK_META = {
+  detect:   { label: '目标检测',   tag: '检测',   dataset: '示例·缺陷检测',
+              tip: '矩形框标注 · 定位 / 计数 / 缺陷' },
+  classify: { label: '整图分类',   tag: '分类',   dataset: '示例·正反面分类',
+              tip: '整图选类别 · 正反面 / OK-NG' },
+  segment:  { label: '实例分割',   tag: '分割',   dataset: '示例·划痕分割',
+              tip: '多边形标注 · 掩膜面积占比' },
+  pose:     { label: '姿态关键点', tag: '姿态',   dataset: '示例·拨杆姿态',
+              tip: '框 + 关键点 · 角度 / 位姿' },
+  obb:      { label: '旋转框 OBB', tag: '旋转框', dataset: '示例·斜放工件',
+              tip: '带角度旋转框 · 斜放工件定位' }
+}
+function taskMeta(task) { return TRAIN_TASK_META[task] || TRAIN_TASK_META.detect }
+
 const DEMO_SCHEMES = [
   { key: 'template',   name: '模板匹配',   op: 'template_match',
     params: { method: 'ccoeff', threshold: 0.6, maxCount: 5, scaleMin: 0.8, scaleMax: 1.2, scaleSteps: 9, draw: true } },
@@ -956,34 +972,40 @@ const DEMO_SCHEMES = [
     params: { win: 11, threshold: 0.5, heatmap: true, overlay: true } },
   { key: 'hash',       name: '图像哈希',   op: 'img_hash',
     params: { method: 'phash', maxDist: 12 } },
-  // ---- 工业示例（YOLO11n 合成数据训练；模型见 data/models/yolo，先跑 gen_industrial_dataset + train_industrial_yolo）----
+  // ---- YOLO 训练类型示例（五类各至少一个；模型见 data/models/yolo，可由 tools/seed_demo_datasets.py 生成示例数据集后应用内训练）----
+  // needsYoloModel + modelTask 标明该示例对应的训练类型；desc 用于示例弹窗说明。
   { key: 'scratch', sampleKey: 'scratch', name: '划痕检测', op: 'yolo_detect',
     noGray: true, noTemplate: true, needsYoloModel: true, modelTask: 'detect', modelMatch: 'industrial',
-    hint: '金属板划痕检测：命中数 > 0 即判 NG；模型 industrial_v1',
+    desc: '矩形框定位划痕与工件 · 有划痕即 NG',
+    hint: '目标检测示例：命中数 > 0 即判 NG；模型 industrial_v1',
     params: { conf: 0.25, iou: 0.25, imgsz: 448, maxCount: 20, classFilter: 'scratch', draw: true, drawCenter: false } },
-  { key: 'frontback', sampleKey: 'frontback', name: '正反面识别', op: 'yolo_cls',
-    noGray: true, noTemplate: true, needsYoloModel: true, modelTask: 'classify', modelMatch: 'frontback',
-    hint: '正面图应判定「正面」；数据源换成 ex-frontback-back.png 可验证「反面」',
-    params: { expected: '正面', minConf: 0.5, draw: true } },
   { key: 'workpiece', sampleKey: 'workpiece', name: '工件定位', op: 'yolo_detect',
     noGray: true, noTemplate: true, needsYoloModel: true, modelTask: 'detect', modelMatch: 'industrial',
-    hint: '传送带工件定位：输出编号与中心坐标（boxes 含 cx/cy），可接测量或机器人',
+    desc: '多工件定位、编号与中心坐标',
+    hint: '目标检测示例：输出编号与中心坐标（boxes 含 cx/cy），可接测量或机器人',
     params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 50, classFilter: 'workpiece', draw: true, drawCenter: true } },
-  { key: 'indmatch', sampleKey: 'indmatch', name: '工业件匹配', op: 'template_match',
-    params: { method: 'ccoeff', threshold: 0.6, maxCount: 5, scaleMin: 0.8, scaleMax: 1.2, scaleSteps: 9, draw: true } },
-  // 其余训练类型示例：分割 / 姿态关键点 / 旋转框（各对应一个示例模型）
+  { key: 'frontback', sampleKey: 'frontback', name: '正反面识别', op: 'yolo_cls',
+    noGray: true, noTemplate: true, needsYoloModel: true, modelTask: 'classify', modelMatch: 'frontback',
+    desc: '整图判定正面 / 反面',
+    hint: '整图分类示例：正面图应判定「正面」；数据源换成 ex-frontback-back.png 可验证「反面」',
+    params: { expected: '正面', minConf: 0.5, draw: true } },
   { key: 'scratchseg', sampleKey: 'scratch', name: '划痕分割', op: 'yolo_seg',
     noGray: true, noTemplate: true, needsYoloModel: true, modelTask: 'segment', modelMatch: 'demoseg|划痕分割',
+    desc: '划痕轮廓、掩膜面积与最大占比',
     hint: '实例分割示例：输出掩膜面积与最大占比；模型 示例·划痕分割 v1',
     params: { conf: 0.3, iou: 0.3, imgsz: 448, maxCount: 20, classFilter: '', maskThresh: 0.5, minArea: 0, draw: true } },
-  { key: 'pose', sampleKey: 'pose', name: '拨杆角度·姿态关键点', op: 'yolo_pose',
+  { key: 'pose', sampleKey: 'pose', name: '拨杆角度', op: 'yolo_pose',
     noGray: true, noTemplate: true, needsYoloModel: true, modelTask: 'pose', modelMatch: 'demopose|拨杆',
+    desc: '轴心 / 杆端 / 基准点 + 拨杆角度',
     hint: '姿态关键点示例：输出轴心/杆端/基准点与拨杆角度；模型 示例·拨杆姿态 v1',
     params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 20, classFilter: '', kptConf: 0.5, draw: true } },
-  { key: 'obb', sampleKey: 'obb', name: '斜放工件·旋转框', op: 'yolo_obb',
+  { key: 'obb', sampleKey: 'obb', name: '斜放工件', op: 'yolo_obb',
     noGray: true, noTemplate: true, needsYoloModel: true, modelTask: 'obb', modelMatch: 'demoobb|斜放',
+    desc: '斜放工件旋转框 cx/cy/w/h/angle',
     hint: '旋转框示例：输出带角度的旋转框（cx/cy/w/h/angle）；模型 示例·斜放工件 v1',
     params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 50, classFilter: '', draw: true } },
+  { key: 'indmatch', sampleKey: 'indmatch', name: '工业件匹配', op: 'template_match',
+    params: { method: 'ccoeff', threshold: 0.6, maxCount: 5, scaleMin: 0.8, scaleMax: 1.2, scaleSteps: 9, draw: true } },
   // 视频示例放在最后：生成耗时较长，选中后显示实时进度。
   { key: 'contour_video', sampleKey: 'contour1280center', backendVideo: true,
     name: '轮廓匹配（运动视频）', op: 'contour_match',
@@ -998,6 +1020,41 @@ const DEFAULT_DEMO = DEMO_SCHEMES.find(d => !d.backendVideo) || DEMO_SCHEMES[0]
 let demoLoading = false          // 防重入
 const demoDialog = ref(false)    // 选择匹配类型的弹窗
 const demoChoice = ref(DEFAULT_DEMO.key)   // 图片示例优先
+
+// 示例模型就绪状态：打开弹窗时查询模型库，按训练类型 + 名称/ID 匹配，卡片上直接标出「模型就绪 / 待训练」。
+const demoModels = ref([])
+function findDemoModel(d) {
+  if (!d || !d.needsYoloModel) return null
+  const want = d.modelTask || 'detect'
+  const re = d.modelMatch ? new RegExp(d.modelMatch, 'i') : null
+  return demoModels.value.find(m => (m.task || 'detect') === want &&
+    (!re || re.test(m.id || '') || re.test(m.name || ''))) || null
+}
+async function refreshDemoModels() {
+  try { demoModels.value = await api.get('/api/ai/models') } catch (e) { /* 后端未就绪时保留空列表 */ }
+}
+// 五类训练类型 → 示例（每类至少一个示例，顺序：检测 → 分类 → 分割 → 姿态 → 旋转框）
+const demoTaskGroups = computed(() => TRAIN_TASK_ORDER.map(task => ({
+  task, ...taskMeta(task),
+  items: DEMO_SCHEMES.filter(d => d.needsYoloModel && (d.modelTask || 'detect') === task)
+})).filter(g => g.items.length))
+const demoClassic = computed(() => DEMO_SCHEMES.filter(d => !d.needsYoloModel && !d.backendVideo))
+const demoVideos = computed(() => DEMO_SCHEMES.filter(d => d.backendVideo))
+const demoSelected = computed(() => DEMO_SCHEMES.find(d => d.key === demoChoice.value) || null)
+const demoSelectedModel = computed(() => findDemoModel(demoSelected.value))
+const demoMissingModel = computed(() => !!(demoSelected.value && demoSelected.value.needsYoloModel && !demoSelectedModel.value))
+function demoTaskLabel(d) {
+  return d && d.needsYoloModel ? taskMeta(d.modelTask || 'detect').label : ''
+}
+function goTrainForDemo() {
+  const d = demoSelected.value
+  demoDialog.value = false
+  if (!d) return
+  const meta = taskMeta(d.modelTask || 'detect')
+  workspaceMode.value = 'dataset'
+  ElMessage({ type: 'info', duration: 8000, showClose: true,
+    message: `请选择数据集「${meta.dataset}」训练${meta.label}模型；训练完成后回到「方案」页重新点「生成示例」` })
+}
 const schemeOptions = computed(() => schemes.value.map(s => ({ id: s.id, name: s.name })))
 
 // 右侧图标条：每个处理节点一个图标按钮（点击开/关实时悬浮窗）
@@ -1062,8 +1119,16 @@ function finishVideoGenProgress(ok) {
 }
 
 function openDemoDialog() {
-  demoChoice.value = DEFAULT_DEMO.key
+  // 优先定位到第一个「模型已就绪」的训练类型示例，方便直接生成；否则回到默认图片示例
+  const readyDemo = DEMO_SCHEMES.find(d => d.needsYoloModel && findDemoModel(d))
+  demoChoice.value = readyDemo ? readyDemo.key : DEFAULT_DEMO.key
   demoDialog.value = true
+  refreshDemoModels().then(() => {
+    if (!readyDemo) {
+      const firstReady = DEMO_SCHEMES.find(d => d.needsYoloModel && findDemoModel(d))
+      if (firstReady && demoChoice.value === DEFAULT_DEMO.key) demoChoice.value = firstReady.key
+    }
+  })
 }
 function confirmDemo() {
   demoDialog.value = false
@@ -1104,19 +1169,15 @@ async function generateDemo(key) {
     let videoAsset = ''
     let yoloModelId = ''
     if (d.needsYoloModel) {
-      const wantTask = d.modelTask || 'detect'
-      const models = await api.get('/api/ai/models')
-      let list = (models || []).filter(m => (m.task || 'detect') === wantTask)
-      if (d.modelMatch) {
-        const re = new RegExp(d.modelMatch, 'i')
-        list = list.filter(m => re.test(m.id || '') || re.test(m.name || ''))
-      }
-      if (!list.length) {
-        const nameMap = { detect: '检测', classify: '分类', segment: '分割', pose: '姿态', obb: '旋转框' }
-        ElMessage.warning(`未找到${nameMap[wantTask] || wantTask}示例模型；请先在标注训练页用对应示例数据集训练模型`)
+      // 统一按训练类型 + 模型名称/ID 匹配示例模型，与示例弹窗的「模型就绪」状态保持一致
+      try { demoModels.value = await api.get('/api/ai/models') } catch (e) { /* 用上次缓存 */ }
+      const hit = findDemoModel(d)
+      if (!hit) {
+        const meta = taskMeta(d.modelTask || 'detect')
+        ElMessage.warning(`未找到「${meta.label}」示例模型：请先到「标注训练」页用数据集「${meta.dataset}」训练${meta.label}模型`)
         return
       }
-      yoloModelId = list[0].id
+      yoloModelId = hit.id
     }
     if (d.backendVideo) {
       // 由后端实时绘制 100 帧并编码 MP4；模板也由同一次绘制生成，
@@ -1181,7 +1242,7 @@ async function generateDemo(key) {
     activeId.value = s.id
     persist()
     canvasApi.loadGraph(graph)
-    ElMessage.success(`已生成「${name}」，可自由编辑`)
+    ElMessage.success(`已生成「${name}」${d.needsYoloModel ? `（${demoTaskLabel(d)}）` : ''}，可自由编辑`)
     if (d.hint) {
       ElMessage({ message: d.hint, type: 'info', duration: 8000, showClose: true })
     }
@@ -1264,7 +1325,7 @@ async function onUseTrainedModel(payload) {
         position: { x: 500, y: 210 }
       }
     }
-    const kind = { classify: '分类', segment: '分割', pose: '姿态', obb: '旋转框' }[task] || '检测'
+    const kind = taskMeta(task).tag
     const graph = {
       nodes: [
         { id: 's1', type: 'source', name: fname, position: { x: 60, y: 268 } },
@@ -1329,6 +1390,7 @@ onMounted(async () => {
   } catch (err) {
     ElMessage.error('样本库加载失败: ' + err.message)
   }
+  refreshDemoModels()
   try {
     await loadSource()
   } catch (err) {
@@ -1371,7 +1433,7 @@ onBeforeUnmount(() => {
       <span class="tb-sep"></span>
 
       <div class="scheme-bar" v-show="workspaceMode === 'flow'">
-        <el-tooltip content="选择一个匹配类型，自动生成示例方案（可编辑、不可删除）" placement="bottom" :show-after="400">
+        <el-tooltip content="选择匹配类型，自动生成示例方案（可编辑、可删除，删除后可重新生成）" placement="bottom" :show-after="400">
           <el-button size="small" type="primary" plain :icon="Aim" :loading="demoLoading" @click="openDemoDialog">
             生成示例
           </el-button>
@@ -1520,22 +1582,75 @@ onBeforeUnmount(() => {
       </div>
     </footer>
 
-    <el-dialog v-model="demoDialog" title="选择匹配类型" width="520px" align-center>
-      <p class="demo-tip">图片示例优先展示；选择视频示例后，后端会实时绘制并编码 MP4，生成过程显示进度条。方案和模板都可自由编辑或删除，删除后再次生成即可恢复。</p>
-      <el-radio-group v-model="demoChoice" class="demo-grid">
-        <template v-for="d in DEMO_SCHEMES" :key="d.key">
-          <div v-if="d.backendVideo" class="demo-divider">
-            视频示例 <span>生成约 4 秒 · 显示实时进度</span>
+    <el-dialog v-model="demoDialog" title="生成示例方案" width="720px" align-center>
+      <p class="demo-tip">五种 YOLO 训练类型各有对应示例：选择后按训练类型自动匹配已训练模型（未就绪时会提示先去「标注训练」）。方案和模板均可编辑或删除，删除后再次生成即可恢复。</p>
+      <el-radio-group v-model="demoChoice" class="demo-body">
+        <div class="demo-section-hd demo-section-hd-top">
+          <span class="demo-section-title">YOLO 训练类型示例</span>
+          <span class="demo-section-sub">每种训练类型至少一个示例 · 自动匹配同类型模型</span>
+        </div>
+        <div v-for="g in demoTaskGroups" :key="g.task" class="demo-type-row">
+          <div class="demo-type-label" :class="'t-' + g.task">
+            <div class="demo-type-name">{{ g.label }}<code>{{ g.task }}</code></div>
+            <div class="demo-type-tip">{{ g.tip }}</div>
           </div>
-          <el-radio :value="d.key" border>
+          <div class="demo-type-items">
+            <el-radio
+              v-for="d in g.items"
+              :key="d.key"
+              :value="d.key"
+              border
+              class="demo-card"
+              :class="{ 'model-missing': !findDemoModel(d) }"
+            >
+              <div class="demo-card-hd">
+                <span class="demo-name">{{ d.name }}</span>
+                <span class="demo-chip" :class="findDemoModel(d) ? 'ok' : 'warn'">
+                  {{ findDemoModel(d) ? '模型就绪' : '模型待训练' }}
+                </span>
+              </div>
+              <div class="demo-card-sub">
+                <span class="demo-desc">{{ d.desc }}</span>
+                <code>{{ d.op }}</code>
+              </div>
+            </el-radio>
+          </div>
+        </div>
+
+        <div class="demo-section-hd">
+          <span class="demo-section-title">传统视觉示例</span>
+          <span class="demo-section-sub">模板匹配 / 定位测量 / 识别读码 / 图像质量</span>
+        </div>
+        <div class="demo-classic-grid">
+          <el-radio v-for="d in demoClassic" :key="d.key" :value="d.key" border>
             <span class="demo-name">{{ d.name }}</span>
             <code>{{ d.op }}</code>
           </el-radio>
-        </template>
+        </div>
+
+        <div class="demo-section-hd">
+          <span class="demo-section-title">视频示例</span>
+          <span class="demo-section-sub">生成约 4 秒 · 实时进度</span>
+        </div>
+        <div class="demo-classic-grid">
+          <el-radio v-for="d in demoVideos" :key="d.key" :value="d.key" border>
+            <span class="demo-name">{{ d.name }}</span>
+            <code>{{ d.op }}</code>
+          </el-radio>
+        </div>
       </el-radio-group>
       <template #footer>
-        <el-button @click="demoDialog = false">取消</el-button>
-        <el-button type="primary" :loading="demoLoading" @click="confirmDemo">生成</el-button>
+        <div class="demo-footer">
+          <span class="demo-footer-hint">
+            <template v-if="demoSelected && demoSelected.needsYoloModel">
+              <template v-if="demoMissingModel">所选示例需要「{{ demoTaskLabel(demoSelected) }}」模型，尚未训练</template>
+              <template v-else>将使用「{{ demoTaskLabel(demoSelected) }}」模型：{{ demoSelectedModel.name || demoSelectedModel.id }}</template>
+            </template>
+          </span>
+          <el-button v-if="demoMissingModel" type="warning" plain @click="goTrainForDemo">去标注训练</el-button>
+          <el-button @click="demoDialog = false">取消</el-button>
+          <el-button type="primary" :loading="demoLoading" :disabled="demoMissingModel" @click="confirmDemo">生成</el-button>
+        </div>
       </template>
     </el-dialog>
 
