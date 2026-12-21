@@ -184,6 +184,7 @@ const hitItems = computed(() => {
       if (cov !== undefined) detail += ` · 覆盖 ${Math.round(cov * 100)}%`
     }
     else if (s.inliers !== undefined) detail = `内点 ${s.inliers}/${s.matched ?? 0}`
+    else if (s.class !== undefined) detail = `${s.class} · ${(Number(s.confidence || 0) * 100).toFixed(1)}%`
     else if (s.hitRatio !== undefined) detail = `占比 ${(s.hitRatio * 100).toFixed(1)}%`
     else if (s.psnr !== undefined) detail = `${Number(s.psnr).toFixed(1)} dB`
     else if (s.ssim !== undefined) detail = Number(s.ssim).toFixed(4)

@@ -99,6 +99,10 @@ const hitDetail = computed(() => {
         : ''
       return `${s.count} 处${cls ? ' · ' + cls : ''} · 最高 ${f(s.best || 0)} · 置信度`
     }
+    case 'yolo_cls': {
+      if (s.class === undefined) return s.error || ''
+      return `${s.class} · 置信度 ${f(s.confidence || 0)}${s.expected ? ' · 期望 ' + s.expected : ''}`
+    }
     case 'shape_match': return `${s.count} 处 · 最高 ${f(s.best, 3)} · 轮廓相似度`
     case 'backproject': return `占比 ${f((s.hitRatio || 0) * 100, 1)}% · 目标颜色覆盖率`
     case 'compare_hist': return `${f(s.score, 3)} · 直方图相关性`

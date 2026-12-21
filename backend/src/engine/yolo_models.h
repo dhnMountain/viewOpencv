@@ -28,6 +28,7 @@ public:
         std::string task = "detect";
         int imgsz = 640;
         std::vector<std::string> classes;
+        std::vector<std::string> labels;   // 可选显示名（中文），与 classes 一一对应
         std::string path;
     };
 
@@ -66,7 +67,7 @@ public:
             if (!validId(id)) continue;
             Item it = loadItemLocked(id);
             json j = {{"id", it.id}, {"name", it.name}, {"task", it.task},
-                      {"imgsz", it.imgsz}, {"classes", it.classes},
+                      {"imgsz", it.imgsz}, {"classes", it.classes}, {"labels", it.labels},
                       {"classCount", static_cast<int>(it.classes.size())}};
             std::error_code ec2;
             j["size"] = static_cast<long long>(fs::file_size(e.path(), ec2));
@@ -94,7 +95,8 @@ public:
 
     // 上传 ONNX 字节：写 <id>.onnx + <id>.json；classesCsv 为逗号分隔类名（可空）。
     bool add(const std::string& name, const std::string& bytes, int imgsz,
-             const std::string& classesCsv, std::string& err, std::string& idOut) {
+             const std::string& classesCsv, const std::string& task,
+             std::string& err, std::string& idOut) {
         if (bytes.empty()) { err = "模型文件为空"; return false; }
         std::lock_guard<std::mutex> lk(m_);
         if (dir_.empty()) { err = "模型目录未初始化"; return false; }
@@ -114,7 +116,7 @@ public:
         }
         json meta;
         meta["name"] = name.empty() ? id : name;
-        meta["task"] = "detect";
+        meta["task"] = (task == "classify" || task == "class") ? "classify" : "detect";
         meta["imgsz"] = std::clamp(imgsz, 160, 1280);
         meta["classes"] = json::array();
         for (const auto& c : splitCsv(classesCsv)) meta["classes"].push_back(c);
@@ -196,6 +198,11 @@ private:
                 if (j.contains("classes") && j["classes"].is_array()) {
                     for (const auto& c : j["classes"]) {
                         if (c.is_string()) it.classes.push_back(c.get<std::string>());
+                    }
+                }
+                if (j.contains("labels") && j["labels"].is_array()) {
+                    for (const auto& c : j["labels"]) {
+                        if (c.is_string()) it.labels.push_back(c.get<std::string>());
                     }
                 }
             } catch (...) {

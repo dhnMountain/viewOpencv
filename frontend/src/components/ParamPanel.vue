@@ -265,7 +265,8 @@ async function onAiModelFile(e) {
     classes = (value || '').trim()
   } catch (e) { return }
   try {
-    const q = new URLSearchParams({ name: f.name.replace(/\.onnx$/i, ''), classes })
+    const task = node.value && node.value.data && node.value.data.op === 'yolo_cls' ? 'classify' : 'detect'
+    const q = new URLSearchParams({ name: f.name.replace(/\.onnx$/i, ''), classes, task })
     const res = await api.upload(`/api/ai/models?${q}`, f)
     await loadAiModels()
     if (res && res.id) set('aiModel', res.id)
@@ -450,7 +451,7 @@ const LABELS = {
   colorCounts: '分色计数', unknownCount: '未知颜色数',
   colorMode: '颜色模式', colorPreset: '颜色预设',
   colorFilter: '颜色过滤', judgeColor: '判定颜色',
-  model: '模型', classes: '类别计数'
+  model: '模型', classes: '类别计数', class: '分类', expected: '期望类别'
 }
 const ORDER = ['count', 'best', 'judgeValue', 'judgeReason', 'topScore', 'matched', 'total', 'coverage',
   'widthMM', 'pitchMeanMM', 'pitchRangeMM', 'sequence', 'expected', 'match',
@@ -907,7 +908,7 @@ function remove() {
                 <span v-if="selectedAiModel">
                   {{ selectedAiModel.name }} · {{ selectedAiModel.classCount || 0 }} 类 · 输入 {{ selectedAiModel.imgsz }}
                 </span>
-                <span v-else>还没有 YOLO 模型：上传 ONNX，或运行 python tools/fetch_yolo_demo.py 下载示例模型</span>
+                <span v-else>还没有 YOLO 模型：上传 ONNX，或运行 python tools/train_industrial_yolo.py 生成工业示例模型</span>
                 <el-button size="small" text type="primary" @click="pickAiModel">上传 ONNX</el-button>
                 <input ref="aiModelInput" type="file" accept=".onnx" style="display:none" @change="onAiModelFile" />
               </div>

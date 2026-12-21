@@ -44,3 +44,9 @@ Thumbs.db
 .vscode/
 .idea/
 .workbuddy/commit-msg.txt
+
+# YOLO 训练产物与数据集（本地生成，不入库）
+runs/
+data/yolo_runs/
+data/yolo_dataset/
+*.pt

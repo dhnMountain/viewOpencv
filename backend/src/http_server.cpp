@@ -1426,10 +1426,11 @@ http::response<http::string_body> Server::route(const http::request<http::string
         if (path == "/api/ai/models" && method == http::verb::post) {
             const std::string name = queryValue(query, "name");
             const std::string classes = queryValue(query, "classes");
+            const std::string task = queryValue(query, "task");
             const int imgsz = std::atoi(queryValue(query, "imgsz").c_str());
             std::string err, id;
             if (!ops::YoloModelStore::instance().add(name, req.body(), imgsz > 0 ? imgsz : 640,
-                                                     classes, err, id)) {
+                                                     classes, task, err, id)) {
                 return makeJson({{"ok", false}, {"error", err}}, 400);
             }
             return makeJson({{"ok", true}, {"id", id}, {"name", name}});

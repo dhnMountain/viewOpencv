@@ -141,7 +141,7 @@ backend/src/http_server.cpp  # /api/ai/models GET/POST/DELETE
 - `OpNode.vue`：`hitDetail` 加 `case 'yolo_detect': return `${s.count} 处 · 最高 ${f(s.best)} · 置信度``；节点卡片可显示前 1-2 个类别。
 - `PreviewPanel.vue`：命中条已按 `best` 显示（现有逻辑 `s.best → 最高 x.xx`），会自动出现「YOLO 目标检测 命中 最高 0.97」；可加 count 徽标。
 - `opIcons.js`：给 `yolo_detect` 配一个 Element Plus 图标（如 `Aim`/`MagicStick`），分类沿用 `识别`（或新增 `AI` 分类并在 `CATEGORY_ICONS` 补图标）。
-- `App.vue`（可选）：`DEMO_SCHEMES` 里加「YOLO 目标检测示例」，需检查 `/samples/` 是否有可用 onnx——**模型文件不入库**，示例可先只创建节点并提示选模型，或首次运行时从 `tools/fetch_yolo_demo.py` 下载官方 `yolo11n.onnx` 注册。
+- `App.vue`：`DEMO_SCHEMES` 已加入工业示例（见第 9 节）；模型由 `tools/gen_industrial_dataset.py` + `tools/train_industrial_yolo.py` 合成训练后落入 `data/models/yolo/`。
 
 ### 2.6 数据流（端到端）
 
@@ -315,3 +315,21 @@ yolo export model=runs/detect/defect_v1/weights/best.pt \
 - 脚本：`tools/yolo_export.py`（导出 onnx + classes json）、（可选）`tools/yolo_train.md`；
 - 文档：本方案 + 算子参数说明（补进 `docs/vision-operator-workflows.md` 或单独页）；
 - 模型：业务方训练的 `*.onnx`（不提交仓库，走模型库导入）。
+
+
+---
+
+## 9. 已落地工业示例（合成数据版）
+
+> 2026-12-21 实现。运行 `python tools/gen_industrial_dataset.py` 生成数据集与示例图，
+> 再 `python tools/train_industrial_yolo.py` 训练并导出两个 ONNX 模型到 `data/models/yolo/`。
+
+| 示例 | 管线 | 模型/数据 | 判定与输出 |
+|---|---|---|---|
+| 划痕检测 | 数据源 → `yolo_detect` | `industrial_v1`（scratch/workpiece）；金属板拉丝 + 1~3 条随机划痕 | 框 + `划痕×N` + 置信度；`count>0` 即 NG |
+| 正反面识别 | 数据源 → `yolo_cls` | `frontback_v1`（front/back）；正面大圆孔+三角 LOGO，反面双孔+槽 | 输出 `class`、`confidence`；`expected=正面` 匹配为命中 |
+| 工件定位 | 数据源 → `yolo_detect`（`drawCenter`） | `industrial_v1`；传送带 + 3~4 个齿轮工件 | 框 + 编号 + 中心十字；`boxes[]` 含 `cx/cy` 供抓取 |
+| 工业件匹配 | 数据源 → 灰度 → `template_match` | `ex-indmatch-scene/mark.png`，3 个十字定位标记 | 模板匹配定位 3 处，传统算法对照组 |
+
+补充：`yolo_detect` 支持 `drawCenter`（中心/编号）与 `labels` 中文显示名；
+`yolo_cls` 预处理对齐 Ultralytics `classify_transforms`（短边缩放 + 中心裁剪 + RGB/255，当前版本 mean=0、std=1）。

@@ -954,11 +954,21 @@ const DEMO_SCHEMES = [
     params: { win: 11, threshold: 0.5, heatmap: true, overlay: true } },
   { key: 'hash',       name: '图像哈希',   op: 'img_hash',
     params: { method: 'phash', maxDist: 12 } },
-  // YOLO11n 目标检测：模型由模型库自动选择（先运行 tools/fetch_yolo_demo.py 下载示例 ONNX）
-  { key: 'yolo', sampleKey: 'yolo', name: 'YOLO 目标检测', op: 'yolo_detect',
-    noGray: true, noTemplate: true, needsYoloModel: true,
-    hint: 'YOLO11n（COCO 80 类）示例：可替换成自己训练的工业缺陷模型',
-    params: { conf: 0.25, iou: 0.45, imgsz: 640, maxCount: 50, classFilter: '', draw: true } },
+  // ---- 工业示例（YOLO11n 合成数据训练；模型见 data/models/yolo，先跑 gen_industrial_dataset + train_industrial_yolo）----
+  { key: 'scratch', sampleKey: 'scratch', name: '划痕检测', op: 'yolo_detect',
+    noGray: true, noTemplate: true, needsYoloModel: true, modelTask: 'detect', modelMatch: 'industrial',
+    hint: '金属板划痕检测：命中数 > 0 即判 NG；模型 industrial_v1',
+    params: { conf: 0.25, iou: 0.25, imgsz: 448, maxCount: 20, classFilter: 'scratch', draw: true, drawCenter: false } },
+  { key: 'frontback', sampleKey: 'frontback', name: '正反面识别', op: 'yolo_cls',
+    noGray: true, noTemplate: true, needsYoloModel: true, modelTask: 'classify', modelMatch: 'frontback',
+    hint: '正面图应判定「正面」；数据源换成 ex-frontback-back.png 可验证「反面」',
+    params: { expected: '正面', minConf: 0.5, draw: true } },
+  { key: 'workpiece', sampleKey: 'workpiece', name: '工件定位', op: 'yolo_detect',
+    noGray: true, noTemplate: true, needsYoloModel: true, modelTask: 'detect', modelMatch: 'industrial',
+    hint: '传送带工件定位：输出编号与中心坐标（boxes 含 cx/cy），可接测量或机器人',
+    params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 50, classFilter: 'workpiece', draw: true, drawCenter: true } },
+  { key: 'indmatch', sampleKey: 'indmatch', name: '工业件匹配', op: 'template_match',
+    params: { method: 'ccoeff', threshold: 0.6, maxCount: 5, scaleMin: 0.8, scaleMax: 1.2, scaleSteps: 9, draw: true } },
   // 视频示例放在最后：生成耗时较长，选中后显示实时进度。
   { key: 'contour_video', sampleKey: 'contour1280center', backendVideo: true,
     name: '轮廓匹配（运动视频）', op: 'contour_match',
@@ -1079,13 +1089,18 @@ async function generateDemo(key) {
     let videoAsset = ''
     let yoloModelId = ''
     if (d.needsYoloModel) {
+      const wantTask = d.modelTask || 'detect'
       const models = await api.get('/api/ai/models')
-      const list = (models || []).filter(m => (m.task || 'detect') === 'detect')
+      let list = (models || []).filter(m => (m.task || 'detect') === wantTask)
+      if (d.modelMatch) {
+        const re = new RegExp(d.modelMatch, 'i')
+        list = list.filter(m => re.test(m.id || '') || re.test(m.name || ''))
+      }
       if (!list.length) {
-        ElMessage.warning('还没有 YOLO 模型：先运行 tools/fetch_yolo_demo.py 下载示例模型，或在参数面板上传 ONNX')
+        ElMessage.warning(`未找到${wantTask === 'classify' ? '分类' : '检测'}模型；请先运行 python tools/train_industrial_yolo.py 生成示例模型`)
         return
       }
-      yoloModelId = (list.find(m => /yolo11n/i.test(m.name) || /yolo11n/i.test(m.id)) || list[0]).id
+      yoloModelId = list[0].id
     }
     if (d.backendVideo) {
       // 由后端实时绘制 100 帧并编码 MP4；模板也由同一次绘制生成，
