@@ -256,3 +256,38 @@
 | 用户误删示例数据集 / 旧示例静态图移除后引用失效 | 启动 / 按钮可恢复；旧静态 YOLO 图在新示例切换完成后才删除；传统视觉示例图保留 |
 | 模型名称不匹配导致示例一直「待训练」 | 示例数据集训练时预填固定模型名 `示例·xxx v1`；匹配同时支持名称与任务正则兜底 |
 | 清理模型误删用户模型 | 只替换此前由我们创建的示例模型，保留 `mmxwy2u28` 等用户模型；新模型训练成功后再清理旧示例模型 |
+
+---
+
+## 10. 实施状态（2026-12-21 已实现）
+
+**后端**
+- 新增 `backend/src/engine/demo_gen.h`：五类场景渲染器（金属板 / 传送带背景、划痕 / 污渍 / 凹坑 / 裂纹 / 工件、整图分类五类外观、分割掩膜多边形、五类机构姿态、五类旋转工件），确定性随机（seed=hash(key/salt)），同一渲染函数产出训练数据集与测试场景。
+- 数据集自动生成（写入 `DatasetStore`）：示例·表面缺陷 180 / 示例·外观分类 250 / 示例·缺陷分割 150 / 示例·机构姿态 150（K=3：轴心/杆端/基准点）/ 示例·旋转框定位 200，全部 100% 已标注；实测 930 张约 4 秒生成完成。
+- 场景缓存 `data/demo/scenes/<key>.png` + 真值 JSON（数量 / 类别 / 角度 / 关键点），`GET /api/demo/scene/<key>` 即时生成并返回 PNG；`/api/demo/scene/<key>/truth` 供验证。
+- 接口：`GET /api/demo/catalog`、`POST /api/demo/datasets {tasks,force}`（409 表示生成中）、`GET /api/demo/datasets/progress`；`main.cpp` 启动后台幂等补齐（实测缺失→自动生成，完整→跳过）。
+- `.gitignore` 增加 `data/demo/`。
+
+**算子绘制开关（ops_ai.h）**
+- `yolo_detect`：`drawCenter`（十字 + `(cx,cy) wxh`）、`drawIndex`（`#n`）；开启任一开关时按位置排序。
+- `yolo_seg`：新增输出 `ccx/ccy`（掩膜质心）与 `angle`（minAreaRect 长边，归一 (-90,90]）；`drawCenter` 质心 + 面积、`drawAngle` 主轴方向线 + `ang x.x deg`、`drawIndex`。
+- `yolo_pose`：`drawCenter` 关键点坐标 `k:(x,y)`、`drawAngle` 角度弧（`drawAngleArc`）+ 数值、`drawIndex`；角度默认开启。
+- `yolo_obb`：`drawCenter` 中心坐标 + `wxh`、`drawAngle` 宽度方向线 + 26px 角度弧 + 数值、`drawIndex`。
+- `yolo_cls`：新增 `drawProb` Top-2 概率条。
+- 公共辅助：`drawHudText`（黑描边）、`segMaskCenterAngle`、`drawAngleArc`、`dirDegFast`、`normDeg180`。
+- `OpNode` / `PreviewPanel` 命中说明：detect 显示 `#1 (cx,cy)`；seg 显示主轴角度。
+
+**前端**
+- `YOLO_DEMOS` 25 项（五类各 5 个），每项含 sceneKey / modelName / modelMatch（新模型名 + 旧模型兜底）/ params（按需默认打开位置、角度、序号开关）/ chain 判定（数量 / 角度范围 / hit / expectedCount）。
+- 生成示例弹窗改两栏：左侧 5 类 + 传统/视频入口（显示数据集与模型就绪圆点），右侧该类型 5 张卡片（说明 + 功能徽标 + 模型状态）；底部模型提示 + 「去标注训练」（自动预选示例数据集并提示建议模型名）。
+- `generateDemo`：YOLO 示例 = 确保数据集（`ensureDemoDataset` 幂等生成 + 进度轮询）→ 匹配模型 → `fetch /api/demo/scene/<key>` 上传为数据源 → 建图（op/params/chain）。
+- 标注训练页新增「示例数据」按钮 + 弹窗（五个数据集状态、生成缺失项 / 全部重新生成、进度条）；训练完成 `vn:models-changed` 通知方案页刷新；`selectByName` 供示例跳转预选数据集；数据集下拉显示「名称 · 训练类型」。
+- `TrainDialog`：示例数据集默认模型名固定为 `示例·xxx v1`。
+- 删除旧静态 YOLO 示例图 `ex-{scratch,pose,obb,frontback*,workpiece}-*.png`（传统视觉示例图保留）。
+
+**冒烟（旧示例模型兜底验证）**
+- det-scratch（industrial_v1）：3 处 划痕×3，`#1 (204,108)`，判定 3；seg-scratch（mdemoseg1）：3 处，主轴角度 -15.3°；pose-lever（mdemopose1）：旧模型误检 2 处、角度 8.2°（新数据分布与旧模型不一致，待新模型验证）。
+- 弹窗结构：左 6 项（5 类 + 传统/视频）、detect 右侧 5 卡、功能徽标正常。
+
+**待办**
+- 训练 5 个新示例模型（mdemo_det1 / mdemo_cls1 / mdemo_seg1b / mdemo_pose1b / mdemo_obb1b）后逐一验证 25 个示例与绘制开关截图；新环境模拟测试。

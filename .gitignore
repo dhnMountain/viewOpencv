@@ -54,3 +54,6 @@ data/yolo_dataset/
 # 标注数据集与训练中间产物（本地数据，不入库）
 data/datasets/
 data/yolo_work/
+
+# 示例资产（后端自动生成，本地数据不入库）
+data/demo/
