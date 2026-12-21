@@ -1,0 +1,432 @@
+#pragma once
+#include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+using json = nlohmann::json;
+namespace fs = std::filesystem;
+
+namespace ops {
+
+// 标注数据集存储：data/datasets/<id>/
+//   meta.json        { id, name, createdAt }
+//   classes.json     ["划痕", "缺口"]（下标 = 类别索引）
+//   images/<uid>.<ext>
+//   labels/<uid>.json { name, width, height, boxes:[{cls,x,y,w,h}] }（像素坐标）
+// 仅文件读写，无数据库；训练由 Python worker 读取后转 YOLO 格式。
+class DatasetStore {
+public:
+    static DatasetStore& instance() {
+        static DatasetStore s;
+        return s;
+    }
+
+    void init(const std::string& dir) {
+        std::lock_guard<std::mutex> lk(m_);
+        dir_ = dir;
+        std::error_code ec;
+        fs::create_directories(fs::u8path(dir_), ec);
+    }
+
+    static bool validId(const std::string& id) {
+        if (id.empty() || id.size() > 64) return false;
+        for (char c : id) {
+            const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                            (c >= '0' && c <= '9') || c == '_' || c == '-';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    json list() const {
+        std::lock_guard<std::mutex> lk(m_);
+        json arr = json::array();
+        if (dir_.empty()) return arr;
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(fs::u8path(dir_), ec)) {
+            if (ec) break;
+            if (!e.is_directory()) continue;
+            const std::string id = e.path().filename().string();
+            if (!validId(id)) continue;
+            json meta = readJson(pathOf(id, "meta.json"));
+            if (!meta.is_object()) continue;
+            json classes = readJson(pathOf(id, "classes.json"));
+            if (!classes.is_array()) classes = json::array();
+            int imgCount = 0, labeled = 0;
+            for (const auto& item : imageFiles(id)) {
+                ++imgCount;
+                json lb = readJson(pathOf(id, "labels/" + item.first + ".json"));
+                if (lb.is_object() && lb.contains("boxes") && lb["boxes"].is_array() &&
+                    !lb["boxes"].empty()) {
+                    ++labeled;
+                }
+            }
+            arr.push_back({{"id", id},
+                           {"name", meta.value("name", id)},
+                           {"createdAt", meta.value("createdAt", 0LL)},
+                           {"classCount", static_cast<int>(classes.size())},
+                           {"classes", classes},
+                           {"imageCount", imgCount},
+                           {"labeledCount", labeled}});
+        }
+        std::sort(arr.begin(), arr.end(), [](const json& a, const json& b) {
+            return a.value("createdAt", 0LL) > b.value("createdAt", 0LL);
+        });
+        return arr;
+    }
+
+    bool create(const std::string& name, std::string& err, std::string& idOut) {
+        std::lock_guard<std::mutex> lk(m_);
+        if (dir_.empty()) { err = "数据集目录未初始化"; return false; }
+        const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        std::string id = "ds" + std::to_string(ms);
+        int suffix = 1;
+        std::error_code ec;
+        while (fs::exists(fs::u8path(dir_ + "/" + id), ec)) {
+            id = "ds" + std::to_string(ms) + "_" + std::to_string(suffix++);
+        }
+        fs::create_directories(fs::u8path(dir_ + "/" + id + "/images"), ec);
+        fs::create_directories(fs::u8path(dir_ + "/" + id + "/labels"), ec);
+        if (ec) { err = "创建数据集目录失败"; return false; }
+        const std::string disp = name.empty() ? ("数据集 " + id.substr(2)) : name;
+        json meta = {{"id", id}, {"name", disp}, {"createdAt", ms}};
+        writeText(pathOf(id, "meta.json"), meta.dump(2));
+        writeText(pathOf(id, "classes.json"), "[]");
+        idOut = id;
+        return true;
+    }
+
+    bool remove(const std::string& id, std::string& err) {
+        if (!validId(id)) { err = "数据集 id 非法"; return false; }
+        std::lock_guard<std::mutex> lk(m_);
+        std::string p = dir_ + "/" + id;
+        std::error_code ec;
+        if (!fs::exists(fs::u8path(p), ec)) { err = "数据集不存在: " + id; return false; }
+        fs::remove_all(fs::u8path(p), ec);
+        if (ec) { err = "删除数据集失败"; return false; }
+        return true;
+    }
+
+    bool rename(const std::string& id, const std::string& name, std::string& err) {
+        if (!validId(id)) { err = "数据集 id 非法"; return false; }
+        const std::string nm = trim(name);
+        if (nm.empty()) { err = "名称不能为空"; return false; }
+        std::lock_guard<std::mutex> lk(m_);
+        json meta = readJson(pathOf(id, "meta.json"));
+        if (!meta.is_object()) { err = "数据集不存在: " + id; return false; }
+        meta["name"] = nm;
+        return writeText(pathOf(id, "meta.json"), meta.dump(2));
+    }
+
+    json detail(const std::string& id, std::string& err) const {
+        if (!validId(id)) { err = "数据集 id 非法"; return nullptr; }
+        std::lock_guard<std::mutex> lk(m_);
+        json meta = readJson(pathOf(id, "meta.json"));
+        if (!meta.is_object()) { err = "数据集不存在: " + id; return nullptr; }
+        json classes = readJson(pathOf(id, "classes.json"));
+        if (!classes.is_array()) classes = json::array();
+        json images = json::array();
+        for (const auto& item : imageFiles(id)) {
+            const std::string& uid = item.first;
+            json lb = readJson(pathOf(id, "labels/" + uid + ".json"));
+            int boxes = 0;
+            std::string name = uid + item.second;
+            int w = 0, h = 0;
+            if (lb.is_object()) {
+                name = lb.value("name", name);
+                w = lb.value("width", 0);
+                h = lb.value("height", 0);
+                if (lb.contains("boxes") && lb["boxes"].is_array())
+                    boxes = static_cast<int>(lb["boxes"].size());
+            }
+            images.push_back({{"id", uid}, {"name", name}, {"width", w}, {"height", h},
+                              {"boxCount", boxes}});
+        }
+        json out = {{"id", id},
+                    {"name", meta.value("name", id)},
+                    {"createdAt", meta.value("createdAt", 0LL)},
+                    {"classes", classes},
+                    {"images", images}};
+        return out;
+    }
+
+    bool addImage(const std::string& id, const std::string& originalName,
+                  const std::string& bytes, std::string& err, json& imgOut) {
+        if (!validId(id)) { err = "数据集 id 非法"; return false; }
+        if (bytes.empty()) { err = "图片为空"; return false; }
+        std::string ext = extOf(originalName);
+        if (ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".bmp") {
+            err = "仅支持 jpg / png / bmp 图片";
+            return false;
+        }
+        cv::Mat img = cv::imdecode(
+            cv::Mat(1, static_cast<int>(bytes.size()), CV_8U,
+                    const_cast<char*>(bytes.data())),
+            cv::IMREAD_COLOR);
+        if (img.empty()) { err = "图片解码失败"; return false; }
+
+        std::lock_guard<std::mutex> lk(m_);
+        if (!fs::exists(fs::u8path(dir_ + "/" + id + "/meta.json"))) {
+            err = "数据集不存在: " + id;
+            return false;
+        }
+        const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        std::string uid = "i" + std::to_string(ms);
+        int suffix = 0;
+        std::error_code ec;
+        while (imageFileExists(id, uid, ec)) {
+            uid = "i" + std::to_string(ms) + "_" + std::to_string(++suffix);
+        }
+        std::ofstream ofs(fs::u8path(pathOf(id, "images/" + uid + ext)), std::ios::binary);
+        if (!ofs) { err = "图片写入失败"; return false; }
+        ofs.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        if (!ofs) { err = "图片写入失败"; return false; }
+        json label = {{"name", originalName.empty() ? (uid + ext) : originalName},
+                      {"width", img.cols}, {"height", img.rows}, {"boxes", json::array()}};
+        writeText(pathOf(id, "labels/" + uid + ".json"), label.dump(2));
+        imgOut = {{"id", uid},
+                  {"name", label["name"]},
+                  {"width", img.cols},
+                  {"height", img.rows}};
+        return true;
+    }
+
+    bool removeImage(const std::string& id, const std::string& uid, std::string& err) {
+        if (!validId(id) || !validId(uid)) { err = "参数非法"; return false; }
+        std::lock_guard<std::mutex> lk(m_);
+        std::error_code ec;
+        bool removed = false;
+        for (const auto& item : imageFiles(id)) {
+            if (item.first != uid) continue;
+            fs::remove(fs::u8path(pathOf(id, "images/" + uid + item.second)), ec);
+            removed = true;
+            break;
+        }
+        if (!removed) { err = "图片不存在"; return false; }
+        fs::remove(fs::u8path(pathOf(id, "labels/" + uid + ".json")), ec);
+        return true;
+    }
+
+    bool imageBytes(const std::string& id, const std::string& uid,
+                    std::string& out, std::string& mime, std::string& err) const {
+        if (!validId(id) || !validId(uid)) { err = "参数非法"; return false; }
+        std::lock_guard<std::mutex> lk(m_);
+        for (const auto& item : imageFiles(id)) {
+            if (item.first != uid) continue;
+            std::ifstream ifs(fs::u8path(pathOf(id, "images/" + uid + item.second)),
+                              std::ios::binary);
+            if (!ifs) { err = "图片读取失败"; return false; }
+            out.assign(std::istreambuf_iterator<char>(ifs),
+                       std::istreambuf_iterator<char>());
+            mime = mimeOfExt(item.second);
+            return true;
+        }
+        err = "图片不存在";
+        return false;
+    }
+
+    json getClasses(const std::string& id, std::string& err) const {
+        if (!validId(id)) { err = "数据集 id 非法"; return nullptr; }
+        std::lock_guard<std::mutex> lk(m_);
+        json cl = readJson(pathOf(id, "classes.json"));
+        if (!cl.is_array()) { err = "数据集不存在: " + id; return nullptr; }
+        return cl;
+    }
+
+    bool setClasses(const std::string& id, const json& classes, std::string& err) {
+        if (!validId(id)) { err = "数据集 id 非法"; return false; }
+        if (!classes.is_array()) { err = "classes 需为数组"; return false; }
+        if (classes.size() > 100) { err = "类别过多（上限 100）"; return false; }
+        json clean = json::array();
+        for (const auto& c : classes) {
+            if (!c.is_string() || trim(c.get<std::string>()).empty()) {
+                err = "类别名不能为空";
+                return false;
+            }
+            clean.push_back(trim(c.get<std::string>()));
+        }
+        std::lock_guard<std::mutex> lk(m_);
+        json old = readJson(pathOf(id, "classes.json"));
+        if (!old.is_array()) { err = "数据集不存在: " + id; return false; }
+        if (clean.size() < old.size()) {
+            err = "删除类别请使用删除类别接口";
+            return false;
+        }
+        if (!writeText(pathOf(id, "classes.json"), clean.dump(2))) {
+            err = "类别保存失败";
+            return false;
+        }
+        return true;
+    }
+
+    // 删除类别：移除该类别的框，后续类别索引前移，避免标注错位
+    bool removeClass(const std::string& id, int idx, json& classesOut, std::string& err) {
+        if (!validId(id)) { err = "数据集 id 非法"; return false; }
+        std::lock_guard<std::mutex> lk(m_);
+        json classes = readJson(pathOf(id, "classes.json"));
+        if (!classes.is_array()) { err = "数据集不存在: " + id; return false; }
+        if (idx < 0 || idx >= static_cast<int>(classes.size())) {
+            err = "类别索引越界";
+            return false;
+        }
+        classes.erase(idx);
+        for (const auto& item : imageFiles(id)) {
+            const std::string lp = pathOf(id, "labels/" + item.first + ".json");
+            json lb = readJson(lp);
+            if (!lb.is_object() || !lb.contains("boxes") || !lb["boxes"].is_array()) continue;
+            json kept = json::array();
+            bool changed = false;
+            for (const auto& b : lb["boxes"]) {
+                int cls = b.value("cls", 0);
+                if (cls == idx) { changed = true; continue; }
+                json nb = b;
+                if (cls > idx) { nb["cls"] = cls - 1; changed = true; }
+                kept.push_back(std::move(nb));
+            }
+            if (changed) {
+                lb["boxes"] = kept;
+                writeText(lp, lb.dump(2));
+            }
+        }
+        writeText(pathOf(id, "classes.json"), classes.dump(2));
+        classesOut = classes;
+        return true;
+    }
+
+    json getLabel(const std::string& id, const std::string& uid, std::string& err) const {
+        if (!validId(id) || !validId(uid)) { err = "参数非法"; return nullptr; }
+        std::lock_guard<std::mutex> lk(m_);
+        if (!fs::exists(fs::u8path(dir_ + "/" + id + "/meta.json"))) {
+            err = "数据集不存在";
+            return nullptr;
+        }
+        json lb = readJson(pathOf(id, "labels/" + uid + ".json"));
+        if (!lb.is_object()) { err = "标注不存在"; return nullptr; }
+        return lb;
+    }
+
+    bool setLabel(const std::string& id, const std::string& uid, const json& body,
+                  std::string& err) {
+        if (!validId(id) || !validId(uid)) { err = "参数非法"; return false; }
+        if (!body.is_object() || !body.contains("boxes") || !body["boxes"].is_array()) {
+            err = "缺少 boxes 数组";
+            return false;
+        }
+        std::lock_guard<std::mutex> lk(m_);
+        const std::string lp = pathOf(id, "labels/" + uid + ".json");
+        json lb = readJson(lp);
+        if (!lb.is_object()) { err = "标注不存在"; return false; }
+        const int W = lb.value("width", 0);
+        const int H = lb.value("height", 0);
+        json classes = readJson(pathOf(id, "classes.json"));
+        const int classCount = classes.is_array() ? static_cast<int>(classes.size()) : 0;
+        json boxes = json::array();
+        for (const auto& b : body["boxes"]) {
+            if (!b.is_object()) continue;
+            const int cls = b.value("cls", -1);
+            if (cls < 0 || (classCount > 0 && cls >= classCount)) {
+                err = "框的类别索引非法";
+                return false;
+            }
+            double x = b.value("x", 0.0), y = b.value("y", 0.0);
+            double w = b.value("w", 0.0), h = b.value("h", 0.0);
+            if (!(w > 0.5) || !(h > 0.5)) continue;
+            x = std::max(0.0, x);
+            y = std::max(0.0, y);
+            if (W > 0) { w = std::min(w, W - x); }
+            if (H > 0) { h = std::min(h, H - y); }
+            if (w <= 0.5 || h <= 0.5) continue;
+            boxes.push_back({{"cls", cls}, {"x", x}, {"y", y}, {"w", w}, {"h", h}});
+        }
+        lb["boxes"] = boxes;
+        if (!writeText(lp, lb.dump(2))) { err = "标注保存失败"; return false; }
+        return true;
+    }
+
+private:
+    static std::string trim(const std::string& s) {
+        size_t a = 0, b = s.size();
+        while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
+        while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
+        return s.substr(a, b - a);
+    }
+
+    static std::string extOf(const std::string& name) {
+        auto pos = name.find_last_of('.');
+        if (pos == std::string::npos) return "";
+        std::string e = name.substr(pos);
+        for (auto& c : e) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return e;
+    }
+
+    static std::string mimeOfExt(const std::string& ext) {
+        if (ext == ".jpg" || ext == ".jpeg") return "image/jpeg";
+        if (ext == ".png") return "image/png";
+        if (ext == ".bmp") return "image/bmp";
+        return "application/octet-stream";
+    }
+
+    std::string pathOf(const std::string& id, const std::string& rel) const {
+        return dir_ + "/" + id + "/" + rel;
+    }
+
+    json readJson(const std::string& path) const {
+        std::ifstream ifs(fs::u8path(path), std::ios::binary);
+        if (!ifs) return nullptr;
+        try {
+            json j;
+            ifs >> j;
+            return j;
+        } catch (...) {
+            return nullptr;
+        }
+    }
+
+    bool writeText(const std::string& path, const std::string& text) const {
+        std::ofstream ofs(fs::u8path(path), std::ios::binary | std::ios::trunc);
+        if (!ofs) return false;
+        ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
+        return static_cast<bool>(ofs);
+    }
+
+    // 返回 images 目录下 (uid, ext) 列表，按 uid 升序
+    std::vector<std::pair<std::string, std::string>> imageFiles(const std::string& id) const {
+        std::vector<std::pair<std::string, std::string>> out;
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(fs::u8path(dir_ + "/" + id + "/images"), ec)) {
+            if (ec) break;
+            if (!e.is_regular_file()) continue;
+            const std::string ext = e.path().extension().string();
+            const std::string uid = e.path().stem().string();
+            if (!validId(uid)) continue;
+            out.emplace_back(uid, ext);
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+
+    bool imageFileExists(const std::string& id, const std::string& uid,
+                         std::error_code& ec) const {
+        for (const auto& item : imageFiles(id)) {
+            if (item.first == uid) return true;
+        }
+        return false;
+    }
+
+    mutable std::mutex m_;
+    std::string dir_;
+};
+
+} // namespace ops

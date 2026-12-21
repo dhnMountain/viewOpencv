@@ -276,12 +276,17 @@ async function onAiModelFile(e) {
   }
 }
 function onModelsChanged() { loadModels() }
+function onAiModelsChanged() { loadAiModels() }
 onMounted(() => {
   loadModels()
   loadAiModels()
   window.addEventListener('vn:models-changed', onModelsChanged)
+  window.addEventListener('vn:ai-models-changed', onAiModelsChanged)
 })
-onBeforeUnmount(() => window.removeEventListener('vn:models-changed', onModelsChanged))
+onBeforeUnmount(() => {
+  window.removeEventListener('vn:models-changed', onModelsChanged)
+  window.removeEventListener('vn:ai-models-changed', onAiModelsChanged)
+})
 watch(() => node.value && node.value.id, () => {
   if (node.value && MATCH_MODEL_OPS.has(node.value.data.op)) loadModels()
   if (node.value && node.value.data.op === 'yolo_detect') loadAiModels()

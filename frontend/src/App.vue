@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Check, Delete, Download, Upload, VideoPlay, VideoPause, Picture, Star, StarFilled, Setting, Aim } from '@element-plus/icons-vue'
 import OpPalette from './components/OpPalette.vue'
@@ -10,6 +10,7 @@ import SystemPanel from './components/SystemPanel.vue'
 import GeometryPanel from './components/GeometryPanel.vue'
 import VideoBar from './components/VideoBar.vue'
 import NodeFloatWindow from './components/NodeFloatWindow.vue'
+import DatasetWorkspace from './components/DatasetWorkspace.vue'
 import { api } from './api'
 import { iconOf } from './opIcons'
 import {
@@ -19,6 +20,7 @@ import {
 
 const projInput = ref(null)
 const maximized = ref(false)
+const workspaceMode = ref('flow')   // flow = 流程方案；dataset = 标注训练
 const pinnedRight = ref(localStorage.getItem('vn.previewPin') === '1')
 const showSystem = ref(false)
 const showGeom = ref(false)
@@ -1180,6 +1182,52 @@ async function generateDemo(key) {
 
 function onSchemeSelect(id) { switchScheme(id) }
 
+/* ---------------- 标注训练 → 创建方案 ---------------- */
+async function onUseTrainedModel(payload) {
+  if (!payload || !payload.modelId) return
+  try {
+    if (!payload.datasetId || !payload.imageId) {
+      ElMessage.warning('数据集没有可用图片，无法创建方案')
+      return
+    }
+    const r = await fetch(`/api/datasets/${payload.datasetId}/images/${payload.imageId}`)
+    if (!r.ok) throw new Error('数据集图片读取失败')
+    const blob = await r.blob()
+    const fname = payload.imageName || `${payload.imageId}.jpg`
+    await api.upload('/api/source/upload?name=' + encodeURIComponent(fname), blob)
+    try { await loadSource() } catch (e) { /* 忽略刷新失败 */ }
+
+    const graph = {
+      nodes: [
+        { id: 's1', type: 'source', name: fname, position: { x: 60, y: 268 } },
+        {
+          id: 'n2', op: 'yolo_detect',
+          params: {
+            aiModel: payload.modelId, conf: 0.25, iou: 0.45,
+            imgsz: payload.imgsz || 448, maxCount: 50, classFilter: '',
+            draw: true, drawCenter: false
+          },
+          position: { x: 500, y: 210 }
+        }
+      ],
+      edges: [{ source: 's1', target: 'n2', type: 'default' }]
+    }
+    saveScheme(true)
+    const baseName = payload.modelName || 'YOLO'
+    const name = `${baseName} 检测方案 ${schemes.value.filter(s => s.name.startsWith(baseName)).length + 1}`
+    const s = { id: newId(), name, graph, updatedAt: Date.now() }
+    schemes.value.push(s)
+    activeId.value = s.id
+    persist()
+    workspaceMode.value = 'flow'
+    await nextTick()
+    canvasApi.loadGraph(graph)
+    ElMessage.success(`已创建方案「${name}」并加载新模型`)
+  } catch (err) {
+    ElMessage.error('创建方案失败: ' + err.message)
+  }
+}
+
 /* ---------------- 初始化 ---------------- */
 async function loadSource() {
   try { state.source = await api.get('/api/source/state') } catch (e) { /* 静默 */ }
@@ -1256,9 +1304,13 @@ onBeforeUnmount(() => {
         <span class="name">Vision Node</span>
         <span class="ver">v0.3</span>
       </div>
+      <el-radio-group v-model="workspaceMode" size="small" class="workspace-mode">
+        <el-radio-button value="flow">方案</el-radio-button>
+        <el-radio-button value="dataset">标注训练</el-radio-button>
+      </el-radio-group>
       <span class="tb-sep"></span>
 
-      <div class="scheme-bar">
+      <div class="scheme-bar" v-show="workspaceMode === 'flow'">
         <el-tooltip content="选择一个匹配类型，自动生成示例方案（可编辑、不可删除）" placement="bottom" :show-after="400">
           <el-button size="small" type="primary" plain :icon="Aim" :loading="demoLoading" @click="openDemoDialog">
             生成示例
@@ -1289,6 +1341,7 @@ onBeforeUnmount(() => {
       <span class="tb-sep"></span>
 
       <el-button
+        v-show="workspaceMode === 'flow'"
         class="run-btn"
         size="small"
         :type="running ? 'warning' : 'success'"
@@ -1322,9 +1375,9 @@ onBeforeUnmount(() => {
     </header>
 
     <div class="body">
-      <OpPalette />
-      <FlowCanvas />
-      <aside class="right" :class="{ pinned: pinnedRight }">
+      <OpPalette v-show="workspaceMode === 'flow'" />
+      <FlowCanvas v-show="workspaceMode === 'flow'" />
+      <aside class="right" v-show="workspaceMode === 'flow'" :class="{ pinned: pinnedRight }">
         <div class="rail">
           <el-tooltip :content="pinnedRight ? '取消固定（恢复悬浮展开）' : '固定预览与参数面板'" placement="left" :show-after="260" :offset="10">
             <button
@@ -1374,11 +1427,12 @@ onBeforeUnmount(() => {
           <ParamPanel />
         </div>
       </aside>
+      <DatasetWorkspace v-if="workspaceMode === 'dataset'" @use-model="onUseTrainedModel" />
     </div>
 
-    <VideoBar />
+    <VideoBar v-show="workspaceMode === 'flow'" />
 
-    <footer class="statusbar">
+    <footer class="statusbar" v-show="workspaceMode === 'flow'">
       <div class="sb-group">
         <span class="sb-dot" :class="{ ok: state.connected }"></span>
         <span class="sb-item">{{ state.connected ? '在线' : '离线' }}</span>

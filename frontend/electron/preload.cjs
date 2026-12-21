@@ -10,6 +10,18 @@ contextBridge.exposeInMainWorld('vnWin', {
   }
 })
 
+// 标注训练接口（主窗口用）：环境检测 / 启动 Python worker / 取消 / 事件流
+contextBridge.exposeInMainWorld('vnTrain', {
+  checkEnv: () => ipcRenderer.invoke('train:env'),
+  start: (opts) => ipcRenderer.invoke('train:start', opts),
+  cancel: () => ipcRenderer.invoke('train:cancel'),
+  onEvent: (cb) => {
+    const handler = (_e, ev) => cb(ev)
+    ipcRenderer.on('train:event', handler)
+    return () => ipcRenderer.removeListener('train:event', handler)
+  }
+})
+
 // 环境配置窗口专用接口（独立于后端 HTTP API）。
 // 只在 VN_SETUP=1（setup.bat 启动的配置窗口）下暴露，
 // 主窗口拿不到这个桥，缩小潜在暴露面

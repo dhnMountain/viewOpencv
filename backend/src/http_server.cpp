@@ -6,6 +6,7 @@
 #include "contour_motion.h"
 #include "feature_motion.h"
 #include "engine/ops.h"
+#include "engine/dataset_store.h"
 #include "plane_calib.h"
 #include "probe.h"
 #include "system.h"
@@ -1416,6 +1417,98 @@ http::response<http::string_body> Server::route(const http::request<http::string
             }
             stats["asset"] = asset;
             return makeJson({{"ok", true}, {"stats", stats}});
+        }
+
+        // ---- 标注数据集（data/datasets/）----
+        if (path == "/api/datasets" && method == http::verb::get) {
+            return makeJson(ops::DatasetStore::instance().list());
+        }
+        if (path == "/api/datasets" && method == http::verb::post) {
+            std::string err, id;
+            if (!ops::DatasetStore::instance().create(queryValue(query, "name"), err, id)) {
+                return makeJson({{"ok", false}, {"error", err}}, 400);
+            }
+            return makeJson({{"ok", true}, {"id", id}});
+        }
+        if (path.rfind("/api/datasets/", 0) == 0) {
+            const std::string rest = path.substr(std::string("/api/datasets/").size());
+            const auto slash = rest.find('/');
+            const std::string id = slash == std::string::npos ? rest : rest.substr(0, slash);
+            const std::string sub = slash == std::string::npos ? "" : rest.substr(slash + 1);
+            std::string err;
+            if (sub.empty() && method == http::verb::get) {
+                json d = ops::DatasetStore::instance().detail(id, err);
+                if (d.is_null()) return makeJson({{"ok", false}, {"error", err}}, 404);
+                return makeJson(d);
+            }
+            if (sub.empty() && method == http::verb::delete_) {
+                if (!ops::DatasetStore::instance().remove(id, err))
+                    return makeJson({{"ok", false}, {"error", err}}, 400);
+                return makeJson({{"ok", true}});
+            }
+            if (sub.empty() && method == http::verb::patch) {
+                auto body = json::parse(req.body());
+                if (!ops::DatasetStore::instance().rename(id, body.value("name", ""), err))
+                    return makeJson({{"ok", false}, {"error", err}}, 400);
+                return makeJson({{"ok", true}});
+            }
+            if (sub == "classes" && method == http::verb::get) {
+                json cl = ops::DatasetStore::instance().getClasses(id, err);
+                if (cl.is_null()) return makeJson({{"ok", false}, {"error", err}}, 404);
+                return makeJson(cl);
+            }
+            if (sub == "classes" && method == http::verb::put) {
+                auto body = json::parse(req.body());
+                json list = body.is_array() ? body : body.value("classes", json::array());
+                if (!ops::DatasetStore::instance().setClasses(id, list, err))
+                    return makeJson({{"ok", false}, {"error", err}}, 400);
+                return makeJson({{"ok", true}, {"classes", list}});
+            }
+            if (sub.rfind("classes/", 0) == 0 && method == http::verb::delete_) {
+                const int idx = std::atoi(sub.substr(8).c_str());
+                json cl;
+                if (!ops::DatasetStore::instance().removeClass(id, idx, cl, err))
+                    return makeJson({{"ok", false}, {"error", err}}, 400);
+                return makeJson({{"ok", true}, {"classes", cl}});
+            }
+            if (sub == "images" && method == http::verb::post) {
+                json imgOut;
+                if (!ops::DatasetStore::instance().addImage(id, queryValue(query, "name"),
+                                                            req.body(), err, imgOut)) {
+                    return makeJson({{"ok", false}, {"error", err}}, 400);
+                }
+                return makeJson({{"ok", true}, {"image", imgOut}});
+            }
+            if (sub.rfind("images/", 0) == 0 && method == http::verb::get) {
+                std::string bytes, mime;
+                if (!ops::DatasetStore::instance().imageBytes(id, sub.substr(7), bytes, mime, err))
+                    return makeJson({{"ok", false}, {"error", err}}, 404);
+                http::response<http::string_body> res{http::status::ok, 11};
+                res.set(http::field::content_type, mime);
+                res.set("Cache-Control", "no-cache");
+                res.body() = std::move(bytes);
+                res.keep_alive(false);
+                return res;
+            }
+            if (sub.rfind("images/", 0) == 0 && method == http::verb::delete_) {
+                if (!ops::DatasetStore::instance().removeImage(id, sub.substr(7), err))
+                    return makeJson({{"ok", false}, {"error", err}}, 400);
+                return makeJson({{"ok", true}});
+            }
+            if (sub.rfind("labels/", 0) == 0) {
+                const std::string uid = sub.substr(7);
+                if (method == http::verb::get) {
+                    json lb = ops::DatasetStore::instance().getLabel(id, uid, err);
+                    if (lb.is_null()) return makeJson({{"ok", false}, {"error", err}}, 404);
+                    return makeJson(lb);
+                }
+                if (method == http::verb::put) {
+                    auto body = json::parse(req.body());
+                    if (!ops::DatasetStore::instance().setLabel(id, uid, body, err))
+                        return makeJson({{"ok", false}, {"error", err}}, 400);
+                    return makeJson({{"ok", true}});
+                }
+            }
         }
 
         // ---- YOLO 模型库（data/models/yolo/）----

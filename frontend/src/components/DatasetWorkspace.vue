@@ -1,0 +1,951 @@
+<script setup>
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Plus, Delete, Upload, Picture, VideoPlay, EditPen } from '@element-plus/icons-vue'
+import { api } from '../api'
+import TrainDialog from './TrainDialog.vue'
+
+const emit = defineEmits(['use-model'])
+
+const CLASS_COLORS = [
+  '#f56c6c', '#4a9eff', '#3ddc97', '#f5a524', '#a78bfa',
+  '#22d3ee', '#f472b6', '#fb923c', '#34d399', '#facc15'
+]
+const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
+
+const datasets = ref([])
+const activeDatasetId = ref('')
+const detail = ref(null)
+const classes = ref([])
+const images = computed(() => (detail.value && detail.value.images) || [])
+const activeImageId = ref('')
+const label = ref({ name: '', width: 0, height: 0, boxes: [] })
+const activeClassIdx = ref(0)
+const selectedBox = ref(-1)
+const tool = ref('draw')
+const filterMode = ref('all')
+const newClass = ref('')
+const scale = ref(1)
+const imgLoaded = ref(false)
+const dirty = ref(false)
+const saving = ref(false)
+const trainDlg = ref(false)
+const fileInput = ref(null)
+const stageRef = ref(null)
+const wrapRef = ref(null)
+const draft = ref(null)
+const drag = ref(null)
+let saveTimer = null
+
+const activeDataset = computed(() =>
+  datasets.value.find(d => d.id === activeDatasetId.value) || null)
+const activeImage = computed(() =>
+  images.value.find(i => i.id === activeImageId.value) || null)
+const labeledCount = computed(() => images.value.filter(i => (i.boxCount || 0) > 0).length)
+const filteredImages = computed(() => {
+  if (filterMode.value === 'unlabeled') return images.value.filter(i => !i.boxCount)
+  return images.value
+})
+const imageUrl = computed(() =>
+  activeDatasetId.value && activeImageId.value
+    ? `/api/datasets/${activeDatasetId.value}/images/${activeImageId.value}`
+    : '')
+const imageIndex = computed(() =>
+  Math.max(0, images.value.findIndex(i => i.id === activeImageId.value)))
+const wrapStyle = computed(() => ({
+  width: `${Math.max(0, label.value.width) * scale.value}px`,
+  height: `${Math.max(0, label.value.height) * scale.value}px`
+}))
+const draftRect = computed(() => {
+  const d = draft.value
+  if (!d) return null
+  const x = Math.min(d.x0, d.x1)
+  const y = Math.min(d.y0, d.y1)
+  const w = Math.abs(d.x1 - d.x0)
+  const h = Math.abs(d.y1 - d.y0)
+  return w >= 1 && h >= 1 ? { x, y, w, h } : null
+})
+const draftStyle = computed(() => {
+  const r = draftRect.value
+  if (!r) return {}
+  return {
+    left: `${r.x * scale.value}px`, top: `${r.y * scale.value}px`,
+    width: `${r.w * scale.value}px`, height: `${r.h * scale.value}px`
+  }
+})
+const trainCount = computed(() => {
+  const n = images.value.length
+  if (n < 2) return n
+  const val = Math.max(1, Math.round(n * 0.2))
+  return n - val
+})
+const valCount = computed(() => {
+  const n = images.value.length
+  if (n < 1) return 0
+  if (n < 2) return n
+  return Math.max(1, Math.round(n * 0.2))
+})
+
+function classColor(i) { return CLASS_COLORS[((i % CLASS_COLORS.length) + CLASS_COLORS.length) % CLASS_COLORS.length] }
+function classLabel(i) { return classes.value[i] || `类别${i + 1}` }
+function boxStyle(b) {
+  return {
+    left: `${b.x * scale.value}px`, top: `${b.y * scale.value}px`,
+    width: `${b.w * scale.value}px`, height: `${b.h * scale.value}px`,
+    borderColor: classColor(b.cls)
+  }
+}
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)) }
+
+/* ---------------- 数据集 ---------------- */
+async function loadDatasets(preferId) {
+  try {
+    datasets.value = await api.get('/api/datasets')
+  } catch (e) {
+    datasets.value = []
+    ElMessage.error('数据集列表加载失败: ' + e.message)
+    return
+  }
+  const want = preferId || activeDatasetId.value
+  if (want && datasets.value.some(d => d.id === want)) {
+    await openDataset(want)
+  } else if (datasets.value.length) {
+    await openDataset(datasets.value[0].id)
+  } else {
+    activeDatasetId.value = ''
+    detail.value = null
+    classes.value = []
+    activeImageId.value = ''
+    label.value = { name: '', width: 0, height: 0, boxes: [] }
+  }
+}
+
+async function openDataset(id) {
+  if (dirty.value) await saveLabel()
+  try {
+    detail.value = await api.get(`/api/datasets/${id}`)
+  } catch (e) {
+    ElMessage.error('数据集打开失败: ' + e.message)
+    return
+  }
+  activeDatasetId.value = id
+  classes.value = detail.value.classes || []
+  activeClassIdx.value = Math.min(activeClassIdx.value, Math.max(0, classes.value.length - 1))
+  selectedBox.value = -1
+  draft.value = null
+  const first = images.value.find(i => i.id === activeImageId.value) || images.value[0]
+  if (first) await selectImage(first.id)
+  else {
+    activeImageId.value = ''
+    label.value = { name: '', width: 0, height: 0, boxes: [] }
+    imgLoaded.value = false
+    dirty.value = false
+  }
+}
+
+function onDatasetSelect(id) {
+  if (id && id !== activeDatasetId.value) openDataset(id)
+}
+
+async function createDataset() {
+  let value = ''
+  try {
+    const r = await ElMessageBox.prompt('给数据集起个名字', '新建数据集', {
+      inputValue: `数据集 ${datasets.value.length + 1}`,
+      confirmButtonText: '创建', cancelButtonText: '取消'
+    })
+    value = r.value
+  } catch (e) { return }
+  const name = (value || '').trim()
+  try {
+    const res = await api.post('/api/datasets?name=' + encodeURIComponent(name))
+    ElMessage.success(`已创建「${name || '数据集'}」`)
+    await loadDatasets(res.id)
+  } catch (e) {
+    ElMessage.error('创建失败: ' + e.message)
+  }
+}
+
+async function removeDataset() {
+  if (!activeDatasetId.value) return
+  const name = (detail.value && detail.value.name) || activeDatasetId.value
+  try {
+    await ElMessageBox.confirm(`删除数据集「${name}」？图片与标注将一并删除，不可撤销。`, '删除数据集', {
+      type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消'
+    })
+  } catch (e) { return }
+  try {
+    await api.del(`/api/datasets/${activeDatasetId.value}`)
+    dirty.value = false
+    activeDatasetId.value = ''
+    detail.value = null
+    ElMessage.success('数据集已删除')
+    await loadDatasets()
+  } catch (e) {
+    ElMessage.error('删除失败: ' + e.message)
+  }
+}
+
+async function fetchDetail() {
+  if (!activeDatasetId.value) return
+  try {
+    detail.value = await api.get(`/api/datasets/${activeDatasetId.value}`)
+    classes.value = detail.value.classes || []
+  } catch (e) {
+    ElMessage.error('刷新数据集失败: ' + e.message)
+  }
+}
+
+/* ---------------- 图片 ---------------- */
+function pickImages() {
+  if (!activeDatasetId.value) {
+    ElMessage.warning('请先新建或选择数据集')
+    return
+  }
+  fileInput.value && fileInput.value.click()
+}
+
+async function onFiles(e) {
+  const files = Array.from((e.target && e.target.files) || [])
+  if (e.target) e.target.value = ''
+  if (!files.length) return
+  if (!activeDatasetId.value) return
+  let ok = 0
+  let lastId = ''
+  for (const f of files) {
+    try {
+      const res = await api.upload(
+        `/api/datasets/${activeDatasetId.value}/images?name=${encodeURIComponent(f.name)}`, f)
+      ok++
+      if (res.image && res.image.id) lastId = res.image.id
+    } catch (err) {
+      ElMessage.error(`${f.name}: ${err.message}`)
+    }
+  }
+  if (!ok) return
+  await fetchDetail()
+  if (lastId) await selectImage(lastId)
+  ElMessage.success(`已导入 ${ok} 张图片`)
+}
+
+async function captureSource() {
+  if (!activeDatasetId.value) {
+    ElMessage.warning('请先新建或选择数据集')
+    return
+  }
+  try {
+    const r = await fetch('/api/source/image')
+    if (!r.ok) {
+      let msg = `HTTP ${r.status}`
+      try { const j = await r.json(); if (j && j.error) msg = j.error } catch (e) { /* ignore */ }
+      throw new Error(msg)
+    }
+    const blob = await r.blob()
+    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
+    const res = await api.upload(
+      `/api/datasets/${activeDatasetId.value}/images?name=${encodeURIComponent('source_' + stamp + '.jpg')}`,
+      blob)
+    await fetchDetail()
+    if (res.image && res.image.id) await selectImage(res.image.id)
+    ElMessage.success('已从数据源抓取一张图片')
+  } catch (e) {
+    ElMessage.error('抓图失败: ' + e.message)
+  }
+}
+
+async function selectImage(uid, opts = {}) {
+  if (!uid || !activeDatasetId.value) return
+  if (dirty.value && !opts.skipSave) await saveLabel()
+  selectedBox.value = -1
+  draft.value = null
+  drag.value = null
+  activeImageId.value = uid
+  imgLoaded.value = false
+  try {
+    const lb = await api.get(`/api/datasets/${activeDatasetId.value}/labels/${uid}`)
+    label.value = {
+      name: lb.name || '',
+      width: lb.width || 0,
+      height: lb.height || 0,
+      boxes: (lb.boxes || []).map(b => ({ cls: Number(b.cls) || 0, x: Number(b.x) || 0, y: Number(b.y) || 0, w: Number(b.w) || 0, h: Number(b.h) || 0 }))
+    }
+  } catch (e) {
+    label.value = { name: '', width: 0, height: 0, boxes: [] }
+    ElMessage.error('标注加载失败: ' + e.message)
+  }
+  dirty.value = false
+}
+
+async function stepImage(delta) {
+  if (!images.value.length) return
+  const i = images.value.findIndex(x => x.id === activeImageId.value)
+  const next = clamp((i < 0 ? 0 : i) + delta, 0, images.value.length - 1)
+  if (next === i) return
+  await selectImage(images.value[next].id)
+}
+
+async function deleteActiveImage() {
+  if (!activeImageId.value) return
+  const idx = images.value.findIndex(x => x.id === activeImageId.value)
+  try {
+    await ElMessageBox.confirm('删除当前图片？标注也会一并删除。', '删除图片', {
+      type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消'
+    })
+  } catch (e) { return }
+  try {
+    clearTimeout(saveTimer)
+    dirty.value = false
+    await api.del(`/api/datasets/${activeDatasetId.value}/images/${activeImageId.value}`)
+    await fetchDetail()
+    if (!images.value.length) {
+      activeImageId.value = ''
+      label.value = { name: '', width: 0, height: 0, boxes: [] }
+      imgLoaded.value = false
+    } else {
+      const next = images.value[Math.min(Math.max(0, idx), images.value.length - 1)]
+      await selectImage(next.id, { skipSave: true })
+    }
+    ElMessage.success('图片已删除')
+  } catch (e) {
+    ElMessage.error('删除图片失败: ' + e.message)
+  }
+}
+
+/* ---------------- 标注保存 ---------------- */
+let savePromise = null
+function markDirty() {
+  dirty.value = true
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => { saveLabel() }, 600)
+}
+
+async function saveLabel() {
+  if (!dirty.value || !activeDatasetId.value || !activeImageId.value) return
+  if (savePromise) await savePromise
+  const dsId = activeDatasetId.value
+  const uid = activeImageId.value
+  const boxes = label.value.boxes.map(b => ({ cls: b.cls, x: Math.round(b.x * 10) / 10, y: Math.round(b.y * 10) / 10, w: Math.round(b.w * 10) / 10, h: Math.round(b.h * 10) / 10 }))
+  saving.value = true
+  savePromise = (async () => {
+    try {
+      await api.put(`/api/datasets/${dsId}/labels/${uid}`, { boxes })
+      if (activeDatasetId.value === dsId && activeImageId.value === uid) dirty.value = false
+      const im = images.value.find(i => i.id === uid)
+      if (im) im.boxCount = boxes.length
+    } catch (e) {
+      ElMessage.error('标注保存失败: ' + e.message)
+    } finally {
+      saving.value = false
+      savePromise = null
+    }
+  })()
+  await savePromise
+}
+
+/* ---------------- 类别 ---------------- */
+async function addClass() {
+  if (!activeDatasetId.value) return
+  const name = newClass.value.trim()
+  if (!name) return
+  if (classes.value.includes(name)) {
+    ElMessage.warning('类别已存在')
+    return
+  }
+  const next = [...classes.value, name]
+  try {
+    await api.put(`/api/datasets/${activeDatasetId.value}/classes`, { classes: next })
+    classes.value = next
+    if (detail.value) detail.value.classes = next
+    newClass.value = ''
+    activeClassIdx.value = next.length - 1
+    ElMessage.success(`已添加类别「${name}」`)
+  } catch (e) {
+    ElMessage.error('添加类别失败: ' + e.message)
+  }
+}
+
+async function renameClass(i) {
+  const old = classes.value[i]
+  let value = old
+  try {
+    const r = await ElMessageBox.prompt('类别名称', '重命名类别', {
+      inputValue: old, confirmButtonText: '保存', cancelButtonText: '取消'
+    })
+    value = (r.value || '').trim()
+  } catch (e) { return }
+  if (!value || value === old) return
+  if (classes.value.includes(value)) {
+    ElMessage.warning('类别已存在')
+    return
+  }
+  const next = [...classes.value]
+  next[i] = value
+  try {
+    await api.put(`/api/datasets/${activeDatasetId.value}/classes`, { classes: next })
+    classes.value = next
+    if (detail.value) detail.value.classes = next
+    ElMessage.success('已重命名')
+  } catch (e) {
+    ElMessage.error('重命名失败: ' + e.message)
+  }
+}
+
+async function removeClass(i) {
+  const name = classes.value[i]
+  try {
+    await ElMessageBox.confirm(`删除类别「${name}」？该类的标注框会被删除，后续类别索引前移。`, '删除类别', {
+      type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消'
+    })
+  } catch (e) { return }
+  try {
+    const res = await api.del(`/api/datasets/${activeDatasetId.value}/classes/${i}`)
+    classes.value = res.classes || []
+    activeClassIdx.value = Math.min(activeClassIdx.value, Math.max(0, classes.value.length - 1))
+    await fetchDetail()
+    if (activeImageId.value) await selectImage(activeImageId.value, { skipSave: true })
+    ElMessage.success('类别已删除')
+  } catch (e) {
+    ElMessage.error('删除类别失败: ' + e.message)
+  }
+}
+
+/* ---------------- 画布交互 ---------------- */
+function onImgLoad() {
+  imgLoaded.value = true
+  nextTick(() => fitZoom())
+}
+function onImgError() {
+  ElMessage.error('图片加载失败')
+}
+
+function fitZoom() {
+  const st = stageRef.value
+  const w = label.value.width
+  const h = label.value.height
+  if (!st || !w || !h) return
+  const s = Math.min(1.5, Math.max(0.05, Math.min((st.clientWidth - 36) / w, (st.clientHeight - 36) / h)))
+  scale.value = Math.round(s * 100) / 100
+  nextTick(() => {
+    if (!st) return
+    st.scrollLeft = Math.max(0, (w * scale.value - st.clientWidth) / 2)
+    st.scrollTop = Math.max(0, (h * scale.value - st.clientHeight) / 2)
+  })
+}
+function zoomBy(f) {
+  scale.value = clamp(Math.round(scale.value * f * 100) / 100, 0.05, 6)
+}
+function onWheel(e) {
+  if (!imgLoaded.value) return
+  const st = stageRef.value
+  const old = scale.value
+  zoomBy(e.deltaY < 0 ? 1.12 : 0.89)
+  if (!st || scale.value === old) return
+  nextTick(() => {
+    st.scrollLeft = (st.scrollLeft + st.clientWidth / 2) * (scale.value / old) - st.clientWidth / 2
+    st.scrollTop = (st.scrollTop + st.clientHeight / 2) * (scale.value / old) - st.clientHeight / 2
+  })
+}
+
+function imgPoint(e) {
+  const r = wrapRef.value.getBoundingClientRect()
+  return { x: (e.clientX - r.left) / scale.value, y: (e.clientY - r.top) / scale.value }
+}
+function clampPoint(p) {
+  return {
+    x: clamp(p.x, 0, label.value.width),
+    y: clamp(p.y, 0, label.value.height)
+  }
+}
+
+function onStageDown(e) {
+  if (e.button !== 0) return
+  if (!imgLoaded.value) return
+  if (tool.value === 'select') {
+    selectedBox.value = -1
+    return
+  }
+  if (!classes.value.length) {
+    ElMessage.warning('请在右侧先添加类别')
+    return
+  }
+  const p = clampPoint(imgPoint(e))
+  selectedBox.value = -1
+  draft.value = { x0: p.x, y0: p.y, x1: p.x, y1: p.y }
+  window.addEventListener('pointermove', onDrawMove)
+  window.addEventListener('pointerup', onDrawUp, { once: true })
+}
+function onDrawMove(e) {
+  if (!draft.value) return
+  const p = clampPoint(imgPoint(e))
+  draft.value.x1 = p.x
+  draft.value.y1 = p.y
+}
+function onDrawUp() {
+  window.removeEventListener('pointermove', onDrawMove)
+  const d = draft.value
+  draft.value = null
+  if (!d) return
+  const x = Math.min(d.x0, d.x1)
+  const y = Math.min(d.y0, d.y1)
+  const w = Math.abs(d.x1 - d.x0)
+  const h = Math.abs(d.y1 - d.y0)
+  if (w < 3 || h < 3) return
+  const cls = clamp(activeClassIdx.value, 0, Math.max(0, classes.value.length - 1))
+  label.value.boxes.push({ cls, x, y, w, h })
+  selectedBox.value = label.value.boxes.length - 1
+  markDirty()
+}
+
+function startDrag(e, i, handle) {
+  if (e.button !== 0) return
+  if (!label.value.boxes[i]) return
+  selectedBox.value = i
+  const p = imgPoint(e)
+  const o = label.value.boxes[i]
+  drag.value = {
+    idx: i, handle: handle || '', sx: p.x, sy: p.y,
+    orig: { x: o.x, y: o.y, w: o.w, h: o.h }
+  }
+  window.addEventListener('pointermove', onDragMove)
+  window.addEventListener('pointerup', onDragUp, { once: true })
+}
+function onDragMove(e) {
+  const d = drag.value
+  if (!d) return
+  const b = label.value.boxes[d.idx]
+  if (!b) return
+  const p = imgPoint(e)
+  const dx = p.x - d.sx
+  const dy = p.y - d.sy
+  const W = label.value.width
+  const H = label.value.height
+  const o = d.orig
+  const min = 2
+  if (!d.handle) {
+    b.x = clamp(o.x + dx, 0, Math.max(0, W - o.w))
+    b.y = clamp(o.y + dy, 0, Math.max(0, H - o.h))
+    b.w = o.w
+    b.h = o.h
+  } else {
+    let l = o.x
+    let t = o.y
+    let r = o.x + o.w
+    let btm = o.y + o.h
+    if (d.handle.includes('w')) l = clamp(o.x + dx, 0, r - min)
+    if (d.handle.includes('e')) r = clamp(o.x + o.w + dx, l + min, W)
+    if (d.handle.includes('n')) t = clamp(o.y + dy, 0, btm - min)
+    if (d.handle.includes('s')) btm = clamp(o.y + o.h + dy, t + min, H)
+    b.x = l
+    b.y = t
+    b.w = r - l
+    b.h = btm - t
+  }
+}
+function onDragUp() {
+  window.removeEventListener('pointermove', onDragMove)
+  drag.value = null
+  markDirty()
+}
+
+function deleteSelected() {
+  if (selectedBox.value < 0) return
+  label.value.boxes.splice(selectedBox.value, 1)
+  selectedBox.value = -1
+  markDirty()
+}
+
+function onKey(e) {
+  const t = e.target
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return
+  if (!activeImageId.value) return
+  if (e.key === 'Delete' || e.key === 'Backspace') {
+    if (selectedBox.value >= 0) {
+      e.preventDefault()
+      deleteSelected()
+    }
+    return
+  }
+  if (e.key === 'Escape') {
+    draft.value = null
+    selectedBox.value = -1
+    return
+  }
+  if (e.key === 'a' || e.key === 'A' || e.key === 'ArrowLeft') {
+    e.preventDefault()
+    stepImage(-1)
+    return
+  }
+  if (e.key === 'd' || e.key === 'D' || e.key === 'ArrowRight') {
+    e.preventDefault()
+    stepImage(1)
+    return
+  }
+  if (/^[1-9]$/.test(e.key)) {
+    const idx = Number(e.key) - 1
+    if (idx < classes.value.length) {
+      activeClassIdx.value = idx
+      if (selectedBox.value >= 0) {
+        const b = label.value.boxes[selectedBox.value]
+        if (b && b.cls !== idx) {
+          b.cls = idx
+          markDirty()
+        }
+      }
+    }
+  }
+}
+
+/* ---------------- 训练 ---------------- */
+function openTrain() {
+  if (!activeDatasetId.value) return
+  if (!classes.value.length) {
+    ElMessage.warning('请先添加类别')
+    return
+  }
+  if (images.value.length < 2) {
+    ElMessage.warning('至少需要 2 张图片才能训练')
+    return
+  }
+  if (dirty.value) saveLabel()
+  trainDlg.value = true
+}
+function onTrained(ev) {
+  loadDatasets(activeDatasetId.value)
+}
+function onUseModel(modelPayload) {
+  const img = activeImage.value || images.value.find(i => i.boxCount) || images.value[0]
+  emit('use-model', {
+    ...modelPayload,
+    datasetId: activeDatasetId.value,
+    datasetName: detail.value ? detail.value.name : '',
+    imageId: img ? img.id : '',
+    imageName: img ? img.name : ''
+  })
+}
+
+onMounted(() => {
+  loadDatasets()
+  window.addEventListener('keydown', onKey)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+  clearTimeout(saveTimer)
+  window.removeEventListener('pointermove', onDrawMove)
+  window.removeEventListener('pointermove', onDragMove)
+  if (dirty.value) saveLabel()
+})
+
+watch(activeDatasetId, () => {
+  if (selectedBox.value !== -1) selectedBox.value = -1
+})
+</script>
+
+<template>
+  <div class="ds-workspace">
+    <div class="ds-bar">
+      <span class="ds-label">数据集</span>
+      <el-select
+        :model-value="activeDatasetId"
+        size="small"
+        style="width: 180px"
+        placeholder="选择数据集"
+        @change="onDatasetSelect"
+      >
+        <el-option v-for="d in datasets" :key="d.id" :label="d.name" :value="d.id" />
+      </el-select>
+      <el-button size="small" :icon="Plus" @click="createDataset">新建</el-button>
+      <el-tooltip content="删除当前数据集（含图片与标注）" placement="bottom" :show-after="400">
+        <el-button size="small" :icon="Delete" :disabled="!activeDatasetId" @click="removeDataset">删除</el-button>
+      </el-tooltip>
+      <el-button size="small" :icon="Upload" :disabled="!activeDatasetId" @click="pickImages">导入图片</el-button>
+      <el-tooltip content="把当前方案数据源的图像加入数据集，作为 NG / 困难样本" placement="bottom" :show-after="400">
+        <el-button size="small" :disabled="!activeDatasetId" @click="captureSource">从数据源抓图</el-button>
+      </el-tooltip>
+      <span v-if="detail" class="ds-stats">
+        图片 {{ images.length }} · 已标 {{ labeledCount }} · 类别 {{ classes.length }}
+      </span>
+      <span class="ds-spacer"></span>
+      <el-button
+        size="small"
+        type="primary"
+        :icon="VideoPlay"
+        :disabled="!activeDatasetId || images.length < 2"
+        @click="openTrain"
+      >训练模型</el-button>
+      <input ref="fileInput" type="file" accept="image/*" multiple style="display:none" @change="onFiles" />
+    </div>
+
+    <div v-if="!activeDatasetId" class="ds-empty ds-empty-main">
+      <el-icon><Picture /></el-icon>
+      <p>还没有数据集</p>
+      <p class="sub">新建数据集 → 导入图片 → 在画布上标注 → 训练模型，全程在应用内完成。</p>
+      <el-button type="primary" size="small" @click="createDataset">新建数据集</el-button>
+    </div>
+
+    <div v-else class="ds-main">
+      <aside class="ds-side ds-images">
+        <div class="ds-side-hd">
+          <span>图片列表</span>
+          <span class="mut">{{ labeledCount }} / {{ images.length }}</span>
+        </div>
+        <div class="ds-filter">
+          <span class="chip" :class="{ on: filterMode === 'all' }" @click="filterMode = 'all'">全部</span>
+          <span class="chip" :class="{ on: filterMode === 'unlabeled' }" @click="filterMode = 'unlabeled'">未标 {{ images.length - labeledCount }}</span>
+        </div>
+        <div class="ds-img-list">
+          <div
+            v-for="img in filteredImages"
+            :key="img.id"
+            class="ds-img-item"
+            :class="{ on: img.id === activeImageId }"
+            @click="selectImage(img.id)"
+          >
+            <img :src="`/api/datasets/${activeDatasetId}/images/${img.id}`" alt="" />
+            <div class="ds-img-meta">
+              <div class="nm">{{ img.name }}</div>
+              <div class="sub">{{ img.boxCount ? '已标 ' + img.boxCount : '未标注' }}</div>
+            </div>
+          </div>
+          <div v-if="!filteredImages.length" class="ds-empty-small">
+            {{ images.length ? '没有符合条件的图片' : '还没有图片，点击「导入图片」或「从数据源抓图」' }}
+          </div>
+        </div>
+        <div class="ds-side-ft">切图 / 失焦自动保存</div>
+      </aside>
+
+      <section class="ds-center">
+        <div class="ds-toolbar">
+          <el-button size="small" :type="tool === 'select' ? 'primary' : ''" @click="tool = 'select'">选择</el-button>
+          <el-button size="small" :type="tool === 'draw' ? 'primary' : ''" @click="tool = 'draw'">画框</el-button>
+          <span class="ds-tb-sep"></span>
+          <el-button size="small" @click="zoomBy(0.85)">缩小</el-button>
+          <span class="ds-zoom">{{ Math.round(scale * 100) }}%</span>
+          <el-button size="small" @click="zoomBy(1.18)">放大</el-button>
+          <el-button size="small" @click="fitZoom">适应</el-button>
+          <span class="ds-spacer"></span>
+          <el-button size="small" :disabled="selectedBox < 0" @click="deleteSelected">删除选中框</el-button>
+          <el-button size="small" :disabled="!activeImageId" @click="deleteActiveImage">删除图片</el-button>
+        </div>
+
+        <div ref="stageRef" class="ds-stage" @wheel.prevent="onWheel" @pointerdown="onStageDown">
+          <div v-if="!activeImageId" class="ds-empty">
+            <p>选择左侧图片开始标注</p>
+          </div>
+          <div v-else ref="wrapRef" class="ds-wrap" :style="wrapStyle">
+            <img :src="imageUrl" class="ds-img" draggable="false" @load="onImgLoad" @error="onImgError" />
+            <div
+              v-for="(b, i) in label.boxes"
+              :key="i"
+              class="ds-box"
+              :class="{ sel: selectedBox === i }"
+              :style="boxStyle(b)"
+              @pointerdown.stop="startDrag($event, i, '')"
+            >
+              <span class="ds-box-tag" :style="{ background: classColor(b.cls) }">{{ classLabel(b.cls) }} · {{ i + 1 }}</span>
+              <template v-if="selectedBox === i">
+                <span
+                  v-for="h in HANDLES"
+                  :key="h"
+                  class="ds-handle"
+                  :class="'h-' + h"
+                  @pointerdown.stop="startDrag($event, i, h)"
+                ></span>
+              </template>
+            </div>
+            <div v-if="draftRect" class="ds-box draft" :style="draftStyle"></div>
+          </div>
+          <div v-if="activeImageId" class="ds-page">{{ imageIndex + 1 }} / {{ images.length }}</div>
+          <div v-if="saving" class="ds-saving">保存中…</div>
+        </div>
+        <div class="ds-hints">
+          <span>A / D 切换图片</span>
+          <span>1–9 选择类别</span>
+          <span>Delete 删除选中框</span>
+          <span>滚轮缩放 · 空白处拖拽画框</span>
+        </div>
+      </section>
+
+      <aside class="ds-side ds-right">
+        <div class="ds-side-hd"><span>类别</span><span class="mut">{{ classes.length }}</span></div>
+        <div class="ds-classes">
+          <div
+            v-for="(c, i) in classes"
+            :key="i"
+            class="ds-class"
+            :class="{ on: activeClassIdx === i }"
+            @click="activeClassIdx = i"
+          >
+            <span class="dot" :style="{ background: classColor(i) }"></span>
+            <span class="idx">{{ i + 1 }}</span>
+            <span class="nm" @dblclick.stop="renameClass(i)">{{ c }}</span>
+            <el-button text size="small" class="mini-btn" :icon="EditPen" @click.stop="renameClass(i)" />
+            <el-button text size="small" class="mini-btn del" :icon="Delete" @click.stop="removeClass(i)" />
+          </div>
+          <div v-if="!classes.length" class="ds-empty-small">还没有类别，添加后才能在画布上画框</div>
+        </div>
+        <div class="ds-add-class">
+          <el-input v-model="newClass" size="small" placeholder="类别名，如 划痕" @keyup.enter="addClass" />
+          <el-button size="small" :icon="Plus" @click="addClass">添加</el-button>
+        </div>
+
+        <div class="ds-side-hd" style="margin-top: 10px">
+          <span>本图标注</span><span class="mut">{{ label.boxes.length }}</span>
+        </div>
+        <div class="ds-boxes">
+          <div
+            v-for="(b, i) in label.boxes"
+            :key="i"
+            class="ds-box-item"
+            :class="{ on: selectedBox === i }"
+            @click="selectedBox = selectedBox === i ? -1 : i"
+          >
+            <span class="dot" :style="{ background: classColor(b.cls) }"></span>
+            <span class="nm">框 {{ i + 1 }} · {{ classLabel(b.cls) }}</span>
+            <span class="mut coords">{{ Math.round(b.w) }}×{{ Math.round(b.h) }}</span>
+          </div>
+          <div v-if="!label.boxes.length" class="ds-empty-small">当前图片还没有标注框</div>
+        </div>
+
+        <div class="ds-split">
+          <div class="ds-side-hd"><span>训练集划分</span></div>
+          <div class="ds-split-info">
+            <span>train {{ trainCount }}</span>
+            <span>val {{ valCount }}</span>
+            <span class="mut">按 80 / 20 自动切分</span>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <TrainDialog
+      v-model="trainDlg"
+      :dataset="detail"
+      :active-image="activeImage"
+      @use-model="onUseModel"
+      @done="onTrained"
+    />
+  </div>
+</template>
+
+<style scoped>
+.ds-workspace {
+  flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column;
+  background: #101218; overflow: hidden; color: #c6cddb; font-size: 12px;
+}
+.ds-bar {
+  flex: none; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 8px 12px; background: #171a21; border-bottom: 1px solid #262b36;
+}
+.ds-label { font-size: 11px; color: #8b93a3; }
+.ds-stats { font-size: 11px; color: #8b93a3; margin-left: 4px; }
+.ds-spacer { flex: 1; }
+.ds-main { flex: 1; min-height: 0; display: flex; gap: 8px; padding: 8px; }
+.ds-side {
+  flex: none; display: flex; flex-direction: column; gap: 6px;
+  background: #171a21; border: 1px solid #262b36; border-radius: 8px; padding: 8px;
+  min-height: 0;
+}
+.ds-images { width: 186px; }
+.ds-right { width: 214px; overflow: auto; }
+.ds-side-hd { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: #aeb6c6; }
+.ds-side-hd .mut { color: #6f7889; }
+.ds-filter { display: flex; gap: 4px; }
+.ds-filter .chip {
+  font-size: 11px; padding: 1px 7px; border-radius: 5px; cursor: pointer; color: #8b93a3;
+  border: 1px solid #2e3440;
+}
+.ds-filter .chip.on { color: #4a9eff; border-color: #35527a; background: #16283f; }
+.ds-img-list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 3px; }
+.ds-img-item {
+  display: flex; gap: 6px; align-items: center; padding: 4px; border-radius: 6px; cursor: pointer;
+  border: 1px solid transparent;
+}
+.ds-img-item:hover { background: #1b1f28; }
+.ds-img-item.on { background: #16283f; border-color: #2e4a6e; }
+.ds-img-item img { width: 30px; height: 30px; border-radius: 4px; object-fit: cover; background: #0f1117; flex: none; }
+.ds-img-meta { min-width: 0; }
+.ds-img-meta .nm { font-size: 11px; color: #c6cddb; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-img-meta .sub { font-size: 10.5px; color: #6f7889; margin-top: 1px; }
+.ds-side-ft { font-size: 10.5px; color: #5b6474; }
+.ds-center { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.ds-toolbar {
+  flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 8px;
+  background: #171a21; border: 1px solid #262b36; border-radius: 8px;
+}
+.ds-tb-sep { width: 1px; height: 16px; background: #2e3440; margin: 0 2px; }
+.ds-zoom { font-size: 11px; color: #aeb6c6; min-width: 38px; text-align: center; font-variant-numeric: tabular-nums; }
+.ds-stage {
+  position: relative; flex: 1; min-height: 0; overflow: auto; border-radius: 8px;
+  background: #0f1117; border: 1px solid #262b36; padding: 16px;
+  display: flex; align-items: flex-start; justify-content: flex-start;
+}
+.ds-wrap { position: relative; margin: auto; flex: none; user-select: none; }
+.ds-img { display: block; width: 100%; height: 100%; pointer-events: none; border-radius: 2px; }
+.ds-box {
+  position: absolute; border: 1.5px solid #f56c6c; box-sizing: border-box;
+  cursor: move; pointer-events: auto;
+}
+.ds-box.sel { border-width: 2px; box-shadow: 0 0 0 1px rgba(74, 158, 255, .55); }
+.ds-box.draft { border: 1.5px dashed #4a9eff; background: rgba(74, 158, 255, .08); pointer-events: none; }
+.ds-box-tag {
+  position: absolute; left: -1px; top: -20px; height: 18px; line-height: 18px; padding: 0 5px;
+  font-size: 10.5px; color: #101218; border-radius: 3px 3px 3px 0; white-space: nowrap;
+  pointer-events: none; font-weight: 500;
+}
+.ds-handle {
+  position: absolute; width: 9px; height: 9px; background: #101218; border: 1.5px solid #4a9eff;
+  border-radius: 2px; transform: translate(-50%, -50%); pointer-events: auto;
+}
+.h-nw { left: 0; top: 0; cursor: nwse-resize; }
+.h-n { left: 50%; top: 0; cursor: ns-resize; }
+.h-ne { left: 100%; top: 0; cursor: nesw-resize; }
+.h-e { left: 100%; top: 50%; cursor: ew-resize; }
+.h-se { left: 100%; top: 100%; cursor: nwse-resize; }
+.h-s { left: 50%; top: 100%; cursor: ns-resize; }
+.h-sw { left: 0; top: 100%; cursor: nesw-resize; }
+.h-w { left: 0; top: 50%; cursor: ew-resize; }
+.ds-page {
+  position: absolute; right: 12px; bottom: 10px; font-size: 11px; color: #aeb6c6;
+  background: rgba(16, 18, 24, .86); border: 1px solid #2a2f3a; border-radius: 4px; padding: 1px 7px;
+}
+.ds-saving {
+  position: absolute; left: 12px; bottom: 10px; font-size: 11px; color: #aeb6c6;
+  background: rgba(16, 18, 24, .86); border: 1px solid #2a2f3a; border-radius: 4px; padding: 1px 7px;
+}
+.ds-hints { flex: none; display: flex; gap: 14px; flex-wrap: wrap; font-size: 11px; color: #6f7889; padding: 0 2px; }
+.ds-empty-small { font-size: 11px; color: #6f7889; line-height: 1.7; padding: 6px 2px; }
+.ds-empty {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 6px; color: #6f7889; font-size: 12px; text-align: center; padding: 0 24px;
+}
+.ds-empty-main { position: static; flex: 1; }
+.ds-empty .sub { color: #5b6474; font-size: 11.5px; margin: 0; }
+.ds-empty p { margin: 0; }
+.ds-empty .el-icon { font-size: 30px; color: #39414f; }
+.ds-classes { display: flex; flex-direction: column; gap: 2px; max-height: 160px; overflow: auto; }
+.ds-class {
+  display: flex; align-items: center; gap: 5px; padding: 3px 5px; border-radius: 5px; cursor: pointer;
+  border: 1px solid transparent;
+}
+.ds-class.on { background: #16283f; border-color: #2e4a6e; }
+.ds-class .dot { width: 9px; height: 9px; border-radius: 2px; flex: none; }
+.ds-class .idx { font-size: 10.5px; color: #6f7889; width: 12px; flex: none; }
+.ds-class .nm { flex: 1; min-width: 0; font-size: 11.5px; color: #c6cddb; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-class .mini-btn { padding: 2px; height: 20px; width: 20px; color: #8b93a3; }
+.ds-class .mini-btn:hover { color: #4a9eff; }
+.ds-class .mini-btn.del:hover { color: #f56c6c; }
+.ds-add-class { display: flex; gap: 4px; align-items: center; }
+.ds-add-class .el-input { flex: 1; }
+.ds-boxes { display: flex; flex-direction: column; gap: 2px; max-height: 170px; overflow: auto; }
+.ds-box-item {
+  display: flex; align-items: center; gap: 5px; padding: 3px 5px; border-radius: 5px; cursor: pointer;
+  background: #1b1f28; border: 1px solid transparent;
+}
+.ds-box-item.on { border-color: #35527a; background: #1b2637; }
+.ds-box-item .dot { width: 7px; height: 7px; border-radius: 2px; flex: none; }
+.ds-box-item .nm { font-size: 11px; color: #c6cddb; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-box-item .coords { font-size: 10.5px; color: #6f7889; }
+.ds-split { margin-top: auto; display: flex; flex-direction: column; gap: 4px; border-top: 1px solid #262b36; padding-top: 6px; }
+.ds-split-info { display: flex; gap: 10px; font-size: 11px; color: #aeb6c6; flex-wrap: wrap; }
+.ds-split-info .mut { color: #6f7889; }
+</style>

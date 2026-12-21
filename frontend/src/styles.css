@@ -894,3 +894,17 @@ html.dark {
   padding: 6px 12px; border-radius: 6px; background: rgba(12, 15, 20, .85);
   color: #3ddc97; font-size: 12px;
 }
+
+
+/* ---------- 顶栏：方案 / 标注训练 模式切换 ---------- */
+.topbar .workspace-mode { -webkit-app-region: no-drag; flex: none; }
+.topbar .workspace-mode .el-radio-button__inner {
+  height: 26px; padding: 0 10px; line-height: 24px; font-size: 12px;
+}
+
+
+/* ---------- 顶栏：方案 / 标注训练 模式切换 ---------- */
+.topbar .workspace-mode { -webkit-app-region: no-drag; flex: none; }
+.topbar .workspace-mode .el-radio-button__inner {
+  height: 26px; padding: 0 10px; line-height: 24px; font-size: 12px;
+}

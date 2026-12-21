@@ -1,4 +1,5 @@
 #include "engine/ops.h"
+#include "engine/dataset_store.h"
 #include "http_server.h"
 #include "plane_calib.h"
 #include "session.h"
@@ -45,6 +46,7 @@ int main(int argc, char** argv) {
     AssetStore::instance().init((dataRoot / "templates").string());
     ops::ContourModelStore::instance().init((dataRoot / "models" / "contour").string());
     ops::YoloModelStore::instance().init((dataRoot / "models" / "yolo").string());
+    ops::DatasetStore::instance().init((dataRoot / "datasets").string());
     CalibrationStore::instance().init((dataRoot / "calib").string());
     plane_calib::PlaneCalibStore::instance().init(
         (dataRoot / "calib" / "plane").string());

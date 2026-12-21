@@ -4,6 +4,7 @@ const path = require('node:path')
 const http = require('node:http')
 const fs = require('node:fs')
 const setupTools = require('./setup-tools.cjs')
+const trainTools = require('./train-tools.cjs')
 
 const PORT = 8848
 const SMOKE = process.env.VN_SMOKE === '1'
@@ -221,6 +222,18 @@ function createSetupWindow() {
   return win
 }
 
+// 标注训练 IPC：与 setup 类似，但由普通主窗口调用
+function registerTrainIPC() {
+  ipcMain.handle('train:env', () => trainTools.checkEnv())
+  ipcMain.handle('train:start', (e, opts) => {
+    const wc = e.sender
+    return trainTools.start(opts, (ev) => {
+      if (wc && !wc.isDestroyed()) wc.send('train:event', ev)
+    })
+  })
+  ipcMain.handle('train:cancel', () => ({ ok: trainTools.cancel() }))
+}
+
 // setup 模式的 IPC handlers
 function registerSetupIPC() {
   ipcMain.handle('setup:detect', () => setupTools.detect())
@@ -281,6 +294,8 @@ app.whenReady().then(() => {
     createSetupWindow()
     return
   }
+
+  registerTrainIPC()
 
   ping((running) => {
     if (!running) startBackend()
