@@ -971,6 +971,19 @@ const DEMO_SCHEMES = [
     params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 50, classFilter: 'workpiece', draw: true, drawCenter: true } },
   { key: 'indmatch', sampleKey: 'indmatch', name: '工业件匹配', op: 'template_match',
     params: { method: 'ccoeff', threshold: 0.6, maxCount: 5, scaleMin: 0.8, scaleMax: 1.2, scaleSteps: 9, draw: true } },
+  // 其余训练类型示例：分割 / 姿态关键点 / 旋转框（各对应一个示例模型）
+  { key: 'scratchseg', sampleKey: 'scratch', name: '划痕分割', op: 'yolo_seg',
+    noGray: true, noTemplate: true, needsYoloModel: true, modelTask: 'segment', modelMatch: 'demoseg|划痕分割',
+    hint: '实例分割示例：输出掩膜面积与最大占比；模型 示例·划痕分割 v1',
+    params: { conf: 0.3, iou: 0.3, imgsz: 448, maxCount: 20, classFilter: '', maskThresh: 0.5, minArea: 0, draw: true } },
+  { key: 'pose', sampleKey: 'pose', name: '拨杆角度·姿态关键点', op: 'yolo_pose',
+    noGray: true, noTemplate: true, needsYoloModel: true, modelTask: 'pose', modelMatch: 'demopose|拨杆',
+    hint: '姿态关键点示例：输出轴心/杆端/基准点与拨杆角度；模型 示例·拨杆姿态 v1',
+    params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 20, classFilter: '', kptConf: 0.5, draw: true } },
+  { key: 'obb', sampleKey: 'obb', name: '斜放工件·旋转框', op: 'yolo_obb',
+    noGray: true, noTemplate: true, needsYoloModel: true, modelTask: 'obb', modelMatch: 'demoobb|斜放',
+    hint: '旋转框示例：输出带角度的旋转框（cx/cy/w/h/angle）；模型 示例·斜放工件 v1',
+    params: { conf: 0.25, iou: 0.45, imgsz: 448, maxCount: 50, classFilter: '', draw: true } },
   // 视频示例放在最后：生成耗时较长，选中后显示实时进度。
   { key: 'contour_video', sampleKey: 'contour1280center', backendVideo: true,
     name: '轮廓匹配（运动视频）', op: 'contour_match',
@@ -1099,7 +1112,8 @@ async function generateDemo(key) {
         list = list.filter(m => re.test(m.id || '') || re.test(m.name || ''))
       }
       if (!list.length) {
-        ElMessage.warning(`未找到${wantTask === 'classify' ? '分类' : '检测'}模型；请先运行 python tools/train_industrial_yolo.py 生成示例模型`)
+        const nameMap = { detect: '检测', classify: '分类', segment: '分割', pose: '姿态', obb: '旋转框' }
+        ElMessage.warning(`未找到${nameMap[wantTask] || wantTask}示例模型；请先在标注训练页用对应示例数据集训练模型`)
         return
       }
       yoloModelId = list[0].id
@@ -1209,6 +1223,26 @@ async function onUseTrainedModel(payload) {
         },
         position: { x: 500, y: 210 }
       }
+    } else if (task === 'pose') {
+      opNode = {
+        id: 'n2', op: 'yolo_pose',
+        params: {
+          aiModel: payload.modelId, conf: 0.25, iou: 0.45,
+          imgsz: payload.imgsz || 448, maxCount: 20, classFilter: '',
+          kptConf: 0.5, draw: true
+        },
+        position: { x: 500, y: 210 }
+      }
+    } else if (task === 'obb') {
+      opNode = {
+        id: 'n2', op: 'yolo_obb',
+        params: {
+          aiModel: payload.modelId, conf: 0.25, iou: 0.45,
+          imgsz: payload.imgsz || 448, maxCount: 50, classFilter: '',
+          draw: true
+        },
+        position: { x: 500, y: 210 }
+      }
     } else if (task === 'segment') {
       opNode = {
         id: 'n2', op: 'yolo_seg',
@@ -1230,7 +1264,7 @@ async function onUseTrainedModel(payload) {
         position: { x: 500, y: 210 }
       }
     }
-    const kind = task === 'classify' ? '分类' : task === 'segment' ? '分割' : '检测'
+    const kind = { classify: '分类', segment: '分割', pose: '姿态', obb: '旋转框' }[task] || '检测'
     const graph = {
       nodes: [
         { id: 's1', type: 'source', name: fname, position: { x: 60, y: 268 } },

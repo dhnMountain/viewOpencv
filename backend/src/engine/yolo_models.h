@@ -29,6 +29,7 @@ public:
         int imgsz = 640;
         std::vector<std::string> classes;
         std::vector<std::string> labels;   // 可选显示名（中文），与 classes 一一对应
+        std::vector<std::string> kptNames; // 姿态关键点名称（task=pose）
         std::string path;
     };
 
@@ -68,6 +69,7 @@ public:
             Item it = loadItemLocked(id);
             json j = {{"id", it.id}, {"name", it.name}, {"task", it.task},
                       {"imgsz", it.imgsz}, {"classes", it.classes}, {"labels", it.labels},
+                      {"kptNames", it.kptNames},
                       {"classCount", static_cast<int>(it.classes.size())}};
             std::error_code ec2;
             j["size"] = static_cast<long long>(fs::file_size(e.path(), ec2));
@@ -203,6 +205,11 @@ private:
                 if (j.contains("labels") && j["labels"].is_array()) {
                     for (const auto& c : j["labels"]) {
                         if (c.is_string()) it.labels.push_back(c.get<std::string>());
+                    }
+                }
+                if (j.contains("kptNames") && j["kptNames"].is_array()) {
+                    for (const auto& c : j["kptNames"]) {
+                        if (c.is_string()) it.kptNames.push_back(c.get<std::string>());
                     }
                 }
             } catch (...) {

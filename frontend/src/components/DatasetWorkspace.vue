@@ -13,24 +13,31 @@ const CLASS_COLORS = [
 ]
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 
-const TASK_LABEL = { detect: '目标检测', classify: '整图分类', segment: '实例分割' }
+const TASK_LABEL = { detect: '目标检测', classify: '整图分类', segment: '实例分割', pose: '姿态关键点', obb: '旋转框' }
 const datasets = ref([])
 const activeDatasetId = ref('')
 const detail = ref(null)
 const classes = ref([])
 const images = computed(() => (detail.value && detail.value.images) || [])
 const activeImageId = ref('')
-function emptyLabel() { return { name: '', width: 0, height: 0, boxes: [], polygons: [], classId: -1 } }
+function emptyLabel() { return { name: '', width: 0, height: 0, boxes: [], polygons: [], obbs: [], classId: -1 } }
 const label = ref(emptyLabel())
 const activeClassIdx = ref(0)
 const selectedBox = ref(-1)
 const selectedPoly = ref(-1)
+const selectedObb = ref(-1)
 const polyDraft = ref([])
 const polyCursor = ref(null)
 let vpDrag = null
+// 姿态：先画框，再按顺序点关键点；点满 K 个自动成为实例
+const posePending = ref(null)   // { cls, x, y, w, h }
+const posePoints = ref([])      // [[x,y], ...]
+// OBB 交互：移动/旋转/角点缩放
+let obbDrag = null
 const createDlg = ref(false)
 const newDsName = ref('')
 const newDsTask = ref('detect')
+const newDsKpts = ref('轴心,杆端,基准点')
 const tool = ref('draw')
 const filterMode = ref('all')
 const newClass = ref('')
@@ -48,6 +55,20 @@ let saveTimer = null
 
 const task = computed(() => (detail.value && detail.value.task) || 'detect')
 const taskLabel = computed(() => TASK_LABEL[task.value] || '目标检测')
+const kptNames = computed(() => {
+  const n = (detail.value && detail.value.kptNames) || []
+  return n.length ? n : ['点1', '点2', '点3']
+})
+const kptCount = computed(() => kptNames.value.length)
+const posePendingStyle = computed(() => {
+  const p = posePending.value
+  if (!p) return {}
+  return {
+    left: `${p.x * scale.value}px`, top: `${p.y * scale.value}px`,
+    width: `${p.w * scale.value}px`, height: `${p.h * scale.value}px`,
+    borderColor: classColor(p.cls)
+  }
+})
 const activeDataset = computed(() =>
   datasets.value.find(d => d.id === activeDatasetId.value) || null)
 const activeImage = computed(() =>
@@ -105,7 +126,37 @@ function imageStatus(img) {
     return (img.classId >= 0 && classes.value[img.classId]) ? classes.value[img.classId] : '未标注'
   }
   if (task.value === 'segment') return img.boxCount ? `多边形 ${img.boxCount}` : '未标注'
+  if (task.value === 'pose') return img.boxCount ? `姿态 ${img.boxCount}` : '未标注'
+  if (task.value === 'obb') return img.boxCount ? `旋转框 ${img.boxCount}` : '未标注'
   return img.boxCount ? `已标 ${img.boxCount}` : '未标注'
+}
+// OBB 四角点（与后端 / 训练导出同一约定）
+function obbCorners(o) {
+  const a = (Number(o.angle) || 0) * Math.PI / 180
+  const c = Math.cos(a), s = Math.sin(a)
+  const dxw = (Number(o.w) || 0) / 2 * c, dyw = (Number(o.w) || 0) / 2 * s
+  const dxh = -(Number(o.h) || 0) / 2 * s, dyh = (Number(o.h) || 0) / 2 * c
+  return [
+    [o.cx + dxw + dxh, o.cy + dyw + dyh],
+    [o.cx + dxw - dxh, o.cy + dyw - dyh],
+    [o.cx - dxw - dxh, o.cy - dyw - dyh],
+    [o.cx - dxw + dxh, o.cy - dyw + dyh]
+  ]
+}
+function obbPoints(o) {
+  return obbCorners(o).map(([x, y]) => `${x},${y}`).join(' ')
+}
+function normDeg(d) {
+  const a = ((d + 90) % 180 + 180) % 180
+  return a - 90
+}
+function obbRotateHandle(o) {
+  const a = (Number(o.angle) || 0) * Math.PI / 180
+  const dist = Math.sqrt(Math.pow(o.w / 2, 2) + Math.pow(o.h / 2, 2)) + 26 / scale.value
+  return [o.cx + Math.sin(a) * dist, o.cy - Math.cos(a) * dist]
+}
+function kptPath(list) {
+  return (list || []).map(k => `${k[0]},${k[1]}`).join(' ')
 }
 const trainCount = computed(() => {
   const n = images.value.length
@@ -167,8 +218,12 @@ async function openDataset(id) {
   activeClassIdx.value = Math.min(activeClassIdx.value, Math.max(0, classes.value.length - 1))
   selectedBox.value = -1
   selectedPoly.value = -1
+  selectedObb.value = -1
   polyDraft.value = []
   polyCursor.value = null
+  posePending.value = null
+  posePoints.value = []
+  obbDrag = null
   draft.value = null
   tool.value = task.value === 'segment' ? 'poly' : 'draw'
   const first = images.value.find(i => i.id === activeImageId.value) || images.value[0]
@@ -195,8 +250,9 @@ async function createDataset() {
   const name = (newDsName.value || '').trim()
   const t = newDsTask.value
   try {
-    const res = await api.post(
-      `/api/datasets?name=${encodeURIComponent(name)}&task=${encodeURIComponent(t)}`)
+    const q = new URLSearchParams({ name, task: t })
+    if (t === 'pose') q.set('kpts', (newDsKpts.value || '').trim())
+    const res = await api.post('/api/datasets?' + q.toString())
     createDlg.value = false
     ElMessage.success(`已创建「${name || '数据集'}」（${TASK_LABEL[t] || t}）`)
     await loadDatasets(res.id)
@@ -297,8 +353,12 @@ async function selectImage(uid, opts = {}) {
   if (dirty.value && !opts.skipSave) await saveLabel()
   selectedBox.value = -1
   selectedPoly.value = -1
+  selectedObb.value = -1
   polyDraft.value = []
   polyCursor.value = null
+  posePending.value = null
+  posePoints.value = []
+  obbDrag = null
   draft.value = null
   drag.value = null
   activeImageId.value = uid
@@ -309,8 +369,15 @@ async function selectImage(uid, opts = {}) {
       name: lb.name || '',
       width: lb.width || 0,
       height: lb.height || 0,
-      boxes: (lb.boxes || []).map(b => ({ cls: Number(b.cls) || 0, x: Number(b.x) || 0, y: Number(b.y) || 0, w: Number(b.w) || 0, h: Number(b.h) || 0 })),
+      boxes: (lb.boxes || []).map(b => {
+        const row = { cls: Number(b.cls) || 0, x: Number(b.x) || 0, y: Number(b.y) || 0, w: Number(b.w) || 0, h: Number(b.h) || 0 }
+        if (Array.isArray(b.kpts)) {
+          row.kpts = b.kpts.map(k => [Number(k[0]) || 0, Number(k[1]) || 0, k.length >= 3 ? Number(k[2]) : 2])
+        }
+        return row
+      }),
       polygons: (lb.polygons || []).map(p => ({ cls: Number(p.cls) || 0, points: (p.points || []).map(pt => [Number(pt[0]) || 0, Number(pt[1]) || 0]) })),
+      obbs: (lb.obbs || []).map(o => ({ cls: Number(o.cls) || 0, cx: Number(o.cx) || 0, cy: Number(o.cy) || 0, w: Number(o.w) || 0, h: Number(o.h) || 0, angle: Number(o.angle) || 0 })),
       classId: Number.isInteger(lb.classId) ? lb.classId : -1
     }
   } catch (e) {
@@ -374,6 +441,24 @@ async function saveLabel() {
   if (t === 'classify') {
     payload = { classId: label.value.classId }
     count = label.value.classId >= 0 ? 1 : 0
+  } else if (t === 'pose') {
+    payload = {
+      boxes: label.value.boxes.map(b => ({
+        cls: b.cls, x: Math.round(b.x * 10) / 10, y: Math.round(b.y * 10) / 10,
+        w: Math.round(b.w * 10) / 10, h: Math.round(b.h * 10) / 10,
+        kpts: (b.kpts || []).map(k => [Math.round(k[0] * 10) / 10, Math.round(k[1] * 10) / 10, k[2] ?? 2])
+      }))
+    }
+    count = payload.boxes.length
+  } else if (t === 'obb') {
+    payload = {
+      obbs: label.value.obbs.map(o => ({
+        cls: o.cls, cx: Math.round(o.cx * 10) / 10, cy: Math.round(o.cy * 10) / 10,
+        w: Math.round(o.w * 10) / 10, h: Math.round(o.h * 10) / 10,
+        angle: Math.round(normDeg(Number(o.angle) || 0) * 10) / 10
+      }))
+    }
+    count = payload.obbs.length
   } else if (t === 'segment') {
     payload = {
       polygons: label.value.polygons.map(p => ({
@@ -549,6 +634,46 @@ function onStageDown(e) {
     }
     return
   }
+  if (task.value === 'pose') {
+    if (posePending.value) {
+      const p = clampPoint(imgPoint(e))
+      posePoints.value.push([p.x, p.y])
+      if (posePoints.value.length >= kptCount.value) {
+        const pd = posePending.value
+        const kpts = posePoints.value.slice(0, kptCount.value).map(([x, y]) => [x, y, 2])
+        label.value.boxes.push({ cls: pd.cls, x: pd.x, y: pd.y, w: pd.w, h: pd.h, kpts })
+        selectedBox.value = label.value.boxes.length - 1
+        posePending.value = null
+        posePoints.value = []
+        markDirty()
+      }
+      return
+    }
+    if (tool.value === 'select') { selectedBox.value = -1; return }
+    if (!classes.value.length) {
+      ElMessage.warning('请在右侧先添加类别')
+      return
+    }
+    const p0 = clampPoint(imgPoint(e))
+    selectedBox.value = -1
+    draft.value = { x0: p0.x, y0: p0.y, x1: p0.x, y1: p0.y }
+    window.addEventListener('pointermove', onDrawMove)
+    window.addEventListener('pointerup', onDrawUp, { once: true })
+    return
+  }
+  if (task.value === 'obb') {
+    if (tool.value === 'select') { selectedObb.value = -1; return }
+    if (!classes.value.length) {
+      ElMessage.warning('请在右侧先添加类别')
+      return
+    }
+    const p0 = clampPoint(imgPoint(e))
+    selectedObb.value = -1
+    draft.value = { x0: p0.x, y0: p0.y, x1: p0.x, y1: p0.y }
+    window.addEventListener('pointermove', onDrawMove)
+    window.addEventListener('pointerup', onDrawUp, { once: true })
+    return
+  }
   if (task.value !== 'detect') return
   if (tool.value === 'select') {
     selectedBox.value = -1
@@ -563,6 +688,68 @@ function onStageDown(e) {
   draft.value = { x0: p.x, y0: p.y, x1: p.x, y1: p.y }
   window.addEventListener('pointermove', onDrawMove)
   window.addEventListener('pointerup', onDrawUp, { once: true })
+}
+function selectPoseBox(i) {
+  selectedBox.value = i
+  selectedPoly.value = -1
+  selectedObb.value = -1
+}
+function cancelPosePending() {
+  posePending.value = null
+  posePoints.value = []
+}
+/* ---------------- OBB 交互：移动 / 旋转 / 角点缩放 ---------------- */
+function startObbMove(e, i) {
+  if (e.button !== 0 || !label.value.obbs[i]) return
+  selectedObb.value = i
+  const p = imgPoint(e)
+  const o = label.value.obbs[i]
+  obbDrag = { mode: 'move', idx: i, sx: p.x, sy: p.y, orig: { cx: o.cx, cy: o.cy } }
+  window.addEventListener('pointermove', onObbMove)
+  window.addEventListener('pointerup', onObbUp, { once: true })
+}
+function startObbRotate(e, i) {
+  if (e.button !== 0 || !label.value.obbs[i]) return
+  e.stopPropagation()
+  e.preventDefault()
+  selectedObb.value = i
+  obbDrag = { mode: 'rotate', idx: i }
+  window.addEventListener('pointermove', onObbMove)
+  window.addEventListener('pointerup', onObbUp, { once: true })
+}
+function startObbScale(e, i, corner) {
+  if (e.button !== 0 || !label.value.obbs[i]) return
+  e.stopPropagation()
+  e.preventDefault()
+  selectedObb.value = i
+  obbDrag = { mode: 'scale', idx: i, corner }
+  window.addEventListener('pointermove', onObbMove)
+  window.addEventListener('pointerup', onObbUp, { once: true })
+}
+function onObbMove(e) {
+  if (!obbDrag) return
+  const o = label.value.obbs[obbDrag.idx]
+  if (!o) return
+  const p = imgPoint(e)
+  if (obbDrag.mode === 'move') {
+    o.cx = clamp(obbDrag.orig.cx + (p.x - obbDrag.sx), 0, label.value.width)
+    o.cy = clamp(obbDrag.orig.cy + (p.y - obbDrag.sy), 0, label.value.height)
+  } else if (obbDrag.mode === 'rotate') {
+    const deg = Math.atan2(p.y - o.cy, p.x - o.cx) * 180 / Math.PI + 90
+    o.angle = normDeg(deg)
+  } else if (obbDrag.mode === 'scale') {
+    const a = (Number(o.angle) || 0) * Math.PI / 180
+    const dx = p.x - o.cx, dy = p.y - o.cy
+    const lx = dx * Math.cos(a) + dy * Math.sin(a)
+    const ly = -dx * Math.sin(a) + dy * Math.cos(a)
+    o.w = Math.max(4, Math.abs(lx) * 2)
+    o.h = Math.max(4, Math.abs(ly) * 2)
+  }
+}
+function onObbUp() {
+  window.removeEventListener('pointermove', onObbMove)
+  obbDrag = null
+  markDirty()
 }
 function onStageMove(e) {
   if (task.value !== 'segment' || tool.value !== 'poly' || !polyDraft.value.length) return
@@ -661,6 +848,20 @@ function onDrawUp() {
   const h = Math.abs(d.y1 - d.y0)
   if (w < 3 || h < 3) return
   const cls = clamp(activeClassIdx.value, 0, Math.max(0, classes.value.length - 1))
+  if (task.value === 'obb') {
+    if (w < 4 || h < 4) return
+    label.value.obbs.push({ cls, cx: x + w / 2, cy: y + h / 2, w, h, angle: 0 })
+    selectedObb.value = label.value.obbs.length - 1
+    markDirty()
+    return
+  }
+  if (task.value === 'pose') {
+    if (w < 6 || h < 6) return
+    posePending.value = { cls, x, y, w, h }
+    posePoints.value = []
+    selectedBox.value = -1
+    return
+  }
   label.value.boxes.push({ cls, x, y, w, h })
   selectedBox.value = label.value.boxes.length - 1
   markDirty()
@@ -718,6 +919,13 @@ function onDragUp() {
 }
 
 function deleteSelected() {
+  if (task.value === 'obb') {
+    if (selectedObb.value < 0) return
+    label.value.obbs.splice(selectedObb.value, 1)
+    selectedObb.value = -1
+    markDirty()
+    return
+  }
   if (task.value === 'segment') {
     if (selectedPoly.value < 0) return
     label.value.polygons.splice(selectedPoly.value, 1)
@@ -740,6 +948,10 @@ function onKey(e) {
       if (selectedPoly.value >= 0) { e.preventDefault(); deleteSelected() }
       return
     }
+    if (task.value === 'obb') {
+      if (selectedObb.value >= 0) { e.preventDefault(); deleteSelected() }
+      return
+    }
     if (task.value === 'classify') return
     if (selectedBox.value >= 0) {
       e.preventDefault()
@@ -749,9 +961,11 @@ function onKey(e) {
   }
   if (e.key === 'Escape') {
     if (task.value === 'segment' && polyDraft.value.length) { cancelPoly(); return }
+    if (task.value === 'pose' && posePending.value) { cancelPosePending(); return }
     draft.value = null
     selectedBox.value = -1
     selectedPoly.value = -1
+    selectedObb.value = -1
     return
   }
   if (e.key === 'Enter' && task.value === 'segment' && polyDraft.value.length) {
@@ -777,7 +991,12 @@ function onKey(e) {
     if (idx < classes.value.length) {
       if (task.value === 'classify') { setClassify(idx); return }
       activeClassIdx.value = idx
-      if (task.value === 'segment') {
+      if (task.value === 'obb') {
+        if (selectedObb.value >= 0) {
+          const o = label.value.obbs[selectedObb.value]
+          if (o && o.cls !== idx) { o.cls = idx; markDirty() }
+        }
+      } else if (task.value === 'segment') {
         if (selectedPoly.value >= 0) {
           const p = label.value.polygons[selectedPoly.value]
           if (p && p.cls !== idx) { p.cls = idx; markDirty() }
@@ -820,6 +1039,18 @@ function openTrain() {
       ElMessage.warning('至少需要 1 张带多边形的标注图才能训练')
       return
     }
+  } else if (task.value === 'pose') {
+    const labeled = images.value.filter(i => i.boxCount > 0).length
+    if (!labeled) {
+      ElMessage.warning('至少需要 1 张带关键点的姿态标注图才能训练')
+      return
+    }
+  } else if (task.value === 'obb') {
+    const labeled = images.value.filter(i => i.boxCount > 0).length
+    if (!labeled) {
+      ElMessage.warning('至少需要 1 张旋转框标注图才能训练')
+      return
+    }
   }
   if (dirty.value) saveLabel()
   trainDlg.value = true
@@ -849,6 +1080,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointermove', onDrawMove)
   window.removeEventListener('pointermove', onDragMove)
   window.removeEventListener('pointermove', onVertexMove)
+  window.removeEventListener('pointermove', onObbMove)
   if (dirty.value) saveLabel()
 })
 
@@ -974,19 +1206,25 @@ watch(activeDatasetId, () => {
           <div class="ds-toolbar">
             <el-button size="small" :type="tool === 'select' ? 'primary' : ''" @click="tool = 'select'">选择</el-button>
             <el-button v-if="task === 'detect'" size="small" :type="tool === 'draw' ? 'primary' : ''" @click="tool = 'draw'">画框</el-button>
-            <el-button v-else size="small" :type="tool === 'poly' ? 'primary' : ''" @click="tool = 'poly'">多边形</el-button>
+            <el-button v-else-if="task === 'segment'" size="small" :type="tool === 'poly' ? 'primary' : ''" @click="tool = 'poly'">多边形</el-button>
+            <el-button v-else-if="task === 'pose'" size="small" :type="tool === 'draw' ? 'primary' : ''" @click="tool = 'draw'">画框+关键点</el-button>
+            <el-button v-else size="small" :type="tool === 'draw' ? 'primary' : ''" @click="tool = 'draw'">旋转框</el-button>
             <template v-if="task === 'segment' && polyDraft.length">
               <el-button size="small" type="success" plain @click="finishPoly">闭合（{{ polyDraft.length }} 点）</el-button>
               <el-button size="small" @click="cancelPoly">取消</el-button>
             </template>
+            <span v-if="task === 'pose' && posePending" class="ds-tip pose-tip">
+              关键点 {{ posePoints.length + 1 }}/{{ kptCount }}：{{ kptNames[posePoints.length] || '' }}
+              <el-button size="small" text @click="cancelPosePending">取消</el-button>
+            </span>
             <span class="ds-tb-sep"></span>
             <el-button size="small" @click="zoomBy(0.85)">缩小</el-button>
             <span class="ds-zoom">{{ Math.round(scale * 100) }}%</span>
             <el-button size="small" @click="zoomBy(1.18)">放大</el-button>
             <el-button size="small" @click="fitZoom">适应</el-button>
             <span class="ds-spacer"></span>
-            <el-button size="small" :disabled="task === 'segment' ? selectedPoly < 0 : selectedBox < 0" @click="deleteSelected">
-              {{ task === 'segment' ? '删除选中多边形' : '删除选中框' }}
+            <el-button size="small" :disabled="task === 'segment' ? selectedPoly < 0 : task === 'obb' ? selectedObb < 0 : selectedBox < 0" @click="deleteSelected">
+              {{ task === 'segment' ? '删除选中多边形' : task === 'obb' ? '删除选中旋转框' : '删除选中框' }}
             </el-button>
             <el-button size="small" :disabled="!activeImageId" @click="deleteActiveImage">删除图片</el-button>
           </div>
@@ -1025,10 +1263,9 @@ watch(activeDatasetId, () => {
                     ></span>
                   </template>
                 </div>
-                <div v-if="draftRect" class="ds-box draft" :style="draftStyle"></div>
               </template>
               <svg
-                v-else
+                v-else-if="task === 'segment'"
                 class="ds-svg"
                 :viewBox="`0 0 ${Math.max(1, label.width)} ${Math.max(1, label.height)}`"
                 preserveAspectRatio="none"
@@ -1074,6 +1311,113 @@ watch(activeDatasetId, () => {
                   />
                 </template>
               </svg>
+              <template v-else-if="task === 'pose'">
+                <svg
+                  class="ds-svg"
+                  :viewBox="`0 0 ${Math.max(1, label.width)} ${Math.max(1, label.height)}`"
+                  preserveAspectRatio="none"
+                >
+                  <template v-for="(b, i) in label.boxes" :key="'pose' + i">
+                    <polyline
+                      v-if="(b.kpts || []).length >= 2"
+                      class="ds-skel"
+                      :points="kptPath(b.kpts)"
+                      :stroke="classColor(b.cls)"
+                      stroke-width="2"
+                      vector-effect="non-scaling-stroke"
+                    />
+                    <g v-for="(k, j) in (b.kpts || [])" :key="'k' + i + '-' + j">
+                      <circle
+                        :cx="k[0]"
+                        :cy="k[1]"
+                        :r="(selectedBox === i ? 6 : 5) / scale"
+                        :fill="classColor(b.cls)"
+                        stroke="#101218"
+                        :stroke-width="1.5 / scale"
+                      />
+                      <text
+                        :x="k[0] + 8 / scale"
+                        :y="k[1] - 8 / scale"
+                        :font-size="12 / scale"
+                        :fill="classColor(b.cls)"
+                        class="ds-kpt-txt"
+                      >{{ j + 1 }}</text>
+                    </g>
+                  </template>
+                  <polyline
+                    v-if="posePoints.length >= 2"
+                    class="ds-pose-line"
+                    :points="kptPath(posePoints)"
+                    stroke-width="2"
+                    vector-effect="non-scaling-stroke"
+                  />
+                  <circle
+                    v-for="(pt, j) in posePoints"
+                    :key="'pp' + j"
+                    class="ds-pose-pt"
+                    :cx="pt[0]"
+                    :cy="pt[1]"
+                    :r="5 / scale"
+                    :stroke-width="1.5 / scale"
+                  />
+                </svg>
+                <div
+                  v-for="(b, i) in label.boxes"
+                  :key="'pb' + i"
+                  class="ds-box"
+                  :class="{ sel: selectedBox === i }"
+                  :style="boxStyle(b)"
+                  @pointerdown.stop="selectPoseBox(i)"
+                >
+                  <span class="ds-box-tag" :style="{ background: classColor(b.cls) }">{{ classLabel(b.cls) }} · {{ i + 1 }}</span>
+                </div>
+                <div v-if="posePending" class="ds-box pose-pending" :style="posePendingStyle">
+                  <span class="ds-box-tag" :style="{ background: classColor(posePending.cls) }">
+                    {{ posePoints.length + 1 }}/{{ kptCount }} {{ kptNames[posePoints.length] || '' }}
+                  </span>
+                </div>
+              </template>
+              <svg
+                v-else-if="task === 'obb'"
+                class="ds-svg"
+                :viewBox="`0 0 ${Math.max(1, label.width)} ${Math.max(1, label.height)}`"
+                preserveAspectRatio="none"
+              >
+                <polygon
+                  v-for="(o, i) in label.obbs"
+                  :key="'ob' + i"
+                  class="ds-poly ds-obb"
+                  :class="{ sel: selectedObb === i }"
+                  :points="obbPoints(o)"
+                  :fill="classColor(o.cls)"
+                  fill-opacity="0.14"
+                  :stroke="classColor(o.cls)"
+                  stroke-width="2"
+                  vector-effect="non-scaling-stroke"
+                  @pointerdown.stop="startObbMove($event, i)"
+                />
+                <template v-if="selectedObb >= 0 && label.obbs[selectedObb]">
+                  <circle
+                    v-for="(pt, j) in obbCorners(label.obbs[selectedObb])"
+                    :key="'oc' + j"
+                    class="ds-vtx"
+                    :cx="pt[0]"
+                    :cy="pt[1]"
+                    :r="5 / scale"
+                    :stroke-width="1.5 / scale"
+                    @pointerdown.stop="startObbScale($event, selectedObb, j)"
+                  />
+                  <circle
+                    class="ds-rot-handle"
+                    :cx="obbRotateHandle(label.obbs[selectedObb])[0]"
+                    :cy="obbRotateHandle(label.obbs[selectedObb])[1]"
+                    :r="6 / scale"
+                    :stroke-width="1.5 / scale"
+                    @pointerdown.stop="startObbRotate($event, selectedObb)"
+                  />
+                </template>
+              </svg>
+              <div v-if="draftRect" class="ds-box draft" :style="draftStyle"></div>
             </div>
             <div v-if="activeImageId" class="ds-page">{{ imageIndex + 1 }} / {{ images.length }}</div>
             <div v-if="saving" class="ds-saving">保存中…</div>
@@ -1085,6 +1429,18 @@ watch(activeDatasetId, () => {
               <span>Esc 取消当前多边形</span>
               <span>1–9 选择类别</span>
               <span>Delete 删除选中多边形 · 选中后拖拽顶点</span>
+            </template>
+            <template v-else-if="task === 'pose'">
+              <span>A / D 切换图片</span>
+              <span>拖拽画框 → 依次点击 {{ kptCount }} 个关键点（{{ kptNames.join(' → ') }}）</span>
+              <span>1–9 选择类别</span>
+              <span>Delete 删除选中目标 · Esc 取消未完成</span>
+            </template>
+            <template v-else-if="task === 'obb'">
+              <span>A / D 切换图片</span>
+              <span>空白处拖拽画旋转框</span>
+              <span>拖动框移动 · 拖角点缩放 · 拖上方圆点旋转</span>
+              <span>1–9 选择类别 · Delete 删除</span>
             </template>
             <template v-else>
               <span>A / D 切换图片</span>
@@ -1122,8 +1478,8 @@ watch(activeDatasetId, () => {
         </div>
 
         <div class="ds-side-hd" style="margin-top: 10px">
-          <span>{{ task === 'segment' ? '本图多边形' : task === 'classify' ? '本图类别' : '本图标注' }}</span>
-          <span class="mut">{{ task === 'segment' ? label.polygons.length : task === 'classify' ? (label.classId >= 0 ? 1 : 0) : label.boxes.length }}</span>
+          <span>{{ task === 'segment' ? '本图多边形' : task === 'obb' ? '本图旋转框' : task === 'pose' ? '本图姿态' : task === 'classify' ? '本图类别' : '本图标注' }}</span>
+          <span class="mut">{{ task === 'obb' ? label.obbs.length : task === 'segment' ? label.polygons.length : task === 'classify' ? (label.classId >= 0 ? 1 : 0) : label.boxes.length }}</span>
         </div>
         <div v-if="task === 'classify'" class="ds-boxes">
           <div class="ds-cls-cur" :class="{ on: label.classId >= 0 }">
@@ -1145,6 +1501,35 @@ watch(activeDatasetId, () => {
             <span class="mut coords">{{ Math.round(polyArea(p)) }}px²</span>
           </div>
           <div v-if="!label.polygons.length" class="ds-empty-small">当前图片还没有多边形，在画布上逐点点击，双击或回车闭合</div>
+        </div>
+        <div v-else-if="task === 'obb'" class="ds-boxes">
+          <div
+            v-for="(o, i) in label.obbs"
+            :key="i"
+            class="ds-box-item"
+            :class="{ on: selectedObb === i }"
+            @click="selectedObb = selectedObb === i ? -1 : i"
+          >
+            <span class="dot" :style="{ background: classColor(o.cls) }"></span>
+            <span class="nm">旋转框 {{ i + 1 }} · {{ classLabel(o.cls) }}</span>
+            <span class="mut coords">{{ Math.round(o.w) }}×{{ Math.round(o.h) }} · {{ Math.round(o.angle) }}°</span>
+          </div>
+          <div v-if="!label.obbs.length" class="ds-empty-small">当前图片还没有旋转框，在画布空白处拖拽创建；选中可拖角点缩放、拖上方圆点旋转</div>
+        </div>
+        <div v-else-if="task === 'pose'" class="ds-boxes">
+          <div
+            v-for="(b, i) in label.boxes"
+            :key="i"
+            class="ds-box-item"
+            :class="{ on: selectedBox === i }"
+            @click="selectPoseBox(selectedBox === i ? -1 : i)"
+          >
+            <span class="dot" :style="{ background: classColor(b.cls) }"></span>
+            <span class="nm">目标 {{ i + 1 }} · {{ classLabel(b.cls) }}</span>
+            <span class="mut coords">{{ (b.kpts || []).length }}/{{ kptCount }} 点</span>
+          </div>
+          <div v-if="posePending" class="ds-empty-small">正在点关键点：{{ posePoints.length }}/{{ kptCount }}（{{ kptNames[posePoints.length] || '' }}）</div>
+          <div v-else-if="!label.boxes.length" class="ds-empty-small">拖拽画框后依次点击 {{ kptCount }} 个关键点：{{ kptNames.join('、') }}</div>
         </div>
         <div v-else class="ds-boxes">
           <div
@@ -1180,9 +1565,11 @@ watch(activeDatasetId, () => {
         <div class="ds-task-opts">
           <div
             v-for="opt in [
-              { value: 'detect', label: '目标检测', desc: '画矩形框：缺陷 / 物体位置与类别' },
-              { value: 'classify', label: '整图分类', desc: '整张图选类别：OK/NG、正反面等' },
-              { value: 'segment', label: '实例分割', desc: '画多边形：缺陷轮廓与面积' }
+              { value: 'detect', label: '目标检测 detect', desc: '画矩形框：缺陷 / 物体位置与类别' },
+              { value: 'classify', label: '整图分类 classify', desc: '整张图选类别：OK/NG、正反面等' },
+              { value: 'segment', label: '实例分割 segment', desc: '画多边形：缺陷轮廓与面积' },
+              { value: 'pose', label: '姿态关键点 pose', desc: '框 + 关键点：拨杆角度、位置关系' },
+              { value: 'obb', label: '旋转框 OBB', desc: '带角度的旋转框：斜放工件 / 标签' }
             ]"
             :key="opt.value"
             class="ds-task-opt"
@@ -1193,6 +1580,10 @@ watch(activeDatasetId, () => {
             <div class="desc">{{ opt.desc }}</div>
           </div>
         </div>
+        <template v-if="newDsTask === 'pose'">
+          <label>关键点名称（按点击顺序，逗号分隔）</label>
+          <el-input v-model="newDsKpts" size="small" placeholder="轴心,杆端,基准点" />
+        </template>
         <div class="ds-create-tip">任务类型创建后不可修改；训练与推理会自动匹配对应模型。</div>
       </div>
       <template #footer>
@@ -1338,6 +1729,8 @@ watch(activeDatasetId, () => {
 }
 .ds-task-badge.t-classify { color: #3ddc97; border-color: #275444; background: #12251f; }
 .ds-task-badge.t-segment { color: #4a9eff; border-color: #2a4a72; background: #142238; }
+.ds-task-badge.t-pose { color: #f5a524; border-color: #5c4520; background: #2a2113; }
+.ds-task-badge.t-obb { color: #22d3ee; border-color: #1c4a55; background: #102329; }
 .ds-tip { font-size: 11px; color: #8b93a3; }
 .is-classify .ds-cls-stage {
   align-items: center; justify-content: center; flex-direction: column; gap: 12px; padding: 16px;
@@ -1370,6 +1763,14 @@ watch(activeDatasetId, () => {
 .ds-svg .ds-poly-draft { fill: none; stroke: #4a9eff; stroke-dasharray: 6 4; pointer-events: none; }
 .ds-svg .ds-poly-pt { fill: #4a9eff; pointer-events: none; }
 .ds-svg .ds-vtx { fill: #101218; stroke: #4a9eff; pointer-events: auto; cursor: move; }
+.ds-svg .ds-poly.ds-obb { pointer-events: auto; cursor: move; }
+.ds-svg .ds-skel { fill: none; pointer-events: none; opacity: .9; }
+.ds-svg .ds-kpt-txt { pointer-events: none; font-weight: 600; }
+.ds-svg .ds-pose-line { fill: none; stroke: #f5a524; stroke-dasharray: 6 4; pointer-events: none; }
+.ds-svg .ds-pose-pt { fill: #f5a524; pointer-events: none; }
+.ds-svg .ds-rot-handle { fill: #101218; stroke: #22d3ee; pointer-events: auto; cursor: grab; }
+.ds-box.pose-pending { border-style: dashed; border-color: #f5a524; pointer-events: none; }
+.ds-tip.pose-tip { color: #f5a524; display: inline-flex; align-items: center; gap: 4px; }
 .ds-create-form { display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
 .ds-create-form > label { font-size: 11.5px; color: #8b93a3; }
 .ds-task-opts { display: flex; flex-direction: column; gap: 6px; }

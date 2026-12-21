@@ -14,9 +14,9 @@ const visible = computed({
   set: (v) => emit('update:modelValue', v)
 })
 
-const TASK_LABEL = { detect: '目标检测', classify: '整图分类', segment: '实例分割' }
-const TASK_BASE = { detect: 'yolo11n.pt', classify: 'yolo11n-cls.pt', segment: 'yolo11n-seg.pt' }
-const TASK_IMGSZ = { detect: 448, classify: 224, segment: 448 }
+const TASK_LABEL = { detect: '目标检测', classify: '整图分类', segment: '实例分割', pose: '姿态关键点', obb: '旋转框 OBB' }
+const TASK_BASE = { detect: 'yolo11n.pt', classify: 'yolo11n-cls.pt', segment: 'yolo11n-seg.pt', pose: 'yolo11n-pose.pt', obb: 'yolo11n-obb.pt' }
+const TASK_IMGSZ = { detect: 448, classify: 224, segment: 448, pose: 448, obb: 448 }
 const task = computed(() => (props.dataset && props.dataset.task) || 'detect')
 const taskLabel = computed(() => TASK_LABEL[task.value] || '目标检测')
 
@@ -76,6 +76,8 @@ const resultMetrics = computed(() => {
 const trainTip = computed(() => {
   if (task.value === 'classify') return '训练前自动导出分类数据集（每类按 80/20 切分到 train/val）；完成后导出 ONNX + sidecar 并注册到模型库。'
   if (task.value === 'segment') return '训练前自动导出 YOLO 分割多边形标注（80/20 切分）；完成后导出 ONNX + sidecar 并注册到模型库。'
+  if (task.value === 'pose') return '训练前自动导出姿态关键点标注（含 kpt_shape，关闭左右翻转）；完成后导出 ONNX + sidecar 并注册到模型库。'
+  if (task.value === 'obb') return '训练前自动导出旋转框四角点标注（80/20 切分）；完成后导出 ONNX + sidecar 并注册到模型库。'
   return '训练前自动导出 YOLO 数据集（80/20 切分）；完成后自动导出 ONNX + sidecar 并注册到模型库。'
 })
 function appendLog(text, stream) {
@@ -225,7 +227,8 @@ function useModel() {
     task: result.value.task || task.value,
     imgsz: result.value.imgsz || form.imgsz,
     classes: result.value.classes || [],
-    labels: result.value.labels || result.value.classes || []
+    labels: result.value.labels || result.value.classes || [],
+    kptNames: result.value.kptNames || []
   })
   visible.value = false
 }

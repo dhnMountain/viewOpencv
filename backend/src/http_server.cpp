@@ -1426,7 +1426,8 @@ http::response<http::string_body> Server::route(const http::request<http::string
         if (path == "/api/datasets" && method == http::verb::post) {
             std::string err, id;
             if (!ops::DatasetStore::instance().create(queryValue(query, "name"),
-                                                       queryValue(query, "task"), err, id)) {
+                                                       queryValue(query, "task"),
+                                                       queryValue(query, "kpts"), err, id)) {
                 return makeJson({{"ok", false}, {"error", err}}, 400);
             }
             return makeJson({{"ok", true}, {"id", id}, {"task", queryValue(query, "task").empty() ? "detect" : queryValue(query, "task")}});

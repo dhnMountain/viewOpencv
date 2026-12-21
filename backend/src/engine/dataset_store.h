@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -53,22 +54,30 @@ public:
 
     // 当前开放创建的任务类型；读取时未识别的 task 一律回落 detect
     static bool creatableTask(const std::string& task) {
-        return task == "detect" || task == "classify" || task == "segment";
+        return task == "detect" || task == "classify" || task == "segment" ||
+               task == "pose" || task == "obb";
     }
 
     static std::string normTask(const std::string& task) {
-        if (task == "classify" || task == "segment") return task;
+        if (task == "classify" || task == "segment" || task == "pose" || task == "obb")
+            return task;
         return "detect";
     }
 
     static int labelCountFor(const std::string& task, const json& lb) {
         if (!lb.is_object()) return 0;
         if (task == "classify") return lb.value("classId", -1) >= 0 ? 1 : 0;
+        if (task == "obb") {
+            if (lb.contains("obbs") && lb["obbs"].is_array())
+                return static_cast<int>(lb["obbs"].size());
+            return 0;
+        }
         if (task == "segment") {
             if (lb.contains("polygons") && lb["polygons"].is_array())
                 return static_cast<int>(lb["polygons"].size());
             return 0;
         }
+        // detect / pose：boxes
         if (lb.contains("boxes") && lb["boxes"].is_array())
             return static_cast<int>(lb["boxes"].size());
         return 0;
@@ -111,11 +120,31 @@ public:
     }
 
     bool create(const std::string& name, const std::string& taskIn,
-                std::string& err, std::string& idOut) {
+                const std::string& kptsCsv, std::string& err, std::string& idOut) {
         std::string task = taskIn.empty() ? "detect" : taskIn;
         if (!creatableTask(task)) {
-            err = "不支持的任务类型: " + task + "（可选 detect / classify / segment）";
+            err = "不支持的任务类型: " + task + "（可选 detect / classify / segment / pose / obb）";
             return false;
+        }
+        json kptNames = json::array();
+        if (task == "pose") {
+            // 逗号分隔关键点名称；缺省给 3 个通用点
+            std::string cur;
+            const auto flush = [&]() {
+                const std::string t = trim(cur);
+                if (!t.empty() && kptNames.size() < 20) kptNames.push_back(t);
+                cur.clear();
+            };
+            for (char c : kptsCsv) {
+                if (c == ',' || c == ';' || c == '，') flush();
+                else cur.push_back(c);
+            }
+            flush();
+            if (kptNames.empty()) {
+                kptNames.push_back("点1");
+                kptNames.push_back("点2");
+                kptNames.push_back("点3");
+            }
         }
         std::lock_guard<std::mutex> lk(m_);
         if (dir_.empty()) { err = "数据集目录未初始化"; return false; }
@@ -132,6 +161,7 @@ public:
         if (ec) { err = "创建数据集目录失败"; return false; }
         const std::string disp = name.empty() ? ("数据集 " + id.substr(2)) : name;
         json meta = {{"id", id}, {"name", disp}, {"task", task}, {"createdAt", ms}};
+        if (task == "pose") meta["kptNames"] = kptNames;
         writeText(pathOf(id, "meta.json"), meta.dump(2));
         writeText(pathOf(id, "classes.json"), "[]");
         idOut = id;
@@ -192,6 +222,8 @@ public:
                     {"createdAt", meta.value("createdAt", 0LL)},
                     {"classes", classes},
                     {"images", images}};
+        if (meta.contains("kptNames") && meta["kptNames"].is_array())
+            out["kptNames"] = meta["kptNames"];
         return out;
     }
 
@@ -233,6 +265,7 @@ public:
                       {"width", img.cols}, {"height", img.rows}, {"boxes", json::array()}};
         if (task == "classify") label["classId"] = -1;
         if (task == "segment") label["polygons"] = json::array();
+        if (task == "obb") label["obbs"] = json::array();
         writeText(pathOf(id, "labels/" + uid + ".json"), label.dump(2));
         imgOut = {{"id", uid},
                   {"name", label["name"]},
@@ -327,8 +360,8 @@ public:
             json lb = readJson(lp);
             if (!lb.is_object()) continue;
             bool changed = false;
-            // detect boxes / segment polygons 共用 {cls} 字段
-            for (const char* key : {"boxes", "polygons"}) {
+            // detect boxes / segment polygons / obb obbs 共用 {cls} 字段
+            for (const char* key : {"boxes", "polygons", "obbs"}) {
                 if (!lb.contains(key) || !lb[key].is_array()) continue;
                 json kept = json::array();
                 for (const auto& b : lb[key]) {
@@ -379,6 +412,93 @@ public:
         const int H = lb.value("height", 0);
         json classes = readJson(pathOf(id, "classes.json"));
         const int classCount = classes.is_array() ? static_cast<int>(classes.size()) : 0;
+
+        if (task == "pose") {
+            if (!body.contains("boxes") || !body["boxes"].is_array()) {
+                err = "缺少 boxes 数组";
+                return false;
+            }
+            json kptNames = meta.contains("kptNames") && meta["kptNames"].is_array()
+                                ? meta["kptNames"] : json::array({"点1", "点2", "点3"});
+            const size_t K = kptNames.size();
+            json boxes = json::array();
+            for (const auto& b : body["boxes"]) {
+                if (!b.is_object()) continue;
+                const int cls = b.value("cls", -1);
+                if (cls < 0 || (classCount > 0 && cls >= classCount)) {
+                    err = "框的类别索引非法";
+                    return false;
+                }
+                double x = b.value("x", 0.0), y = b.value("y", 0.0);
+                double w = b.value("w", 0.0), h = b.value("h", 0.0);
+                if (!(w > 0.5) || !(h > 0.5)) continue;
+                x = std::max(0.0, x);
+                y = std::max(0.0, y);
+                if (W > 0) { w = std::min(w, W - x); }
+                if (H > 0) { h = std::min(h, H - y); }
+                if (w <= 0.5 || h <= 0.5) continue;
+                if (!b.contains("kpts") || !b["kpts"].is_array()) {
+                    err = "姿态框缺少 kpts 数组";
+                    return false;
+                }
+                if (b["kpts"].size() != K) {
+                    err = "关键点数量需为 " + std::to_string(K) + " 个";
+                    return false;
+                }
+                json kpts = json::array();
+                for (const auto& k : b["kpts"]) {
+                    if (!k.is_array() || k.size() < 2 || !k[0].is_number() || !k[1].is_number()) {
+                        err = "关键点坐标非法";
+                        return false;
+                    }
+                    double kx = std::clamp(k[0].get<double>(), 0.0,
+                                           static_cast<double>(std::max(W, 1)));
+                    double ky = std::clamp(k[1].get<double>(), 0.0,
+                                           static_cast<double>(std::max(H, 1)));
+                    double kv = 2.0;
+                    if (k.size() >= 3 && k[2].is_number()) kv = k[2].get<double>();
+                    kv = std::clamp(kv, 0.0, 2.0);
+                    kpts.push_back(json::array({kx, ky, kv}));
+                }
+                boxes.push_back({{"cls", cls}, {"x", x}, {"y", y}, {"w", w}, {"h", h},
+                                 {"kpts", kpts}});
+            }
+            lb["boxes"] = boxes;
+            if (!writeText(lp, lb.dump(2))) { err = "标注保存失败"; return false; }
+            return true;
+        }
+
+        if (task == "obb") {
+            if (!body.contains("obbs") || !body["obbs"].is_array()) {
+                err = "缺少 obbs 数组";
+                return false;
+            }
+            json obbs = json::array();
+            for (const auto& o : body["obbs"]) {
+                if (!o.is_object()) continue;
+                const int cls = o.value("cls", -1);
+                if (cls < 0 || (classCount > 0 && cls >= classCount)) {
+                    err = "旋转框的类别索引非法";
+                    return false;
+                }
+                double cx = o.value("cx", 0.0), cy = o.value("cy", 0.0);
+                double w = o.value("w", 0.0), h = o.value("h", 0.0);
+                double angle = o.value("angle", 0.0);
+                if (!(w > 1.0) || !(h > 1.0)) continue;
+                if (W > 0) cx = std::clamp(cx, 0.0, static_cast<double>(W));
+                if (H > 0) cy = std::clamp(cy, 0.0, static_cast<double>(H));
+                // 角度归一到 (-90, 90]
+                double a = std::fmod(angle + 90.0, 180.0);
+                if (a < 0) a += 180.0;
+                a -= 90.0;
+                if (a <= -90.0) a += 180.0;
+                obbs.push_back({{"cls", cls}, {"cx", cx}, {"cy", cy},
+                                {"w", w}, {"h", h}, {"angle", a}});
+            }
+            lb["obbs"] = obbs;
+            if (!writeText(lp, lb.dump(2))) { err = "标注保存失败"; return false; }
+            return true;
+        }
 
         if (task == "classify") {
             if (!body.contains("classId")) { err = "缺少 classId"; return false; }

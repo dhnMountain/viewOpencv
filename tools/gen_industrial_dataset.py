@@ -300,6 +300,151 @@ def idx_pad(i: int) -> str:
     return f"{i:03d}"
 
 
+
+# ----------------------------------------------------------------------------
+# 姿态关键点（拨杆）与旋转框（斜放工件）合成
+# ----------------------------------------------------------------------------
+def make_lever_scene(rng: np.random.Generator, w=640, h=480, dev_deg=None):
+    """工业拨杆/开关：返回 (image, obb_label, kpts)。
+    关键点顺序：0 轴心、1 杆端、2 基准点（轴心正上方刻度）。
+    """
+    arr = np.full((h, w), 48.0, np.float32)
+    arr += rng.normal(0, 4, (h, w))
+    yy, xx = np.mgrid[0:h, 0:w]
+    arr += 9 * (xx / w) + 6 * np.sin(yy / h * math.pi)
+    rgb = np.stack([arr * 0.94, arr * 0.98, arr * 1.06], axis=2)
+    img = Image.fromarray(np.clip(rgb, 0, 255).astype(np.uint8), "RGB")
+    d = ImageDraw.Draw(img)
+    cx = float(rng.uniform(230, w - 230))
+    cy = float(rng.uniform(245, h - 110))
+    if dev_deg is None:
+        dev_deg = float(rng.uniform(-55, 55))
+    rad = math.radians(dev_deg)
+    # 底座圆盘
+    R = 64
+    d.ellipse([cx - R, cy - R, cx + R, cy + R], fill=(74, 80, 92), outline=(140, 148, 160), width=3)
+    d.ellipse([cx - R + 12, cy - R + 12, cx + R - 12, cy + R - 12], outline=(52, 58, 68), width=2)
+    # 基准刻度（正上方）
+    ref_x, ref_y = cx, cy - 96
+    d.line([(ref_x, ref_y - 16), (ref_x, ref_y + 16)], fill=(60, 200, 255), width=5)
+    d.line([(ref_x - 10, ref_y - 8), (ref_x, ref_y - 16), (ref_x + 10, ref_y - 8)],
+           fill=(60, 200, 255), width=4, joint="curve")
+    # 拨杆与手柄
+    tip_x = cx + math.sin(rad) * 108
+    tip_y = cy - math.cos(rad) * 108
+    d.line([(cx, cy), (tip_x, tip_y)], fill=(34, 36, 42), width=19)
+    d.line([(cx, cy), (tip_x, tip_y)], fill=(238, 168, 58), width=13)
+    d.ellipse([tip_x - 18, tip_y - 18, tip_x + 18, tip_y + 18], fill=(255, 200, 80), outline=(40, 40, 46), width=3)
+    d.ellipse([tip_x - 6, tip_y - 6, tip_x + 6, tip_y + 6], fill=(60, 52, 40))
+    # 轴心
+    d.ellipse([cx - 17, cy - 17, cx + 17, cy + 17], fill=(188, 194, 204), outline=(30, 32, 38), width=3)
+    d.ellipse([cx - 6, cy - 6, cx + 6, cy + 6], fill=(40, 42, 48))
+    # 光照噪声
+    out = np.array(img).astype(np.float32) + rng.normal(0, 3, (h, w, 1))
+    img = Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), "RGB")
+    xs = [cx - R - 10, tip_x - 24, tip_x + 24, cx + R + 10]
+    ys = [cy - R - 10, tip_y - 24, tip_y + 24, cy + R + 10, ref_y - 20]
+    x0 = max(0, int(min(xs)))
+    y0 = max(0, int(min(ys)))
+    x1 = min(w, int(max(xs)) + 4)
+    y1 = min(h, int(max(ys[0:4])) + 8)
+    # 覆盖基准刻度：把 y0 上移包含参考点
+    y0 = max(0, min(y0, int(ref_y - 22)))
+    box = {"cls": 0, "x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0}
+    kpts = [[cx, cy, 2], [tip_x, tip_y, 2], [ref_x, ref_y, 2]]
+    return img, box, kpts
+
+
+def gen_pose_split(split: str, count: int, seed: int):
+    """姿态关键点数据集：images/train + labels/train（YOLO pose 文本：cls cx cy w h kx ky v ...）。"""
+    img_dir = DATASET / "pose" / "images" / split
+    lbl_dir = DATASET / "pose" / "labels" / split
+    img_dir.mkdir(parents=True, exist_ok=True)
+    lbl_dir.mkdir(parents=True, exist_ok=True)
+    w, h = 640, 480
+    for i in range(count):
+        rng = np.random.default_rng(seed + i)
+        im, box, kpts = make_lever_scene(rng, w, h)
+        im.save(img_dir / f"{split}_pose{i:03d}.jpg", quality=92)
+        cx = (box["x"] + box["w"] / 2) / w
+        cy = (box["y"] + box["h"] / 2) / h
+        bw = box["w"] / w
+        bh = box["h"] / h
+        parts = [f"0 {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}"]
+        for kx, ky, kv in kpts:
+            parts.append(f"{kx / w:.6f} {ky / h:.6f} {int(kv)}")
+        (lbl_dir / f"{split}_pose{i:03d}.txt").write_text(" ".join(parts), encoding="utf-8")
+
+
+def make_tilted_part(rng: np.random.Generator, L=128, T=38, angle: float = 0.0):
+    """长条金属工件（带端部槽/孔/色条），按 angle（度，顺时针为正）旋转。"""
+    im = Image.new("RGBA", (L, T), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle([1, 1, L - 2, T - 2], radius=7, fill=(176, 180, 188, 255),
+                        outline=(224, 228, 234, 255), width=2)
+    d.rectangle([L - 28, 8, L - 20, T - 8], fill=(42, 46, 54, 255))
+    d.ellipse([12, T // 2 - 6, 24, T // 2 + 6], fill=(36, 40, 46, 255))
+    d.line([L - 38, T // 2, L - 8, T // 2], fill=(90, 150, 255, 255), width=4)
+    arr = np.array(im).astype(np.float32)
+    yy, xx = np.mgrid[0:T, 0:L]
+    shade = 0.84 + 0.26 * (1 - xx / L)
+    arr[..., :3] = np.clip(arr[..., :3] * shade[..., None], 0, 255)
+    im = Image.fromarray(arr.astype(np.uint8), "RGBA")
+    return im.rotate(-angle, expand=True, resample=Image.BICUBIC)
+
+
+def gen_obb_split(split: str, count: int, seed: int):
+    """旋转框数据集：labels 为 cls x1 y1 x2 y2 x3 y3 x4 y4（四角点归一化）。"""
+    img_dir = DATASET / "obb" / "images" / split
+    lbl_dir = DATASET / "obb" / "labels" / split
+    img_dir.mkdir(parents=True, exist_ok=True)
+    lbl_dir.mkdir(parents=True, exist_ok=True)
+    w, h = 640, 480
+    L, T = 128, 38
+    for i in range(count):
+        rng = np.random.default_rng(seed + i)
+        im = conveyor_bg(rng, w, h)
+        n = 0 if rng.random() < 0.1 else int(rng.integers(2, 5))
+        placed = []   # 重叠检查用的 AABB
+        lines = []
+        for _ in range(n):
+            for _try in range(40):
+                angle = float(rng.uniform(-80, 80))
+                part = make_tilted_part(rng, L, T, angle)
+                pw, ph = part.size
+                if pw > w - 12 or ph > h - 12:
+                    continue
+                x = int(rng.integers(6, w - pw - 6))
+                y = int(rng.integers(6, h - ph - 6))
+                rect = (x, y, x + pw, y + ph)
+                if all(not overlap(rect, b, 8) for b in placed):
+                    im.paste(part, (x, y), part)
+                    placed.append(rect)
+                    cx, cy = x + pw / 2.0, y + ph / 2.0
+                    corners = obb_corners(cx, cy, L, T, angle)
+                    coords = " ".join(
+                        f"{min(1.0, max(0.0, px / w)):.6f} {min(1.0, max(0.0, py / h)):.6f}"
+                        for px, py in corners)
+                    lines.append("0 " + coords)
+                    break
+        im.save(img_dir / f"{split}_obb{i:03d}.jpg", quality=92)
+        (lbl_dir / f"{split}_obb{i:03d}.txt").write_text("\n".join(lines), encoding="utf-8")
+
+
+def obb_corners(cx, cy, w, h, angle_deg):
+    """与 Ultralytics xywhr2xyxyxyxy 同顺序的四角点（angle 为度）。"""
+    a = math.radians(angle_deg)
+    c, s = math.cos(a), math.sin(a)
+    dxw, dyw = w / 2 * c, w / 2 * s
+    dxh, dyh = -h / 2 * s, h / 2 * c
+    return [
+        (cx + dxw + dxh, cy + dyw + dyh),
+        (cx + dxw - dxh, cy + dyw - dyh),
+        (cx - dxw - dxh, cy - dyw - dyh),
+        (cx - dxw + dxh, cy - dyw + dyh),
+    ]
+
+
 def make_match_samples():
     S = 96
     patch = Image.new("RGB", (S, S), (24, 28, 36))
@@ -335,6 +480,10 @@ def main():
     gen_cls_split("val", 14, 7000)
     gen_seg_split("train", 60, 3000)
     gen_seg_split("val", 20, 8000)
+    gen_pose_split("train", 80, 4000)
+    gen_pose_split("val", 20, 9000)
+    gen_obb_split("train", 80, 5000)
+    gen_obb_split("val", 20, 10000)
 
     yaml = (
         f"path: {DATASET.as_posix()}/detect\n"
@@ -353,8 +502,27 @@ def main():
         "  0: scratch\n"
     )
     (DATASET / "seg" / "data.yaml").write_text(seg_yaml, encoding="utf-8")
+    pose_yaml = (
+        f"path: {DATASET.as_posix()}/pose\n"
+        "train: images/train\n"
+        "val: images/val\n"
+        "names:\n"
+        "  0: lever\n"
+        "kpt_shape: [3, 3]\n"
+    )
+    (DATASET / "pose" / "data.yaml").write_text(pose_yaml, encoding="utf-8")
+    obb_yaml = (
+        f"path: {DATASET.as_posix()}/obb\n"
+        "train: images/train\n"
+        "val: images/val\n"
+        "names:\n"
+        "  0: tilted_part\n"
+    )
+    (DATASET / "obb" / "data.yaml").write_text(obb_yaml, encoding="utf-8")
     meta = {"detect": {"classes": ["scratch", "workpiece"]}, "cls": {"classes": ["front", "back"]},
-            "seg": {"classes": ["scratch"]}}
+            "seg": {"classes": ["scratch"]},
+            "pose": {"classes": ["lever"], "kptNames": ["轴心", "杆端", "基准点"]},
+            "obb": {"classes": ["tilted_part"]}}
     (DATASET / "dataset.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
     # ---- 示例方案样本图 ----
@@ -375,6 +543,19 @@ def main():
     rng = np.random.default_rng(9004)
     make_part("back", rng).save(SAMPLES / "ex-frontback-back.png")
 
+    # 姿态示例图 / 旋转框示例图
+    rng = np.random.default_rng(9005)
+    im, _, _ = make_lever_scene(rng, 640, 480, dev_deg=28.0)
+    im.save(SAMPLES / "ex-pose-scene.png")
+
+    rng = np.random.default_rng(9006)
+    im = conveyor_bg(rng, 640, 480)
+    for angle, x, y in [(-34.0, 60, 90), (18.0, 300, 220), (58.0, 150, 300)]:
+        part = make_tilted_part(rng, 128, 38, angle)
+        cx, cy = x + part.size[0] / 2, y + part.size[1] / 2
+        im.paste(part, (int(cx - part.size[0] / 2), int(cy - part.size[1] / 2)), part)
+    im.save(SAMPLES / "ex-obb-scene.png")
+
     make_match_samples()
 
     n_train = sum(1 for _ in (DATASET / "detect" / "images" / "train").glob("*.jpg"))
@@ -383,7 +564,12 @@ def main():
     n_cls_va = sum(1 for _ in (DATASET / "cls" / "val").rglob("*.jpg"))
     n_seg_tr = sum(1 for _ in (DATASET / "seg" / "images" / "train").glob("*.jpg"))
     n_seg_va = sum(1 for _ in (DATASET / "seg" / "images" / "val").glob("*.jpg"))
+    n_pose_tr = sum(1 for _ in (DATASET / "pose" / "images" / "train").glob("*.jpg"))
+    n_pose_va = sum(1 for _ in (DATASET / "pose" / "images" / "val").glob("*.jpg"))
+    n_obb_tr = sum(1 for _ in (DATASET / "obb" / "images" / "train").glob("*.jpg"))
+    n_obb_va = sum(1 for _ in (DATASET / "obb" / "images" / "val").glob("*.jpg"))
     print(f"detect: train={n_train} val={n_val}; cls: train={n_cls_tr} val={n_cls_va}; seg: train={n_seg_tr} val={n_seg_va}")
+    print(f"pose: train={n_pose_tr} val={n_pose_va}; obb: train={n_obb_tr} val={n_obb_va}")
     print("samples:", sorted(p.name for p in SAMPLES.glob("ex-*.png")))
 
 

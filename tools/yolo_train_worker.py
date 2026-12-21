@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import random
 import shutil
 import sys
@@ -27,6 +28,12 @@ DEFAULT_BASE = {
     "detect": "yolo11n.pt",
     "classify": "yolo11n-cls.pt",
     "segment": "yolo11n-seg.pt",
+    "pose": "yolo11n-pose.pt",
+    "obb": "yolo11n-obb.pt",
+}
+TASK_LABEL = {
+    "detect": "目标检测", "classify": "整图分类", "segment": "实例分割",
+    "pose": "姿态关键点", "obb": "旋转框",
 }
 
 
@@ -48,8 +55,14 @@ def read_json(path: Path):
 def load_dataset(ds: Path):
     meta = read_json(ds / "meta.json") or {}
     task = meta.get("task", "detect")
-    if task not in ("detect", "classify", "segment"):
+    if task not in ("detect", "classify", "segment", "pose", "obb"):
         task = "detect"
+    kpt_names = meta.get("kptNames") or []
+    if not isinstance(kpt_names, list):
+        kpt_names = []
+    kpt_names = [str(x) for x in kpt_names if str(x).strip()]
+    if task == "pose" and not kpt_names:
+        kpt_names = ["点1", "点2", "点3"]
     classes = read_json(ds / "classes.json")
     if not isinstance(classes, list) or not classes:
         raise RuntimeError("数据集还没有类别，请先添加类别")
@@ -91,6 +104,61 @@ def load_dataset(ds: Path):
                 cid = -1
             it["class_id"] = cid
             it["has_label"] = cid >= 0
+        elif task == "obb":
+            obbs = []
+            for o in (lb.get("obbs") or []):
+                if not isinstance(o, dict):
+                    continue
+                c = valid_cls(o.get("cls", -1))
+                if c < 0:
+                    continue
+                try:
+                    cx = float(o.get("cx", 0)); cy = float(o.get("cy", 0))
+                    w = float(o.get("w", 0)); h = float(o.get("h", 0))
+                    ang = float(o.get("angle", 0))
+                except Exception:
+                    continue
+                if w > 1.0 and h > 1.0:
+                    obbs.append({"cls": c, "cx": cx, "cy": cy, "w": w, "h": h, "angle": ang})
+            it["obbs"] = obbs
+            it["has_label"] = bool(obbs)
+        elif task == "pose":
+            K = len(kpt_names)
+            boxes = []
+            for b in (lb.get("boxes") or []):
+                if not isinstance(b, dict):
+                    continue
+                c = valid_cls(b.get("cls", -1))
+                if c < 0:
+                    continue
+                try:
+                    x = float(b.get("x", 0)); y = float(b.get("y", 0))
+                    w = float(b.get("w", 0)); h = float(b.get("h", 0))
+                except Exception:
+                    continue
+                if not (w > 0.5 and h > 0.5):
+                    continue
+                raw_k = b.get("kpts") or []
+                if not isinstance(raw_k, list) or len(raw_k) != K:
+                    continue
+                kpts = []
+                ok = True
+                for k in raw_k:
+                    if not isinstance(k, (list, tuple)) or len(k) < 2:
+                        ok = False
+                        break
+                    try:
+                        kx = float(k[0]); ky = float(k[1])
+                        kv = float(k[2]) if len(k) >= 3 else 2.0
+                    except Exception:
+                        ok = False
+                        break
+                    kpts.append([kx, ky, kv])
+                if not ok:
+                    continue
+                boxes.append({"cls": c, "x": x, "y": y, "w": w, "h": h, "kpts": kpts})
+            it["boxes"] = boxes
+            it["has_label"] = bool(boxes)
         elif task == "segment":
             polys = []
             for p in (lb.get("polygons") or []):
@@ -132,8 +200,13 @@ def load_dataset(ds: Path):
     if len(items) < 2:
         raise RuntimeError("至少需要 2 张图片才能训练（建议每类几十张以上）")
     if not any(it["has_label"] for it in items):
-        hint = "请先在标注画布上画框" if task == "detect" else (
-            "请先给图片打类别" if task == "classify" else "请先在画布上画多边形")
+        hint = {
+            "detect": "请先在标注画布上画框",
+            "classify": "请先给图片打类别",
+            "segment": "请先在画布上画多边形",
+            "pose": "请先画框并点满关键点",
+            "obb": "请先在画布上画旋转框",
+        }[task]
         raise RuntimeError(f"还没有任何标注，{hint}")
 
     # 缺尺寸的补读图片头
@@ -160,7 +233,7 @@ def load_dataset(ds: Path):
         for i, n in enumerate(counts):
             if n < 2:
                 raise RuntimeError(f"类别「{classes[i]}」只有 {n} 张标注图，至少需要 2 张才能切分训练/验证")
-    return task, classes, items
+    return task, classes, items, kpt_names
 
 
 def export_detect(ds_id: str, task: str, classes, items):
@@ -234,6 +307,108 @@ def export_classify(ds_id: str, classes, items):
             ext = it["image"].suffix.lower()
             shutil.copyfile(it["image"], work / split / f"class_{ci}" / f"{it['uid']}{ext}")
             counts[split] += 1
+    return work, counts
+
+
+def split_indices(n: int):
+    """固定种子 80/20 切分，返回 (train_idx, val_idx)。"""
+    rng = random.Random(20241221)
+    idx = list(range(n))
+    rng.shuffle(idx)
+    n_val = max(1, int(round(n * 0.2)))
+    if n_val >= n:
+        n_val = max(1, n - 1)
+    val_set = set(idx[:n_val])
+    return [i for i in range(n) if i not in val_set], [i for i in range(n) if i in val_set]
+
+
+def export_pose(ds_id: str, classes, items, kpt_names):
+    """姿态关键点：labels = cls cx cy w h kx ky v ...（全部归一化）；yaml 带 kpt_shape。"""
+    work = WORK_ROOT / f"{ds_id}_{int(time.time())}"
+    if work.exists():
+        shutil.rmtree(work)
+    for sub in ("images/train", "images/val", "labels/train", "labels/val"):
+        (work / sub).mkdir(parents=True, exist_ok=True)
+    tr_idx, va_idx = split_indices(len(items))
+    val_set = set(va_idx)
+    counts = {"train": 0, "val": 0}
+    K = len(kpt_names)
+    for i, it in enumerate(items):
+        split = "val" if i in val_set else "train"
+        counts[split] += 1
+        ext = it["image"].suffix.lower()
+        shutil.copyfile(it["image"], work / "images" / split / f"{it['uid']}{ext}")
+        W = max(1, it["width"])
+        H = max(1, it["height"])
+        lines = []
+        for b in it.get("boxes", []):
+            cx = (b["x"] + b["w"] / 2) / W
+            cy = (b["y"] + b["h"] / 2) / H
+            bw = b["w"] / W
+            bh = b["h"] / H
+            parts = [f"{b['cls']} {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}"]
+            for kx, ky, kv in b["kpts"][:K]:
+                parts.append(f"{kx / W:.6f} {ky / H:.6f} {int(round(kv))}")
+            if len(parts) == 1 + K:
+                lines.append(" ".join(parts))
+        (work / "labels" / split / f"{it['uid']}.txt").write_text("\n".join(lines), encoding="utf-8")
+    names_yaml = "\n".join(f"  {i}: class_{i}" for i in range(len(classes)))
+    yaml = (f"path: {work.as_posix()}\n"
+            "train: images/train\n"
+            "val: images/val\n"
+            "names:\n"
+            f"{names_yaml}\n"
+            f"kpt_shape: [{K}, 3]\n")
+    (work / "data.yaml").write_text(yaml, encoding="utf-8")
+    return work, counts
+
+
+def obb_corners(cx, cy, w, h, angle_deg):
+    """与 Ultralytics xywhr2xyxyxyxy 同顺序（angle 为度）。"""
+    a = math.radians(angle_deg)
+    c, s = math.cos(a), math.sin(a)
+    dxw, dyw = w / 2 * c, w / 2 * s
+    dxh, dyh = -h / 2 * s, h / 2 * c
+    return [
+        (cx + dxw + dxh, cy + dyw + dyh),
+        (cx + dxw - dxh, cy + dyw - dyh),
+        (cx - dxw - dxh, cy - dyw - dyh),
+        (cx - dxw + dxh, cy - dyw + dyh),
+    ]
+
+
+def export_obb(ds_id: str, classes, items):
+    """OBB：labels = cls x1 y1 x2 y2 x3 y3 x4 y4（四角点归一化）。"""
+    work = WORK_ROOT / f"{ds_id}_{int(time.time())}"
+    if work.exists():
+        shutil.rmtree(work)
+    for sub in ("images/train", "images/val", "labels/train", "labels/val"):
+        (work / sub).mkdir(parents=True, exist_ok=True)
+    tr_idx, va_idx = split_indices(len(items))
+    val_set = set(va_idx)
+    counts = {"train": 0, "val": 0}
+    for i, it in enumerate(items):
+        split = "val" if i in val_set else "train"
+        counts[split] += 1
+        ext = it["image"].suffix.lower()
+        shutil.copyfile(it["image"], work / "images" / split / f"{it['uid']}{ext}")
+        W = max(1, it["width"])
+        H = max(1, it["height"])
+        lines = []
+        for o in it.get("obbs", []):
+            corners = obb_corners(o["cx"], o["cy"], o["w"], o["h"], o["angle"])
+            coords = " ".join(
+                f"{min(1.0, max(0.0, x / W)):.6f} {min(1.0, max(0.0, y / H)):.6f}"
+                for x, y in corners)
+            lines.append(f"{o['cls']} {coords}")
+        (work / "labels" / split / f"{it['uid']}.txt").write_text("\n".join(lines), encoding="utf-8")
+    names_yaml = "\n".join(f"  {i}: class_{i}" for i in range(len(classes)))
+    yaml = (f"path: {work.as_posix()}\n"
+            "train: images/train\n"
+            "val: images/val\n"
+            "names:\n"
+            f"{names_yaml}\n")
+    (work / "data.yaml").write_text(yaml, encoding="utf-8")
     return work, counts
 
 
@@ -326,18 +501,26 @@ def main() -> None:
         ds = Path(args.dataset)
         if not ds.exists():
             raise RuntimeError("数据集目录不存在")
-        task, classes, items = load_dataset(ds)
+        task, classes, items, kpt_names = load_dataset(ds)
         if args.task and args.task != task:
             raise RuntimeError(f"训练任务 {args.task} 与数据集类型 {task} 不一致")
-        task_label = {"detect": "目标检测", "classify": "整图分类", "segment": "实例分割"}[task]
+        task_label = TASK_LABEL.get(task, task)
         n_labeled = sum(1 for x in items if x["has_label"])
         msg = f"数据集 {ds.name}（{task_label}）：{len(items)} 张图片，{n_labeled} 张有标注，{len(classes)} 类"
+        if task == "pose":
+            msg += f"，关键点 {len(kpt_names)} 个（{'/'.join(kpt_names)}）"
         emit({"type": "stage", "stage": "split", "text": msg})
         log("[data] " + msg)
 
         if task == "classify":
             work, counts = export_classify(ds.name, classes, items)
             data_arg = str(work)
+        elif task == "pose":
+            work, counts = export_pose(ds.name, classes, items, kpt_names)
+            data_arg = str(work / "data.yaml")
+        elif task == "obb":
+            work, counts = export_obb(ds.name, classes, items)
+            data_arg = str(work / "data.yaml")
         else:
             work, counts = export_detect(ds.name, task, classes, items)
             data_arg = str(work / "data.yaml")
@@ -355,6 +538,10 @@ def main() -> None:
             base = DEFAULT_BASE["classify"]
         elif task == "segment" and "-seg" not in base:
             base = DEFAULT_BASE["segment"]
+        elif task == "pose" and "-pose" not in base:
+            base = DEFAULT_BASE["pose"]
+        elif task == "obb" and "-obb" not in base:
+            base = DEFAULT_BASE["obb"]
         elif task == "detect" and any(s in base for s in ("-cls", "-seg", "-pose", "-obb")):
             base = DEFAULT_BASE["detect"]
 
@@ -385,12 +572,16 @@ def main() -> None:
 
         model.add_callback("on_fit_epoch_end", on_fit_epoch_end)
         run_name = args.id or "run"
-        model.train(
+        train_kwargs = dict(
             data=data_arg, epochs=args.epochs, imgsz=args.imgsz,
             batch=args.batch, device=device, workers=0,
             project=str(ROOT / "data" / "yolo_runs"), name=run_name,
             exist_ok=True, plots=False, verbose=False,
         )
+        # 姿态关键点有关键点顺序语义，禁用左右翻转避免骨架错位
+        if task == "pose":
+            train_kwargs["fliplr"] = 0.0
+        model.train(**train_kwargs)
 
         save_dir = Path(model.trainer.save_dir)
         metrics = collect_metrics(task, model.trainer, save_dir)
@@ -421,15 +612,20 @@ def main() -> None:
             "modelClasses": ordered,
             "metrics": metrics,
         }
+        if task == "pose":
+            meta["kptNames"] = kpt_names
         (MODELS / f"{file_id}.json").write_text(
             json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         dur = round(time.time() - t0, 1)
         log(f"[done] 模型已导出 → data/models/yolo/{file_id}.onnx（{dur}s）")
-        emit({
+        done_ev = {
             "type": "done", "modelId": file_id, "name": meta["name"], "task": task,
             "imgsz": args.imgsz, "epochs": args.epochs,
             "classes": classes, "labels": classes, "metrics": metrics, "durationSec": dur,
-        })
+        }
+        if task == "pose":
+            done_ev["kptNames"] = kpt_names
+        emit(done_ev)
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
         emit({"type": "error", "message": str(e)})

@@ -107,6 +107,21 @@ const hitDetail = computed(() => {
         ? ` · 最大占比 ${(Number(s.maxAreaRatio) * 100).toFixed(1)}%` : ''
       return `${s.count} 处${cls ? ' · ' + cls : ''} · 最高 ${f(s.best || 0)} · 置信度${ratio}`
     }
+    case 'yolo_pose': {
+      const cls = s.classes && typeof s.classes === 'object'
+        ? Object.entries(s.classes).map(([k, v]) => `${k}×${v}`).join(' ')
+        : ''
+      const ang = s.angle !== undefined ? ` · 角度 ${f(s.angle, 1)}°` : ''
+      return `${s.count} 处${cls ? ' · ' + cls : ''} · 最高 ${f(s.best || 0)}${ang}`
+    }
+    case 'yolo_obb': {
+      const cls = s.classes && typeof s.classes === 'object'
+        ? Object.entries(s.classes).map(([k, v]) => `${k}×${v}`).join(' ')
+        : ''
+      const first = (s.boxes && s.boxes[0]) || null
+      const ang = first && first.angle !== undefined ? ` · ${f(first.angle, 0)}°` : ''
+      return `${s.count} 处${cls ? ' · ' + cls : ''} · 最高 ${f(s.best || 0)} · 旋转框${ang}`
+    }
     case 'yolo_cls': {
       if (s.class === undefined) return s.error || ''
       return `${s.class} · 置信度 ${f(s.confidence || 0)}${s.expected ? ' · 期望 ' + s.expected : ''}`

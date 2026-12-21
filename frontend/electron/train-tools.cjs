@@ -71,7 +71,7 @@ function readDatasetTask(datasetDir) {
   try {
     const meta = JSON.parse(fs.readFileSync(path.join(datasetDir, 'meta.json'), 'utf8'))
     const t = String(meta.task || 'detect')
-    return ['detect', 'classify', 'segment'].includes(t) ? t : 'detect'
+    return ['detect', 'classify', 'segment', 'pose', 'obb'].includes(t) ? t : 'detect'
   } catch (e) {
     return 'detect'
   }
@@ -80,6 +80,8 @@ function readDatasetTask(datasetDir) {
 function baseForTask(task) {
   if (task === 'classify') return 'yolo11n-cls.pt'
   if (task === 'segment') return 'yolo11n-seg.pt'
+  if (task === 'pose') return 'yolo11n-pose.pt'
+  if (task === 'obb') return 'yolo11n-obb.pt'
   return 'yolo11n.pt'
 }
 
@@ -102,7 +104,10 @@ function start(opts, onEvent) {
   const want = baseForTask(task)
   const baseGiven = String((opts && opts.base) || '')
   const baseOk = task === 'classify' ? baseGiven.includes('-cls')
-    : task === 'segment' ? baseGiven.includes('-seg') : (baseGiven && !/-cls|-seg|-pose|-obb/.test(baseGiven))
+    : task === 'segment' ? baseGiven.includes('-seg')
+    : task === 'pose' ? baseGiven.includes('-pose')
+    : task === 'obb' ? baseGiven.includes('-obb')
+    : (baseGiven && !/-cls|-seg|-pose|-obb/.test(baseGiven))
   const base = baseOk ? baseGiven : want
   const id = 'm' + Date.now().toString(36)
 
