@@ -378,9 +378,11 @@ inline cv::Rect drawCrack(cv::Mat& img, Rand& r) {
     return clampRect(bb, W, H);
 }
 
-// 工件：旋转矩形 + 孔 + 槽，返回外接框
-inline cv::Rect drawWorkpiece(cv::Mat& img, Rand& r, int cx, int cy) {
+// 工件：旋转矩形 + 孔 + 槽，返回外接框；outAngle 回传长边方向角（(-90,90]）
+inline cv::Rect drawWorkpiece(cv::Mat& img, Rand& r, int cx, int cy, double* outAngle = nullptr) {
     const double w = r.uni(48, 74), h = r.uni(34, 54), ang = r.uni(-18, 18);
+    if (outAngle)
+        *outAngle = normAngleDeg(w >= h ? ang : ang + 90.0);
     cv::Point2f cs[4];
     obbCorners(cx, cy, w, h, ang, cs);
     std::vector<cv::Point> poly;
@@ -416,6 +418,7 @@ struct DetSample {
     cv::Mat img;
     std::vector<cv::Rect> boxes;
     std::vector<int> classes;
+    std::vector<double> angles;  // 可选：与 boxes 对齐的真值角度（工件类），缺陷类不使用
 };
 
 inline void addDetectDefect(DetSample& s, Rand& r, int cls) {
@@ -444,10 +447,12 @@ inline DetSample renderDetectDataset(int primaryCls, Rand& r) {
                 }
                 if (!ok) continue;
                 placed.emplace_back(cx, cy);
-                const cv::Rect bb = drawWorkpiece(s.img, r, cx, cy);
+                double ang = 0.0;
+                const cv::Rect bb = drawWorkpiece(s.img, r, cx, cy, &ang);
                 if (bb.width >= 10 && bb.height >= 10) {
                     s.boxes.push_back(bb);
                     s.classes.push_back(4);
+                    s.angles.push_back(ang);
                 }
                 break;
             }
@@ -472,9 +477,11 @@ inline DetSample renderDetectScene(int classIdx, uint32_t seed) {
         s.img = conveyorBg(r, 640, 480);
         const std::vector<cv::Point> centers = {{150, 140}, {470, 130}, {190, 345}, {440, 350}};
         for (const auto& c : centers) {
-            const cv::Rect bb = drawWorkpiece(s.img, r, c.x, c.y);
+            double ang = 0.0;
+            const cv::Rect bb = drawWorkpiece(s.img, r, c.x, c.y, &ang);
             s.boxes.push_back(bb);
             s.classes.push_back(4);
+            s.angles.push_back(ang);
         }
     } else {
         s.img = brushedMetal(r, 640, 480);
@@ -1381,11 +1388,13 @@ inline SceneRender renderScene(const SceneSpec& sc) {
         for (size_t i = 0; i < s.boxes.size(); ++i) {
             const std::string& cn = spec->classes[s.classes[i]];
             counts[cn] = counts.value(cn, 0) + 1;
-            boxes.push_back({{"cls", cn},
-                             {"cx", s.boxes[i].x + s.boxes[i].width / 2.0},
-                             {"cy", s.boxes[i].y + s.boxes[i].height / 2.0},
-                             {"w", s.boxes[i].width},
-                             {"h", s.boxes[i].height}});
+            json jb = {{"cls", cn},
+                       {"cx", s.boxes[i].x + s.boxes[i].width / 2.0},
+                       {"cy", s.boxes[i].y + s.boxes[i].height / 2.0},
+                       {"w", s.boxes[i].width},
+                       {"h", s.boxes[i].height}};
+            if (i < s.angles.size() && std::isfinite(s.angles[i])) jb["angle"] = s.angles[i];
+            boxes.push_back(jb);
         }
         out.truth["count"] = static_cast<int>(s.boxes.size());
         out.truth["classes"] = counts;

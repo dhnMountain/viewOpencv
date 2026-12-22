@@ -103,8 +103,9 @@ const hitDetail = computed(() => {
         ? Object.entries(s.classes).map(([k, v]) => `${k}×${v}`).join(' ')
         : ''
       const b0 = s.boxes && s.boxes[0]
-      const pos = b0 ? ` · #1 (${b0.cx},${b0.cy})` : ''
-      return `${s.count} 处${cls ? ' · ' + cls : ''} · 最高 ${f(s.best || 0)} · 置信度${pos}`
+      const pos = b0 ? ` · #1 X ${f(b0.cx, 0)} Y ${f(b0.cy, 0)}` : ''
+      const ang = b0 && b0.angle !== undefined ? ` · 角度 ${f(b0.angle, 1)}°` : ''
+      return `${s.count} 处${cls ? ' · ' + cls : ''} · 最高 ${f(s.best || 0)} · 置信度${pos}${ang}`
     }
     case 'yolo_seg': {
       const cls = s.classes && typeof s.classes === 'object'

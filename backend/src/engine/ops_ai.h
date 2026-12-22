@@ -111,7 +111,9 @@ public:
                          mkStr("classFilter", "类别过滤（逗号分隔）", ""),
                          mkBool("draw", "绘制检测框", true),
                          mkBool("drawCenter", "绘制中心与坐标", false),
-                         mkBool("drawIndex", "绘制序号", false)}};
+                         mkBool("drawIndex", "绘制序号", false),
+                         mkBool("estimateAngle", "轮廓角度估计（旋转框）", false),
+                         mkBool("drawAngle", "绘制角度", false)}};
         return i;
     }
 
@@ -124,6 +126,8 @@ public:
         draw_ = pBool(p, "draw", true);
         drawCenter_ = pBool(p, "drawCenter", false);
         drawIndex_ = pBool(p, "drawIndex", false);
+        estimateAngle_ = pBool(p, "estimateAngle", false);
+        drawAngle_ = pBool(p, "drawAngle", false);
         filter_.clear();
         const std::string raw = pStr(p, "classFilter", "");
         std::string cur;
@@ -304,18 +308,36 @@ public:
         }
         if (static_cast<int>(kept.size()) > maxCount_) kept.resize(maxCount_);
 
+        std::vector<AngleEst> est(kept.size());
+        int angleCount = 0;
+        if (estimateAngle_) {
+            for (size_t i = 0; i < kept.size(); ++i) {
+                est[i] = estimateBoxAngle(src, kept[i].box);
+                if (est[i].ok) ++angleCount;
+            }
+        }
+
         json byCls = json::object();
         float best = 0.f;
         json boxes = json::array();
-        for (const auto& d : kept) {
+        for (size_t i = 0; i < kept.size(); ++i) {
+            const auto& d = kept[i];
             const std::string& disp = labels[d.cls];
             byCls[disp] = byCls.value(disp, 0) + 1;
             best = std::max(best, d.score);
-            boxes.push_back({{"cls", disp}, {"conf", d.score},
-                             {"x", d.box.x}, {"y", d.box.y},
-                             {"w", d.box.width}, {"h", d.box.height},
-                             {"cx", d.box.x + d.box.width / 2},
-                             {"cy", d.box.y + d.box.height / 2}});
+            const double aabbCx = d.box.x + d.box.width / 2.0;
+            const double aabbCy = d.box.y + d.box.height / 2.0;
+            json jb = {{"cls", disp}, {"conf", d.score},
+                       {"x", d.box.x}, {"y", d.box.y},
+                       {"w", d.box.width}, {"h", d.box.height},
+                       {"cx", est[i].ok ? est[i].cx : aabbCx},
+                       {"cy", est[i].ok ? est[i].cy : aabbCy}};
+            if (est[i].ok) {
+                jb["angle"] = est[i].angle;
+                jb["rotW"] = est[i].w;
+                jb["rotH"] = est[i].h;
+            }
+            boxes.push_back(jb);
         }
         stats["count"] = static_cast<int>(kept.size());
         stats["hit"] = !kept.empty();
@@ -323,11 +345,14 @@ public:
         stats["classes"] = byCls;
         stats["boxes"] = boxes;
         stats["model"] = item.name;
+        if (estimateAngle_) stats["angleCount"] = angleCount;
 
         cv::Mat outImg = src.clone();
         if (draw_) {
             int idx = 0;
-            for (const auto& d : kept) {
+            for (size_t di = 0; di < kept.size(); ++di) {
+                const auto& d = kept[di];
+                const auto& ea = est[di];
                 const cv::Scalar col = colorOf(d.cls);
                 cv::rectangle(outImg, d.box, col, 2, cv::LINE_AA);
                 std::ostringstream oss;
@@ -344,20 +369,65 @@ public:
                               col, cv::FILLED);
                 cv::putText(outImg, label, cv::Point(lx + 4, ly - 2), cv::FONT_HERSHEY_SIMPLEX,
                             fs, cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
-                const cv::Point c(d.box.x + d.box.width / 2, d.box.y + d.box.height / 2);
+                const int ccx = static_cast<int>(std::lround(
+                    ea.ok ? ea.cx : d.box.x + d.box.width / 2.0));
+                const int ccy = static_cast<int>(std::lround(
+                    ea.ok ? ea.cy : d.box.y + d.box.height / 2.0));
+                const cv::Point c(ccx, ccy);
+                const cv::Scalar infoCol(0, 255, 255);
+                if (estimateAngle_ && drawAngle_ && ea.ok) {
+                    cv::Point2f cs[4];
+                    detCornersDeg(ea.cx, ea.cy, ea.w, ea.h, ea.angle, cs);
+                    std::vector<cv::Point> poly;
+                    for (int k = 0; k < 4; ++k)
+                        poly.emplace_back(static_cast<int>(std::lround(cs[k].x)),
+                                          static_cast<int>(std::lround(cs[k].y)));
+                    cv::polylines(outImg, poly, true, infoCol, 2, cv::LINE_AA);
+                    // 长轴方向线 + 角度弧（0° → angle）
+                    const cv::Point2f dir = dirDegFast(ea.angle);
+                    const cv::Point tip(
+                        static_cast<int>(std::lround(ea.cx + dir.x * (ea.w / 2.0 + 14.0))),
+                        static_cast<int>(std::lround(ea.cy + dir.y * (ea.w / 2.0 + 14.0))));
+                    cv::line(outImg, c, tip, infoCol, 2, cv::LINE_AA);
+                    cv::circle(outImg, tip, 4, infoCol, cv::FILLED, cv::LINE_AA);
+                    const cv::Point2f q(static_cast<float>(ea.cx + 26.0),
+                                        static_cast<float>(ea.cy));
+                    const cv::Point2f t(
+                        static_cast<float>(ea.cx + 26.0 * std::cos(ea.angle * CV_PI / 180.0)),
+                        static_cast<float>(ea.cy + 26.0 * std::sin(ea.angle * CV_PI / 180.0)));
+                    drawAngleArc(outImg, cv::Point2f(static_cast<float>(ea.cx),
+                                                     static_cast<float>(ea.cy)),
+                                 q, t, infoCol, 26);
+                }
                 if (drawCenter_) {
-                    cv::drawMarker(outImg, c, cv::Scalar(0, 255, 255), cv::MARKER_CROSS, 16, 1,
-                                   cv::LINE_AA);
-                    std::ostringstream coss;
-                    coss << "(" << c.x << "," << c.y << ") " << d.box.width << "x"
-                         << d.box.height;
-                    drawHudText(outImg, coss.str(), cv::Point(c.x + 7, c.y - 8),
-                                cv::Scalar(0, 255, 255), 0.42);
+                    cv::drawMarker(outImg, c, infoCol, cv::MARKER_CROSS, 16, 1, cv::LINE_AA);
+                }
+                // 坐标/尺寸/角度统一放在检测框下方两行，不压在中心与旋转框上
+                const bool hasAng = estimateAngle_ && drawAngle_ && ea.ok;
+                if (drawCenter_ || hasAng) {
+                    int ty = d.box.y + d.box.height + 18;
+                    if (ty > outImg.rows - 24) ty = std::max(14, outImg.rows - 26);
+                    const int tx = std::clamp(d.box.x, 0, std::max(0, outImg.cols - 170));
+                    if (drawCenter_) {
+                        std::ostringstream l1, l2;
+                        l1 << "X " << c.x << "  Y " << c.y;
+                        l2 << "W " << d.box.width << "  H " << d.box.height;
+                        if (hasAng) {
+                            l2 << "  A " << std::fixed << std::setprecision(1) << ea.angle
+                               << " deg";
+                        }
+                        drawHudText(outImg, l1.str(), cv::Point(tx, ty), infoCol, 0.44);
+                        const int ty2 = std::min(ty + 16, outImg.rows - 6);
+                        drawHudText(outImg, l2.str(), cv::Point(tx, ty2), infoCol, 0.42);
+                    } else if (hasAng) {
+                        std::ostringstream l1;
+                        l1 << "A " << std::fixed << std::setprecision(1) << ea.angle << " deg";
+                        drawHudText(outImg, l1.str(), cv::Point(tx, ty), infoCol, 0.44);
+                    }
                 }
                 if (drawIndex_) {
                     drawHudText(outImg, "#" + std::to_string(idx + 1),
-                                cv::Point(d.box.x + 4, d.box.y + 16), cv::Scalar(0, 255, 255),
-                                0.5);
+                                cv::Point(d.box.x + 4, d.box.y + 16), infoCol, 0.5);
                 }
                 ++idx;
             }
@@ -373,6 +443,94 @@ public:
     }
 
 private:
+    struct AngleEst {
+        bool ok = false;
+        double cx = 0, cy = 0, w = 0, h = 0, angle = 0;
+    };
+
+    static void detCornersDeg(double cx, double cy, double w, double h, double deg,
+                              cv::Point2f out[4]) {
+        const double a = deg * CV_PI / 180.0;
+        const double c = std::cos(a), s = std::sin(a);
+        const double dxw = w / 2.0 * c, dyw = w / 2.0 * s;
+        const double dxh = -h / 2.0 * s, dyh = h / 2.0 * c;
+        out[0] = cv::Point2f(static_cast<float>(cx + dxw + dxh), static_cast<float>(cy + dyw + dyh));
+        out[1] = cv::Point2f(static_cast<float>(cx + dxw - dxh), static_cast<float>(cy + dyw - dyh));
+        out[2] = cv::Point2f(static_cast<float>(cx - dxw - dxh), static_cast<float>(cy - dyw - dyh));
+        out[3] = cv::Point2f(static_cast<float>(cx - dxw + dxh), static_cast<float>(cy - dyw + dyh));
+    }
+
+    // 检测框 ROI 内轮廓角度估计：Otsu → 开运算 → 最大/含中心轮廓 → minAreaRect 长边方向
+    // 输出：angle ∈ (-90,90]，rotW≥rotH（长/短边），中心为旋转框中心；失败返回 ok=false（回退原框）
+    static AngleEst estimateBoxAngle(const cv::Mat& bgr, const cv::Rect& box) {
+        AngleEst e;
+        if (bgr.empty() || box.width < 10 || box.height < 10) return e;
+        const int rx0 = std::max(0, box.x - 4);
+        const int ry0 = std::max(0, box.y - 4);
+        const int rx1 = std::min(bgr.cols, box.x + box.width + 4);
+        const int ry1 = std::min(bgr.rows, box.y + box.height + 4);
+        if (rx1 - rx0 < 8 || ry1 - ry0 < 8) return e;
+        const cv::Rect roiRect(rx0, ry0, rx1 - rx0, ry1 - ry0);
+        cv::Mat gray, bin;
+        if (bgr.channels() == 3) cv::cvtColor(bgr(roiRect), gray, cv::COLOR_BGR2GRAY);
+        else gray = bgr(roiRect);
+        cv::GaussianBlur(gray, gray, cv::Size(3, 3), 0);
+        cv::threshold(gray, bin, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
+        const cv::Mat kernel = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
+        cv::morphologyEx(bin, bin, cv::MORPH_OPEN, kernel);
+        const cv::Point ctr((box.x + box.width / 2) - rx0, (box.y + box.height / 2) - ry0);
+        const double boxArea = static_cast<double>(box.width) * box.height;
+        const double maxSpan = std::hypot(static_cast<double>(box.width),
+                                          static_cast<double>(box.height));
+        double bestScore = -1.0;
+        cv::RotatedRect bestRR;
+        bool found = false;
+        for (int inv = 0; inv < 2; ++inv) {
+            cv::Mat m = inv ? ~bin : bin;
+            std::vector<std::vector<cv::Point>> cs;
+            cv::findContours(m.clone(), cs, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+            for (const auto& c : cs) {
+                if (c.size() < 4) continue;
+                const double area = cv::contourArea(c);
+                if (area < 0.20 * boxArea || area > 1.15 * boxArea) continue;
+                const bool contains = cv::pointPolygonTest(c, ctr, false) >= 0;
+                const double score = (contains ? 1e9 : 0.0) + area;
+                if (score <= bestScore) continue;
+                const cv::RotatedRect rr = cv::minAreaRect(c);
+                const double rw = std::max(rr.size.width, rr.size.height);
+                const double rh = std::min(rr.size.width, rr.size.height);
+                if (rw < 8.0 || rh < 6.0 || rw > maxSpan + 4.0) continue;
+                bestScore = score;
+                bestRR = rr;
+                found = true;
+            }
+        }
+        if (!found) return e;
+        cv::Point2f p[4];
+        bestRR.points(p);
+        const double d01 = std::hypot(p[1].x - p[0].x, p[1].y - p[0].y);
+        const double d12 = std::hypot(p[2].x - p[1].x, p[2].y - p[1].y);
+        const cv::Point2f a = d01 >= d12 ? p[0] : p[1];
+        const cv::Point2f b = d01 >= d12 ? p[1] : p[2];
+        double ang = std::atan2(b.y - a.y, b.x - a.x) * 180.0 / CV_PI;
+        ang = std::fmod(ang + 90.0, 180.0);
+        if (ang < 0.0) ang += 180.0;
+        ang -= 90.0;  // (-90, 90]
+        double ccx = bestRR.center.x + rx0;
+        double ccy = bestRR.center.y + ry0;
+        if (ccx < box.x - 8 || ccx > box.x + box.width + 8 ||
+            ccy < box.y - 8 || ccy > box.y + box.height + 8) return e;
+        ccx = std::clamp(ccx, 0.0, static_cast<double>(bgr.cols - 1));
+        ccy = std::clamp(ccy, 0.0, static_cast<double>(bgr.rows - 1));
+        e.ok = true;
+        e.angle = ang;
+        e.w = std::max(bestRR.size.width, bestRR.size.height);
+        e.h = std::min(bestRR.size.width, bestRR.size.height);
+        e.cx = ccx;
+        e.cy = ccy;
+        return e;
+    }
+
     static cv::Scalar colorOf(int cls) {
         static const std::vector<cv::Scalar> palette = {
             cv::Scalar(80, 220, 120), cv::Scalar(74, 158, 255), cv::Scalar(255, 165, 80),
@@ -391,6 +549,8 @@ private:
     bool draw_ = true;
     bool drawCenter_ = false;
     bool drawIndex_ = false;
+    bool estimateAngle_ = false;
+    bool drawAngle_ = false;
     std::vector<std::string> filter_;
 };
 

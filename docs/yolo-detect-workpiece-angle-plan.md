@@ -132,3 +132,32 @@
 - 工件定位示例显示编号、`X … Y …`、角度 `A xx.x°` 与旋转框/长轴线/弧；节点与预览命中说明带 X/Y 与角度；
 - 四类 detect 旧示例零回归；1° 级精度目标实测记录（角度 ≤2.5°、中心 ≤2.5px、性能增幅 ≤5ms）；
 - 后端/前端构建时间戳正确、正式应用在线、文档/记忆更新、提交并推送 `origin/main`。
+
+---
+
+## 9. 实施状态（2026-12-22 已完成并验证）
+
+**后端**
+- `backend/src/engine/ops_ai.h` → `YoloDetectOp`：
+  - 新增参数 `estimateAngle`（轮廓角度估计（旋转框），默认 false）、`drawAngle`（绘制角度，默认 false）；
+  - `estimateBoxAngle(src, box)`：ROI 外扩 4px → 灰度/高斯 → Otsu（双向极性 ± 反相二值均找轮廓，优先包含 ROI 中心的轮廓，面积门槛 20%~115% 检测框面积）→ 开运算 → `minAreaRect` → 长边方向角归一化 `(-90,90]`，`rotW≥rotH`，中心取旋转框中心并检查落在框外扩 8px 内；失败返回无效、字段省略、仍输出水平框；
+  - `boxes[]`：`x/y/w/h` 保持水平框；`cx/cy` 有效时为旋转框中心（更准），否则 AABB 中心；有效框追加 `angle/rotW/rotH`；`stats.angleCount` 有效角度个数；
+  - 绘制：水平框保留；`estimateAngle && drawAngle && angle` 有效时画旋转框、长轴方向线与圆点、`drawAngleArc` 角度弧；`drawCenter` 中心十字 + **检测框下方两行文字**（第一行 `X 190  Y 140`，第二行 `W 62  H 44 [ A 12.3 deg]`，不再使用 `(x,y)` 元组、不再压在中心与旋转框上）；`drawIndex` 左上角 `#n` 保留。
+- `backend/src/engine/demo_gen.h`：`drawWorkpiece` 新增 `outAngle` 回传（长边约定归一化）；`DetSample.angles`；`renderDetectScene(4)` / `renderDetectDataset(4)` 记录工件角度；detect 真值 `boxes[].angle`（仅工件类）。`det-workpiece` 真值：`(150,140) 6.2° / (470,129.5) 15.8° / (190,344.5) 1.8° / (439.5,350) -7.6°`。
+
+**前端**
+- `App.vue` `det-workpiece`：`estimateAngle:true、drawAngle:true`，描述「4 个工件定位：X/Y 中心 + 长边角度」，徽标 ['位置','角度','编号','判定']，hint 更新；
+- `OpNode.vue` / `PreviewPanel.vue`：`yolo_detect` 命中说明 `#1 X 470 Y 130 · 角度 15.9°`；
+- `ParamPanel.vue` 标签：`cx:'中心 X'、cy:'中心 Y'、x:'左上 X'、y:'左上 Y'、rotW:'旋转框长边'、rotH:'旋转框短边'、angleCount:'角度有效数'`。
+
+**实测结果（T1~T8）**
+- **T1 工件定位**：`mdemo_det1 示例·表面缺陷 v1` × `det-workpiece`：4/4，`angleCount=4`；四目标角度估计 15.95/6.34/1.97/-8.13°（真值 15.82/6.20/1.78/-7.62°），最大角差 **0.51°**；中心最大误差 **0.50px**（原 AABB 中心最大误差 1.58px，已改善）；`rotW/rotH` 例 53.3×39.8 / 49.3×31.1 / 55.1×44.9 / 60.8×34.2。
+- **T2 旋转一致性**：场景整体旋转 +25° / -25°（Pillow expand）后 4/4，角度与真值偏移最大偏差 **0.40° / 0.52°**。
+- **T3 字段语义**：`x/y/w/h` 为 AABB、`cx/cy` 为中心、`angle ∈ (-90,90]`、`rotW ≥ rotH`、`angleCount` 与有效框数一致，全部通过；关闭 `estimateAngle` 时 count/best/AABB 与开启时一致且无 `angle` 字段。
+- **T4 旧 detect 示例**：划痕 3 处/0.914、污渍 3 处/0.893、凹坑 3 处/0.950、裂纹 2 处/0.871；默认无 `angle` 字段、`angleCount` 不下发，均正常。
+- **T5 回退**：划痕场景强制开 `estimateAngle`：轮廓门槛不满足 → `angleCount=0`、无角度但 3 框/最高分不变，无崩溃；污渍/凹坑/裂纹开启时分别得到 3/3/2 个有效角度，计数与分数不变。
+- **T6 性能**：交替 8 次测量：关闭中位 **53.8ms**、开启中位 **57.0ms**，增量 **3.2ms**（最小增量 2.6ms），≤5ms 达标。
+- **T7 UI**：无头 Electron「生成示例 → 目标检测 → 工件定位」生成「工件定位示例 6」：节点命中 `4 处 · 工件×4 · 最高 0.96 · 置信度 · #1 X 470 Y 130 · 角度 15.9°`、判定值 4；参数面板出现「轮廓角度估计（旋转框）」「绘制角度」，运行结果显示 `角度有效数 4`；预览截图四目标均绘制旋转框/长轴线/圆点/角度弧，框下方 `X 150 Y 140` + `W 67 H 52 A 6.3 deg` 等两行文字清晰无重叠（初版中心文字与 #序号重叠，已改为框下两行）。
+- **T8 构建**：后端 Release exe 20:29:54（源码 20:28:08）；前端 bundle `main-bvJQJoTM.js` 20:25:15（源码 20:23:01）；正式应用重启后验证在线。
+
+**提交**：见 git log（`feat(yolo_detect): 工件定位示例角度估计与 X/Y 坐标标注`）。
