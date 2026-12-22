@@ -985,6 +985,17 @@ const DEMO_SCHEMES = [
               draw: true, drawCenter: true, drawAngle: true, drawIndex: true },
     chain: [{ op: 'condition', params: { source: 'n2', field: 'count', op: 'expectedCount', low: 4, draw: true } }],
     hint: '灰度匹配（NCC）· 旋转工件：输出分数 / 中心 / 角度；角度范围、步长、金字塔可在参数面板调整' },
+  { key: 'graymatchmask', sampleKey: 'gray-match-mask', name: '灰度匹配·抗遮挡（掩膜）', op: 'template_match',
+    genSceneKey: 'gray-match-mask',
+    genTemplateUrl: '/api/demo/scene/gray-match-mask/template', genTemplateName: '示例·灰度匹配掩膜模板',
+    genMaskUrl: '/api/demo/scene/gray-match-mask/mask', genMaskName: '示例·灰度匹配掩膜',
+    desc: '工件局部带可变标签/反光区：掩膜屏蔽干扰区后稳定定位', chips: ['位置', '角度', '掩膜', '判定'],
+    params: { method: 'ccoeff', threshold: 0.7, maxCount: 3, scaleMin: 1.0, scaleMax: 1.0, scaleSteps: 1,
+              angleMin: -65, angleMax: 65, angleStep: 5, pyramid: 2, maxOverlap: 50,
+              searchMode: 'all', sort: 'score', subpixel: true, timeoutMs: 0,
+              draw: true, drawCenter: true, drawAngle: true, drawIndex: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'count', op: 'expectedCount', low: 3, draw: true } }],
+    hint: '模板掩膜（屏蔽区）：白=参与匹配，黑=忽略；示例工件局部标签区随实例变化，未掩膜时分数下降，掩膜后 3/3 稳定命中' },
   // 视频示例放在最后：生成耗时较长，选中后显示实时进度。
   { key: 'contour_video', sampleKey: 'contour1280center', backendVideo: true,
     name: '轮廓匹配（运动视频）', op: 'contour_match',
@@ -1378,6 +1389,22 @@ async function registerSampleTemplate(key) {
   return tpl
 }
 
+// 自动生成的示例资产（场景模板 / 掩膜）：同名同类型已存在则复用，避免重复上传
+async function ensureDemoAsset(url, name, kind = 'template') {
+  const hit = (state.templates || []).find(
+    t => t.name === name && (t.kind || 'template') === kind
+  )
+  if (hit) return { id: hit.id, name }
+  const resp = await fetch(url)
+  if (!resp.ok) throw new Error(`资产图生成失败: ${url}`)
+  const res = await api.upload(
+    `/api/templates?name=${encodeURIComponent(name)}&group=${encodeURIComponent('内置示例')}&kind=${encodeURIComponent(kind)}`,
+    await resp.blob()
+  )
+  await refreshTemplates()
+  return { id: res.id, name }
+}
+
 async function generateDemo(key) {
   if (demoLoading) return
   demoLoading = true
@@ -1463,17 +1490,11 @@ async function generateDemo(key) {
       : (videoAsset
           ? { id: videoAsset, name: d.templateName || '示例·运动视频轮廓' }
           : (d.genTemplateUrl
-              ? await (async () => {
-                  const tb = await fetch(d.genTemplateUrl)
-                  if (!tb.ok) throw new Error(`模板图生成失败: ${d.genTemplateUrl}`)
-                  const res = await api.upload(
-                    `/api/templates?name=${encodeURIComponent(d.genTemplateName)}&group=${encodeURIComponent('内置示例')}`,
-                    await tb.blob()
-                  )
-                  await refreshTemplates()
-                  return { id: res.id, name: d.genTemplateName }
-                })()
+              ? await ensureDemoAsset(d.genTemplateUrl, d.genTemplateName, 'template')
               : await registerSampleTemplate(sampleKey)))
+    const mask = d.genMaskUrl
+      ? await ensureDemoAsset(d.genMaskUrl, d.genMaskName, 'mask')
+      : null
     await loadSource()
 
     // 管线：数据源 →（可选灰度）→ 工具算子 →（可选后续算子）。
@@ -1489,6 +1510,7 @@ async function generateDemo(key) {
     }
     const opParams = { ...d.params }
     if (tpl) opParams[d.templateParam || 'asset'] = tpl.id
+    if (mask) opParams.mask = mask.id
     if (yoloModelId) opParams.aiModel = yoloModelId
     nodes.push({ id: 'n2', op: d.op, params: opParams, position: { x: opX, y: 210 } })
     edges.push({ source: prev, target: 'n2', type: 'default' })

@@ -194,9 +194,10 @@ public:
     const OpInfo& info() const override {
         static OpInfo i{"template_match", "模板匹配", "匹配",
                         {assetParam(),
+                         maskParam(),
                          mkEnum("method", "匹配方法", {"ccoeff", "ccorr", "sqdiff"}, "ccoeff", true),
                          mkFloat("threshold", "最小匹配分数", 0.0, 1.0, 0.7, 0.01, true),
-                         mkInt("maxCount", "最多命中", 1, 50, 5),
+                         mkInt("maxCount", "最多命中", 1, 1000, 5),
                          mkFloat("scaleMin", "最小尺度", 0.25, 2.0, 1.0, 0.05, true),
                          mkFloat("scaleMax", "最大尺度", 0.25, 2.0, 1.0, 0.05, true),
                          mkInt("scaleSteps", "尺度采样数", 1, 32, 1),
@@ -210,7 +211,7 @@ public:
                          mkFloat("roiY", "ROI Y %", 0, 100, 0, 0.5),
                          mkFloat("roiW", "ROI 宽 %", 0, 100, 100, 0.5),
                          mkFloat("roiH", "ROI 高 %", 0, 100, 100, 0.5),
-                         mkEnum("sort", "排序", {"score", "x", "y"}, "score"),
+                         mkEnum("sort", "排序", {"score", "x", "y", "angle"}, "score"),
                          mkBool("subpixel", "亚像素精修", false),
                          mkInt("timeoutMs", "超时 ms", 0, 10000, 0),
                          mkBool("draw", "画框", true),
@@ -222,9 +223,10 @@ public:
 
     void setParams(const json& p) override {
         assetId_ = pStr(p, "asset", "");
+        maskId_ = pStr(p, "mask", "");
         method_ = pStr(p, "method", "ccoeff");
         threshold_ = pNum(p, "threshold", 0.7, 0.0, 1.0);
-        maxCount_ = pInt(p, "maxCount", 5, 1, 50);
+        maxCount_ = pInt(p, "maxCount", 5, 1, 1000);
         scaleMin_ = pNum(p, "scaleMin", 1.0, 0.25, 2.0);
         scaleMax_ = pNum(p, "scaleMax", 1.0, 0.25, 2.0);
         if (scaleMin_ > scaleMax_) std::swap(scaleMin_, scaleMax_);
@@ -268,10 +270,10 @@ public:
             return;
         }
 
-        // v2 路径：启用角度搜索或金字塔粗到精；否则走旧实现（行为逐位不变）
+        // v2 路径：启用角度搜索、金字塔粗到精或模板掩膜；否则走旧实现（行为逐位不变）
         const double angleLo = std::min(angleMin_, angleMax_);
         const double angleHi = std::max(angleMin_, angleMax_);
-        if (pyramid_ >= 2 || angleHi - angleLo >= 0.01) {
+        if (pyramid_ >= 2 || angleHi - angleLo >= 0.01 || !maskId_.empty()) {
             applyV2(in, gray, tplGray, out, stats);
             return;
         }
@@ -446,6 +448,125 @@ public:
         return out;
     }
 
+    static void rotateMask(const cv::Mat& mask, double angleDeg, cv::Mat& out) {
+        if (std::fabs(angleDeg) < 1e-6) {
+            out = mask;
+            return;
+        }
+        const double a = angleDeg * CV_PI / 180.0;
+        const int w = mask.cols, h = mask.rows;
+        const int bw = static_cast<int>(std::ceil(w * std::fabs(std::cos(a)) + h * std::fabs(std::sin(a))));
+        const int bh = static_cast<int>(std::ceil(w * std::fabs(std::sin(a)) + h * std::fabs(std::cos(a))));
+        cv::Mat M = cv::getRotationMatrix2D(cv::Point2f(w / 2.0f, h / 2.0f), -angleDeg, 1.0);
+        M.at<double>(0, 2) += (bw - w) / 2.0;
+        M.at<double>(1, 2) += (bh - h) / 2.0;
+        out = cv::Mat(bh, bw, CV_8U, cv::Scalar(0));
+        // 与 rotateTpl 一致用边缘复制填充，保证「全白掩膜」等价于无掩膜（掩膜仅屏蔽模板内部指定区）
+        cv::warpAffine(mask, out, M, cv::Size(bw, bh), cv::INTER_NEAREST, cv::BORDER_REPLICATE);
+        cv::threshold(out, out, 127, 255, cv::THRESH_BINARY);
+    }
+
+    // 评估匹配响应图：无掩膜走 OpenCV matchTemplate；有掩膜用加权 NCC/相关/平方差
+    // 返回语义与 OpenCV 对应 method 一致（sqdiff 为越小越好原值）
+    static cv::Mat evalMatch(const cv::Mat& img, const cv::Mat& tpl, const cv::Mat& mask,
+                             int method) {
+        cv::Mat res;
+        if (mask.empty()) {
+            cv::matchTemplate(img, tpl, res, method);
+            return res;
+        }
+        cv::Mat I, I2, T, W;
+        img.convertTo(I, CV_32F);
+        cv::multiply(I, I, I2);
+        tpl.convertTo(T, CV_32F);
+        mask.convertTo(W, CV_32F, 1.0 / 255.0);
+        double sumW = 0, sumWT = 0, sumWT2 = 0;
+        for (int y = 0; y < T.rows; ++y) {
+            const float* t = T.ptr<float>(y);
+            const float* w = W.ptr<float>(y);
+            for (int x = 0; x < T.cols; ++x) {
+                if (w[x] <= 0.5f) continue;
+                const double tv = t[x];
+                sumW += 1.0;
+                sumWT += tv;
+                sumWT2 += tv * tv;
+            }
+        }
+        const int rw = img.cols - tpl.cols + 1;
+        const int rh = img.rows - tpl.rows + 1;
+        res.create(rh, rw, CV_32F);
+        if (sumW < 8.0 || rw <= 0 || rh <= 0) {
+            res.setTo(method == cv::TM_SQDIFF_NORMED ? 1.0f : -1.0f);
+            return res;
+        }
+        cv::Mat B;
+        cv::matchTemplate(I2, W, B, cv::TM_CCORR);
+        if (method == cv::TM_CCOEFF_NORMED) {
+            const double meanT = sumWT / sumW;
+            const double varT = sumWT2 - sumW * meanT * meanT;
+            if (varT < 1e-6) {
+                res.setTo(-1.0f);
+                return res;
+            }
+            cv::Mat Tz(T.size(), CV_32F, cv::Scalar(0));
+            for (int y = 0; y < T.rows; ++y) {
+                const float* t = T.ptr<float>(y);
+                const float* w = W.ptr<float>(y);
+                float* o = Tz.ptr<float>(y);
+                for (int x = 0; x < T.cols; ++x)
+                    if (w[x] > 0.5f) o[x] = static_cast<float>(t[x] - meanT);
+            }
+            cv::Mat C, A;
+            cv::matchTemplate(I, Tz, C, cv::TM_CCORR);
+            cv::matchTemplate(I, W, A, cv::TM_CCORR);
+            for (int y = 0; y < rh; ++y) {
+                const float* a = A.ptr<float>(y);
+                const float* b = B.ptr<float>(y);
+                const float* c = C.ptr<float>(y);
+                float* o = res.ptr<float>(y);
+                for (int x = 0; x < rw; ++x) {
+                    const double av = a[x], bv = b[x], cv = c[x];
+                    const double varI = bv - av * av / sumW;
+                    const double den = std::sqrt(std::max(varI, 0.0) * varT);
+                    double v = (den > 1e-9) ? (cv / den) : -1.0;
+                    o[x] = static_cast<float>(std::clamp(v, -1.0, 1.0));
+                }
+            }
+            return res;
+        }
+        const double sumT2 = sumWT2;
+        cv::Mat Tw(T.size(), CV_32F, cv::Scalar(0));
+        for (int y = 0; y < T.rows; ++y) {
+            const float* t = T.ptr<float>(y);
+            const float* w = W.ptr<float>(y);
+            float* o = Tw.ptr<float>(y);
+            for (int x = 0; x < T.cols; ++x)
+                if (w[x] > 0.5f) o[x] = t[x];
+        }
+        cv::Mat C;
+        cv::matchTemplate(I, Tw, C, cv::TM_CCORR);
+        const bool sq = (method == cv::TM_SQDIFF_NORMED);
+        for (int y = 0; y < rh; ++y) {
+            const float* b = B.ptr<float>(y);
+            const float* c = C.ptr<float>(y);
+            float* o = res.ptr<float>(y);
+            for (int x = 0; x < rw; ++x) {
+                const double bv = b[x], cv = c[x];
+                const double den = std::sqrt(std::max(sumT2, 0.0) * std::max(bv, 0.0));
+                double v;
+                if (sq) {
+                    v = (den > 1e-9) ? ((sumT2 + bv - 2.0 * cv) / den) : 1.0;
+                    v = std::clamp(v, 0.0, 1.0);
+                } else {
+                    v = (den > 1e-9) ? (cv / den) : 0.0;
+                    v = std::clamp(v, 0.0, 1.0);
+                }
+                o[x] = static_cast<float>(v);
+            }
+        }
+        return res;
+    }
+
     static void cornersOf(double cx, double cy, double w, double h, double deg,
                           cv::Point2f out[4]) {
         const double a = deg * CV_PI / 180.0;
@@ -479,6 +600,18 @@ public:
         return std::clamp(0.5 * (l - r) / den, -0.5, 0.5);
     }
 
+    // 非均匀三点抛物线顶点（绝对坐标；x0<x1<x2），不钳制偏移
+    static bool parabolaVertexRaw(double x0, double f0, double x1, double f1,
+                                  double x2, double f2, double& xv) {
+        const double dl = x1 - x0, dr = x2 - x1;
+        if (dl <= 1e-9 || dr <= 1e-9) return false;
+        const double u = f0 - f1, v = f2 - f1;
+        const double den = 2.0 * (v * dl + u * dr);
+        if (std::fabs(den) < 1e-12) return false;
+        xv = x1 + (u * dr * dr - v * dl * dl) / den;
+        return true;
+    }
+
     static void hudText(cv::Mat& img, const std::string& text, cv::Point org, cv::Scalar col,
                         double scale) {
         cv::putText(img, text, org, cv::FONT_HERSHEY_SIMPLEX, scale, cv::Scalar(8, 10, 14), 3,
@@ -502,12 +635,43 @@ public:
     void applyV2(const cv::Mat& inColor, const cv::Mat& grayIn, const cv::Mat& tplGray,
                  cv::Mat& out, json& stats) {
         const auto t0 = std::chrono::steady_clock::now();
+        bool timeoutHit = false;
         auto timedOut = [&]() {
             if (timeoutMs_ <= 0) return false;
             const auto el = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - t0).count();
-            return el >= timeoutMs_;
+            if (el >= timeoutMs_) {
+                timeoutHit = true;
+                return true;
+            }
+            return false;
         };
+
+        // 模板掩膜（可选）：与模板同尺寸，非零=参与匹配，0=屏蔽
+        cv::Mat maskBin;
+        if (!maskId_.empty()) {
+            cv::Mat maskRaw = AssetStore::instance().image(maskId_);
+            if (maskRaw.empty()) {
+                out = inColor;
+                stats["error"] = "模板掩膜缺失: " + maskId_;
+                return;
+            }
+            cv::Mat maskGray;
+            if (maskRaw.channels() == 4) cv::cvtColor(maskRaw, maskGray, cv::COLOR_BGRA2GRAY);
+            else if (maskRaw.channels() == 3) cv::cvtColor(maskRaw, maskGray, cv::COLOR_BGR2GRAY);
+            else maskGray = maskRaw;
+            if (maskGray.size() != tplGray.size()) {
+                out = inColor;
+                stats["error"] = "模板掩膜尺寸需与模板一致";
+                return;
+            }
+            cv::threshold(maskGray, maskBin, 0, 255, cv::THRESH_BINARY);
+            if (cv::countNonZero(maskBin) < 16) {
+                out = inColor;
+                stats["error"] = "模板掩膜有效区域过小";
+                return;
+            }
+        }
 
         // 搜索 ROI（百分比）
         cv::Mat gray = grayIn;
@@ -533,19 +697,67 @@ public:
             for (int i = 0; i < scaleSteps_; ++i)
                 scales.push_back(scaleMin_ + (scaleMax_ - scaleMin_) * i / std::max(1, scaleSteps_ - 1));
 
-        // 缩放 + 旋转模板缓存
+        // 原始（未旋转）模板按尺度缓存：输出几何（w0×h0）必须与匹配用的旋转画布分离
+        std::vector<cv::Size> baseSz(scales.size(), tplGray.size());
+        std::map<int, cv::Mat> baseCache;
+        auto baseFor = [&](int si) -> cv::Mat {
+            auto it = baseCache.find(si);
+            if (it != baseCache.end()) return it->second;
+            const double s = scales[si];
+            cv::Mat b;
+            if (std::fabs(s - 1.0) <= 1e-6) b = tplGray;
+            else cv::resize(tplGray, b, cv::Size(), s, s, s < 1.0 ? cv::INTER_AREA : cv::INTER_CUBIC);
+            baseCache[si] = b;
+            baseSz[si] = b.size();
+            return b;
+        };
+        // 缩放 + 旋转模板缓存（旋转画布仅用于相关计算，外接尺寸不是目标框）
         std::map<std::pair<int, double>, cv::Mat> tplCache;
         auto tplFor = [&](int si, double angle) -> cv::Mat {
             auto k = std::make_pair(si, angle);
             auto it = tplCache.find(k);
             if (it != tplCache.end()) return it->second;
-            const double s = scales[si];
-            cv::Mat base = tplGray;
-            if (std::fabs(s - 1.0) > 1e-6)
-                cv::resize(tplGray, base, cv::Size(), s, s, s < 1.0 ? cv::INTER_AREA : cv::INTER_CUBIC);
+            cv::Mat base = baseFor(si);
             cv::Mat r = rotateTpl(base, angle);
             tplCache[k] = r;
             return r;
+        };
+        // 掩膜随模板同步缩放/旋转（扩边区域权重 0）
+        std::map<int, cv::Mat> baseMaskCache;
+        auto baseMaskFor = [&](int si) -> cv::Mat {
+            if (maskBin.empty()) return cv::Mat();
+            auto it = baseMaskCache.find(si);
+            if (it != baseMaskCache.end()) return it->second;
+            const double s = scales[si];
+            cv::Mat m;
+            if (std::fabs(s - 1.0) <= 1e-6) m = maskBin;
+            else {
+                cv::Mat baseT = baseFor(si);
+                cv::resize(maskBin, m, baseT.size(), 0, 0, cv::INTER_NEAREST);
+                cv::threshold(m, m, 127, 255, cv::THRESH_BINARY);
+            }
+            baseMaskCache[si] = m;
+            return m;
+        };
+        std::map<std::pair<int, double>, cv::Mat> maskCache;
+        auto maskFor = [&](int si, double angle) -> cv::Mat {
+            if (maskBin.empty()) return cv::Mat();
+            auto k = std::make_pair(si, angle);
+            auto it = maskCache.find(k);
+            if (it != maskCache.end()) return it->second;
+            cv::Mat r;
+            rotateMask(baseMaskFor(si), angle, r);
+            maskCache[k] = r;
+            return r;
+        };
+        auto maskAt = [&](int si, double angle, int g, const cv::Size& targetSize) -> cv::Mat {
+            if (maskBin.empty()) return cv::Mat();
+            cv::Mat mf = maskFor(si, angle);
+            if (g <= 1) return mf;
+            cv::Mat m;
+            cv::resize(mf, m, targetSize, 0, 0, cv::INTER_NEAREST);
+            cv::threshold(m, m, 127, 255, cv::THRESH_BINARY);
+            return m;
         };
 
         // 灰度金字塔缓存
@@ -564,16 +776,20 @@ public:
         const int mId = methodId();
         const bool hb = higherBetter();
 
-        // ---- 粗搜：顶层、角度步长 ×3、剪枝 ≥ 阈值×0.85 ----
+        // ---- 粗搜：顶层、角度步长 ×3 且封顶 15°（防大步长欠采样）、剪枝 ≥ 阈值×0.85 ----
         struct Cand {
             double score, cx, cy, angle;
             int si;
         };
         std::vector<Cand> cands;
+        const double coarseStep = std::clamp(angleStep_ * 3.0, 1.0, 15.0);
+        // 精修半窗：覆盖粗层半步长（保证任意步长下真实角度落在精修窗内）
+        const int refineK = (f > 1)
+            ? std::max(2, static_cast<int>(std::ceil(coarseStep / (2.0 * angleStep_))))
+            : 2;
         const double coarseThresh = threshold_ * 0.85;
         if (f > 1) {
-            const std::vector<double> coarse =
-                sampleAngles(angleMin_, angleMax_, std::max(angleStep_ * 3.0, 1.0));
+            const std::vector<double> coarse = sampleAngles(angleMin_, angleMax_, coarseStep);
             const cv::Mat& imgC = levelImg(f);
             for (size_t si = 0; si < scales.size() && !timedOut(); ++si) {
                 for (double a : coarse) {
@@ -584,8 +800,8 @@ public:
                     else tc = t;
                     if (tc.cols < 8 || tc.rows < 8 || tc.cols > imgC.cols || tc.rows > imgC.rows)
                         continue;
-                    cv::Mat res;
-                    cv::matchTemplate(imgC, tc, res, mId);
+                    cv::Mat mc = maskAt(static_cast<int>(si), a, f, tc.size());
+                    cv::Mat res = evalMatch(imgC, tc, mc, mId);
                     for (int k = 0; k < maxCount_; ++k) {
                         double mv = 0;
                         cv::Point ml;
@@ -616,8 +832,7 @@ public:
                     cv::Mat t = tplFor(static_cast<int>(si), a);
                     if (t.cols < 8 || t.rows < 8 || t.cols > gray.cols || t.rows > gray.rows)
                         continue;
-                    cv::Mat res;
-                    cv::matchTemplate(gray, t, res, mId);
+                    cv::Mat res = evalMatch(gray, t, maskFor(static_cast<int>(si), a), mId);
                     for (int k = 0; k < maxCount_; ++k) {
                         double mv = 0;
                         cv::Point ml;
@@ -695,7 +910,7 @@ public:
                 const cv::Rect roiRect(rx, ry, rw3, rh3);
                 const cv::Mat roi = imgL(roiRect);
                 std::vector<double> as;
-                for (int d = -2; d <= 2; ++d) {
+                for (int d = -refineK; d <= refineK; ++d) {
                     const double a = std::clamp(
                         bestAngle + d * angleStep_, std::min(angleMin_, angleMax_),
                         std::max(angleMin_, angleMax_));
@@ -717,8 +932,8 @@ public:
                     else tg = tf2;
                     if (tg.cols < 8 || tg.rows < 8 || tg.cols > roi.cols || tg.rows > roi.rows)
                         continue;
-                    cv::Mat res;
-                    cv::matchTemplate(roi, tg, res, mId);
+                    cv::Mat mg = maskAt(cd.si, a, g, tg.size());
+                    cv::Mat res = evalMatch(roi, tg, mg, mId);
                     double mv = 0;
                     cv::Point ml;
                     if (hb) cv::minMaxLoc(res, nullptr, &mv, nullptr, &ml);
@@ -741,9 +956,9 @@ public:
                     bestAngle = lAngle;
                     c = cv::Point2f((roiRect.x + lLoc.x + lTs.width / 2.0f) * g + roiOff.x,
                                     (roiRect.y + lLoc.y + lTs.height / 2.0f) * g + roiOff.y);
-                    cv::Mat tf3 = tplFor(cd.si, lAngle);
-                    bestW = tf3.cols;
-                    bestH = tf3.rows;
+                    // 真实 footprint 尺寸 = 未旋转的缩放模板尺寸（不能用扩边后的旋转画布）
+                    bestW = baseSz[cd.si].width;
+                    bestH = baseSz[cd.si].height;
                     if (g == 1) {
                         lastRes = lRes;
                         lastLoc = lLoc;
@@ -756,6 +971,7 @@ public:
 
             // 亚像素（x/y 用最终得分面，angle 用三个角度的得分）
             double dx = 0, dy = 0, dAng = 0;
+            bool boundaryFit = false;
             if (subpixel_) {
                 if (!lastRes.empty() && lastLoc.x > 0 && lastLoc.y > 0 &&
                     lastLoc.x < lastRes.cols - 1 && lastLoc.y < lastRes.rows - 1) {
@@ -767,17 +983,105 @@ public:
                                   rp1[lastLoc.x]);
                 }
                 if (lastAngles.size() >= 3) {
-                    for (size_t i = 1; i + 1 < lastAngles.size(); ++i) {
+                    size_t bi = lastAngles.size();
+                    for (size_t i = 0; i < lastAngles.size(); ++i) {
                         if (std::fabs(lastAngles[i].first - bestAngle) < 1e-6) {
-                            dAng = parabola(lastAngles[i - 1].second, lastAngles[i].second,
-                                            lastAngles[i + 1].second) * angleStep_;
+                            bi = i;
                             break;
                         }
                     }
+                    double xv = bestAngle;
+                    bool ok = false;
+                    if (bi == 0) {
+                        // 最佳点在区间左端：用首三点拟合，顶点最多向内移动半步（防平台/单调段跳一整步）
+                        double x = 0;
+                        if (parabolaVertexRaw(lastAngles[0].first, lastAngles[0].second,
+                                              lastAngles[1].first, lastAngles[1].second,
+                                              lastAngles[2].first, lastAngles[2].second, x)) {
+                            const double lim = 0.5 * (lastAngles[1].first - lastAngles[0].first);
+                            xv = std::clamp(x, lastAngles[0].first, lastAngles[0].first + lim);
+                            ok = true;
+                            boundaryFit = true;
+                        }
+                    } else if (bi + 1 == lastAngles.size()) {
+                        // 最佳点在区间右端：用末三点拟合，顶点最多向内移动半步
+                        const size_t n = lastAngles.size();
+                        double x = 0;
+                        if (parabolaVertexRaw(lastAngles[n - 3].first, lastAngles[n - 3].second,
+                                              lastAngles[n - 2].first, lastAngles[n - 2].second,
+                                              lastAngles[n - 1].first, lastAngles[n - 1].second, x)) {
+                            const double lim = 0.5 * (lastAngles[n - 1].first - lastAngles[n - 2].first);
+                            xv = std::clamp(x, lastAngles[n - 1].first - lim, lastAngles[n - 1].first);
+                            ok = true;
+                            boundaryFit = true;
+                        }
+                    } else if (bi < lastAngles.size()) {
+                        double x = 0;
+                        if (parabolaVertexRaw(lastAngles[bi - 1].first, lastAngles[bi - 1].second,
+                                              lastAngles[bi].first, lastAngles[bi].second,
+                                              lastAngles[bi + 1].first, lastAngles[bi + 1].second, x)) {
+                            const double lim = 0.5 * std::min(lastAngles[bi].first - lastAngles[bi - 1].first,
+                                                              lastAngles[bi + 1].first - lastAngles[bi].first);
+                            xv = std::clamp(x, bestAngle - lim, bestAngle + lim);
+                            ok = true;
+                        }
+                    }
+                    if (ok) {
+                        xv = std::clamp(xv, std::min(angleMin_, angleMax_),
+                                        std::max(angleMin_, angleMax_));
+                        dAng = xv - bestAngle;
+                    }
                 }
             }
-            results.push_back({bestScore, c.x + dx, c.y + dy, bestW, bestH,
-                               bestAngle + dAng, cd.si});
+            double finalAngle = bestAngle + dAng;
+            double finalScore = bestScore;
+            double finalCx = c.x + dx;
+            double finalCy = c.y + dy;
+            // 亚像素角度偏移后，用插值角度在最终小 ROI 复算分数与峰值位置（只升不降）
+            bool recalcAttempted = false, recalcImproved = false;
+            if (subpixel_ && std::fabs(dAng) > 0.05 && bestW > 0) {
+                cv::Mat tfR = tplFor(cd.si, finalAngle);
+                const int margin = static_cast<int>(std::max(tfR.cols, tfR.rows) * 0.25) + 2;
+                int rw = std::min(tfR.cols + margin * 2, gray.cols);
+                int rh = std::min(tfR.rows + margin * 2, gray.rows);
+                const int rx = std::clamp(static_cast<int>(std::lround(c.x - roiOff.x)) - rw / 2,
+                                          0, std::max(0, gray.cols - rw));
+                const int ry = std::clamp(static_cast<int>(std::lround(c.y - roiOff.y)) - rh / 2,
+                                          0, std::max(0, gray.rows - rh));
+                rw = std::min(rw, gray.cols - rx);
+                rh = std::min(rh, gray.rows - ry);
+                if (rw >= tfR.cols && rh >= tfR.rows) {
+                    recalcAttempted = true;
+                    cv::Mat resR = evalMatch(gray(cv::Rect(rx, ry, rw, rh)), tfR,
+                                             maskFor(cd.si, finalAngle), mId);
+                    double mv = 0;
+                    cv::Point ml;
+                    if (hb) cv::minMaxLoc(resR, nullptr, &mv, nullptr, &ml);
+                    else {
+                        double mnv = 0;
+                        cv::minMaxLoc(resR, &mnv, nullptr, &ml, nullptr);
+                        mv = 1.0 - mnv;
+                    }
+                    if (mv > finalScore) {
+                        recalcImproved = true;
+                        double rdx = 0, rdy = 0;
+                        if (ml.x > 0 && ml.y > 0 && ml.x < resR.cols - 1 &&
+                            ml.y < resR.rows - 1) {
+                            const float* row = resR.ptr<float>(ml.y);
+                            rdx = parabola(row[ml.x - 1], row[ml.x], row[ml.x + 1]);
+                            const float* rm1 = resR.ptr<float>(ml.y - 1);
+                            const float* rp1 = resR.ptr<float>(ml.y + 1);
+                            rdy = parabola(rm1[ml.x], resR.at<float>(ml.y, ml.x), rp1[ml.x]);
+                        }
+                        finalScore = mv;
+                        finalCx = (rx + ml.x + tfR.cols / 2.0f) + roiOff.x + rdx;
+                        finalCy = (ry + ml.y + tfR.rows / 2.0f) + roiOff.y + rdy;
+                    }
+                }
+            }
+            // 边界角外推拟合的复算分数没有更高 → 插值不可信，回退到网格最优角（位置仍保留 x/y 亚像素）
+            if (boundaryFit && recalcAttempted && !recalcImproved) finalAngle = bestAngle;
+            results.push_back({finalScore, finalCx, finalCy, bestW, bestH, finalAngle, cd.si});
         }
 
         // 阈值过滤 → 旋转框重叠率去重 → 排序 → 截断
@@ -808,6 +1112,11 @@ public:
         else if (sort_ == "y")
             std::sort(results.begin(), results.end(),
                       [](const Gm& a, const Gm& b) { return a.cy < b.cy; });
+        else if (sort_ == "angle")
+            std::sort(results.begin(), results.end(), [](const Gm& a, const Gm& b) {
+                if (std::fabs(a.angle - b.angle) > 1e-9) return a.angle < b.angle;
+                return a.score > b.score;
+            });
 
         // ---- 绘制与统计 ----
         cv::Mat canvas;
@@ -843,6 +1152,7 @@ public:
                                 {"x", static_cast<int>(mnx)}, {"y", static_cast<int>(mny)},
                                 {"w", static_cast<int>(mxx - mnx)}, {"h", static_cast<int>(mxy - mny)},
                                 {"cx", r.cx}, {"cy", r.cy}, {"angle", r.angle},
+                                {"tplW", r.w}, {"tplH", r.h},
                                 {"points", pts}});
             if (draw_) {
                 std::vector<cv::Point> poly;
@@ -928,6 +1238,8 @@ public:
         stats["topScore"] = topScore;
         stats["hit"] = !findings.empty();
         stats["items"] = findings;
+        if (timeoutHit) stats["timeout"] = true;
+        if (!maskId_.empty()) stats["masked"] = true;
         if (!assetId_.empty()) {
             auto meta = AssetStore::instance().meta(assetId_);
             if (meta.is_object()) stats["template"] = meta.value("name", assetId_);
@@ -942,11 +1254,24 @@ private:
         d.type = "asset";
         d.control = "asset";
         d.primary = true;
+        d.assetKind = "template";
         d.def = "";
         return d;
     }
 
-    std::string assetId_, method_ = "ccoeff";
+    static ParamDef maskParam() {
+        ParamDef d;
+        d.key = "mask";
+        d.label = "模板掩膜（屏蔽区）";
+        d.type = "asset";
+        d.control = "asset";
+        d.primary = false;
+        d.assetKind = "mask";
+        d.def = "";
+        return d;
+    }
+
+    std::string assetId_, maskId_, method_ = "ccoeff";
     double threshold_ = 0.7;
     int maxCount_ = 5;
     double scaleMin_ = 1.0, scaleMax_ = 1.0;

@@ -72,7 +72,12 @@ const hitDetail = computed(() => {
   if (!s) return ''
   const f = (v, d = 2) => Number(v).toFixed(d)
   switch (props.data.op) {
-    case 'template_match': return `${s.count} 处 · 最高 ${f(s.best)} · 匹配得分≥阈值`
+    case 'template_match': {
+      const first = s.items && s.items[0]
+      const hit = first && first.angle !== undefined
+        ? ` · #1 (${Math.round(first.cx)},${Math.round(first.cy)}) ${f(first.angle, 1)}°` : ''
+      return `${s.count} 处 · 最高 ${f(s.best)} · 匹配得分≥阈值${hit}${s.timeout ? ' · 超时，结果不完整' : ''}`
+    }
     case 'contour_match': {
       const cov = s.items && s.items[0] && s.items[0].coverage
       return `${s.count} 处 · 最高 ${f(s.best)}${cov ? ' · 覆盖 ' + Math.round(cov * 100) + '%' : ''}`

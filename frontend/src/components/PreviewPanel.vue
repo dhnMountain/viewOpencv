@@ -185,6 +185,9 @@ const hitItems = computed(() => {
       if (n.op === 'yolo_pose' && s.angle !== undefined) detail += ` · 角度 ${Number(s.angle).toFixed(1)}°`
       if (n.op === 'yolo_obb' && s.boxes && s.boxes[0] && s.boxes[0].angle !== undefined) detail += ` · ${Number(s.boxes[0].angle).toFixed(0)}°`
       if (n.op === 'yolo_detect' && s.boxes && s.boxes[0]) detail += ` · #1 (${s.boxes[0].cx},${s.boxes[0].cy})`
+      if (n.op === 'template_match' && s.items && s.items[0] && s.items[0].angle !== undefined)
+        detail += ` · #1 (${Math.round(s.items[0].cx)},${Math.round(s.items[0].cy)}) ${Number(s.items[0].angle).toFixed(1)}°`
+      if (s.timeout) detail += ' · 超时，结果不完整'
       const cov = s.items && s.items[0] && s.items[0].coverage
       if (cov !== undefined) detail += ` · 覆盖 ${Math.round(cov * 100)}%`
     }

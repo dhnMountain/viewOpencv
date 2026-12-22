@@ -1452,13 +1452,20 @@ http::response<http::string_body> Server::route(const http::request<http::string
                 truthOnly = true;
                 key.resize(key.size() - 6);
             }
-            // classic 场景附属模板图（如 gray-match/template）
-            const std::string tplSuffix = "/template";
-            if (key.size() > tplSuffix.size() &&
-                key.compare(key.size() - tplSuffix.size(), tplSuffix.size(), tplSuffix) == 0) {
-                const std::string base = key.substr(0, key.size() - tplSuffix.size());
+            // classic 场景附属图（gray-match/template、gray-match-mask/template|/mask）
+            std::string subSuffix;
+            for (const char* s : {"/template", "/mask"}) {
+                const std::string sfx(s);
+                if (key.size() > sfx.size() &&
+                    key.compare(key.size() - sfx.size(), sfx.size(), sfx) == 0) {
+                    subSuffix = sfx.substr(1);
+                    key.resize(key.size() - sfx.size());
+                    break;
+                }
+            }
+            if (!subSuffix.empty()) {
                 std::string bytes, derr;
-                if (!demo::DemoGen::instance().sceneTemplatePng(base, bytes, derr)) {
+                if (!demo::DemoGen::instance().sceneTemplatePng(key, subSuffix, bytes, derr)) {
                     return makeJson({{"ok", false}, {"error", derr}}, 404);
                 }
                 http::response<http::string_body> res{http::status::ok, 11};

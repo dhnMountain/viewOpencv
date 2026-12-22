@@ -262,7 +262,8 @@ inline const std::vector<SceneSpec>& sceneSpecs() {
         {"obb-label", "obb", "斜放标签", 2},
         {"obb-connector", "obb", "斜放连接器", 3},
         {"obb-mixed", "obb", "斜放工件混检", -1},
-        {"gray-match", "classic", "灰度匹配·旋转工件", -1}};
+        {"gray-match", "classic", "灰度匹配·旋转工件", -1},
+        {"gray-match-mask", "classic", "灰度匹配·抗遮挡（掩膜）", -1}};
     return scenes;
 }
 
@@ -1267,6 +1268,41 @@ inline void drawGrayWorkpiece(cv::Mat& img, double cx, double cy, double angleDe
     }
 }
 
+// 可变标签/反光区（局部坐标 lx0..lx1 × ly0..ly1）：模板为固定竖条纹，场景实例为随机斜条纹
+inline void drawGrayLabelPatch(cv::Mat& img, double cx, double cy, double angleDeg,
+                               bool templateStyle, int variantSeed,
+                               double lx0, double ly0, double lx1, double ly1) {
+    const double a = angleDeg * CV_PI / 180.0;
+    const double c = std::cos(a), s = std::sin(a);
+    auto P = [&](double lx, double ly) {
+        return cv::Point(static_cast<int>(std::lround(cx + lx * c - ly * s)),
+                         static_cast<int>(std::lround(cy + lx * s + ly * c)));
+    };
+    std::vector<cv::Point> quad = {P(lx0, ly0), P(lx1, ly0), P(lx1, ly1), P(lx0, ly1)};
+    if (templateStyle) {
+        cv::fillConvexPoly(img, quad, cv::Scalar(236, 236, 236), cv::LINE_AA);
+        for (double x = lx0 + 3; x < lx1 - 1; x += 7.0)
+            cv::line(img, P(x, ly0 + 2), P(x, ly1 - 2), cv::Scalar(45, 45, 45), 3, cv::LINE_AA);
+    } else {
+        cv::fillConvexPoly(img, quad, cv::Scalar(32, 36, 42), cv::LINE_AA);
+        const double h = ly1 - ly0;
+        const double step = 6.0 + variantSeed % 3;
+        const int col = std::clamp(225 - (variantSeed % 4) * 28, 90, 235);
+        for (double x = lx0 - h; x < lx1 + h; x += step) {
+            double t0 = 0.0, t1 = 1.0;
+            if (h > 1e-9) {
+                t0 = std::max(0.0, (lx0 - x) / h);
+                t1 = std::min(1.0, (lx1 - x) / h);
+            }
+            if (t1 <= t0) continue;
+            const double ax = x + t0 * h, ay = ly0 + t0 * (ly1 - ly0);
+            const double bx = x + t1 * h, by = ly0 + t1 * (ly1 - ly0);
+            cv::line(img, P(ax, ay), P(bx, by), cv::Scalar(col, col, col), 2, cv::LINE_AA);
+        }
+    }
+    cv::polylines(img, quad, true, cv::Scalar(24, 28, 34), 2, cv::LINE_AA);
+}
+
 inline SceneRender renderClassicScene(const std::string& key, uint32_t seed) {
     SceneRender out;
     if (key == "gray-match") {
@@ -1285,6 +1321,22 @@ inline SceneRender renderClassicScene(const std::string& key, uint32_t seed) {
         }
         cv::GaussianBlur(out.img, out.img, cv::Size(3, 3), 0.5);
         out.truth = {{"count", 4}, {"classes", json::object({{"工件", 4}})}, {"angles", angles}};
+    } else if (key == "gray-match-mask") {
+        Rand r(seed);
+        out.img = brushedMetal(r, 640, 480, 150);
+        struct GW { double cx, cy, ang; int tone; int variant; };
+        const std::vector<GW> fixed = {
+            {190, 148, 24.0, 162, 11}, {455, 150, -37.0, 166, 12}, {320, 350, 58.0, 154, 13}};
+        json angles = json::array();
+        int idx = 0;
+        for (const auto& g : fixed) {
+            drawGrayWorkpiece(out.img, g.cx, g.cy, g.ang, g.tone);
+            drawGrayLabelPatch(out.img, g.cx, g.cy, g.ang, false, g.variant, -8, -34, 48, 8);
+            angles.push_back(json::object({{"index", ++idx}, {"cx", g.cx}, {"cy", g.cy},
+                                           {"angle", g.ang}}));
+        }
+        cv::GaussianBlur(out.img, out.img, cv::Size(3, 3), 0.5);
+        out.truth = {{"count", 3}, {"classes", json::object({{"工件", 3}})}, {"angles", angles}};
     }
     return out;
 }
@@ -1295,6 +1347,23 @@ inline cv::Mat renderGrayMatchTemplate() {
     drawGrayWorkpiece(img, 60, 48, 0.0, 158);
     cv::GaussianBlur(img, img, cv::Size(3, 3), 0.5);
     return img;
+}
+
+inline cv::Mat renderGrayMatchMaskTemplate() {
+    Rand r(seedOf("gray-match-mask-tpl", 778u));
+    cv::Mat img = brushedMetal(r, 120, 96, 150);
+    drawGrayWorkpiece(img, 60, 48, 0.0, 158);
+    drawGrayLabelPatch(img, 60, 48, 0.0, true, 0, -8, -34, 48, 8);
+    cv::GaussianBlur(img, img, cv::Size(3, 3), 0.5);
+    return img;
+}
+
+inline cv::Mat renderGrayMatchMaskMask() {
+    // 白=有效参与匹配，黑=屏蔽（标签区外扩 3px 覆盖模糊过渡）
+    cv::Mat m(96, 120, CV_8U, cv::Scalar(255));
+    cv::rectangle(m, cv::Rect(52 - 3, 14 - 3, (108 - 52) + 7, (56 - 14) + 7),
+                  cv::Scalar(0), cv::FILLED);
+    return m;
 }
 
 // ---------------------------------------------------------------------------
@@ -1522,13 +1591,25 @@ public:
         return scenePng(key, false, bytes, truth, err);
     }
 
-    // classic 场景的附属模板图（如 gray-match 的 0° 模板）
-    bool sceneTemplatePng(const std::string& key, std::string& bytes, std::string& err) {
+    // classic 场景的附属图（如 gray-match 的 0° 模板、gray-match-mask 的模板/掩膜）
+    bool sceneTemplatePng(const std::string& key, const std::string& suffix,
+                          std::string& bytes, std::string& err) {
         cv::Mat img;
-        if (key == "gray-match") {
-            img = renderGrayMatchTemplate();
+        if (suffix == "template") {
+            if (key == "gray-match") img = renderGrayMatchTemplate();
+            else if (key == "gray-match-mask") img = renderGrayMatchMaskTemplate();
+            else {
+                err = "该场景没有模板图: " + key;
+                return false;
+            }
+        } else if (suffix == "mask") {
+            if (key == "gray-match-mask") img = renderGrayMatchMaskMask();
+            else {
+                err = "该场景没有掩膜图: " + key;
+                return false;
+            }
         } else {
-            err = "该场景没有模板图: " + key;
+            err = "不支持的场景附属图: " + suffix;
             return false;
         }
         if (img.empty()) {
