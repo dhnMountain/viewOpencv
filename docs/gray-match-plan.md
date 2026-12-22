@@ -149,3 +149,26 @@
 | 定位类型·二次修正 | `subpixel=true` |
 | 超时控制 | `timeoutMs` |
 | 搜索区域 | `searchMode=roi + roiX/Y/W/H` |
+
+
+---
+
+## 9. 实施状态（2026-12-22 已完成并验证）
+
+**算子 v2（ops.h TemplateMatchOp）**
+- 新参数：angleMin/Max/Step（默认 0/0/5）、pyramid（默认 1）、maxOverlap（默认 30）、searchMode+roiX/Y/W/H、sort、subpixel（默认 false）、timeoutMs、drawCenter/drawAngle/drawIndex；
+- 兼容红线落实：`pyramid=1 且角度范围 0` 直接走旧实现（旧代码原样保留在 if 分支内），默认参数逐位一致；
+- 关键实现细节：模板旋转用 `warpAffine(BORDER_REPLICATE)` 且 **getRotationMatrix2D 传 -angle**（OpenCV 正角在 y 向下坐标系为逆时针，与项目 cos/sin 约定相反，取负后输出角度与 OBB/绘制一致）；旋转 IoU 用 `intersectConvexConvex`；金字塔顶层粗搜（粗层步长 ×3、剪枝 ≥阈值×0.85）→ 逐层小 ROI 精修（±2 步）→ 亚像素（x/y/angle 三维抛物线）；stats 增加 `items`（含 score/cx/cy/w/h/angle/points）。
+
+**示例资产与接入**
+- `demo_gen.h` 新增 classic 场景 `gray-match`（4 个 180° 旋转对称的纹理工件，-28°/12°/47°/-65°，真值角度表）+ `GET /api/demo/scene/gray-match/template`（0° 模板 120×96）；
+- `App.vue` classic 示例 `graymatch`（灰度匹配·旋转工件）：场景/模板自动生成上传，默认参数对齐 VM（-70~70° 步长 5°、金字塔 2、重叠率 50、亚像素开），判定链 count==4；
+- ParamPanel `threshold` 标签改「最小匹配分数」。
+
+**验证结果**
+- API 计时（640×480、120×96 模板、29 全角/粗层 10 角、金字塔 2）：**节点耗时 96~114ms**，远优于 0.4s 目标；
+- 精度：4/4 命中，位置差 0.0px，角度误差 **0.13° / 0.17° / 0.67° / 0.74°**（验收线 ±2.5°）；
+- 回归：旧「模板匹配」示例走旧路径，3 处 · 最高 1.00，行为不变；「工业件匹配」正常；
+- UI 闭环：示例弹窗生成 → 运行 → 命中「4 处 · 最高 0.94」→ 判定值 4 通过，截图目检旋转框/中心/角度/序号绘制齐全；处理耗时 88.5ms（含渲染）。
+
+**提交**：见 git log（feat: 灰度匹配 v2）。

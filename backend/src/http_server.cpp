@@ -1452,6 +1452,22 @@ http::response<http::string_body> Server::route(const http::request<http::string
                 truthOnly = true;
                 key.resize(key.size() - 6);
             }
+            // classic 场景附属模板图（如 gray-match/template）
+            const std::string tplSuffix = "/template";
+            if (key.size() > tplSuffix.size() &&
+                key.compare(key.size() - tplSuffix.size(), tplSuffix.size(), tplSuffix) == 0) {
+                const std::string base = key.substr(0, key.size() - tplSuffix.size());
+                std::string bytes, derr;
+                if (!demo::DemoGen::instance().sceneTemplatePng(base, bytes, derr)) {
+                    return makeJson({{"ok", false}, {"error", derr}}, 404);
+                }
+                http::response<http::string_body> res{http::status::ok, 11};
+                res.set(http::field::content_type, "image/png");
+                res.set("Cache-Control", "no-store");
+                res.body() = std::move(bytes);
+                res.keep_alive(false);
+                return res;
+            }
             std::string bytes, derr;
             json truth;
             const bool refresh = queryValue(query, "refresh") == "1";

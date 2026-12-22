@@ -261,7 +261,8 @@ inline const std::vector<SceneSpec>& sceneSpecs() {
         {"obb-plate", "obb", "斜放板件", 1},
         {"obb-label", "obb", "斜放标签", 2},
         {"obb-connector", "obb", "斜放连接器", 3},
-        {"obb-mixed", "obb", "斜放工件混检", -1}};
+        {"obb-mixed", "obb", "斜放工件混检", -1},
+        {"gray-match", "classic", "灰度匹配·旋转工件", -1}};
     return scenes;
 }
 
@@ -1232,6 +1233,71 @@ struct SceneRender {
     json truth;
 };
 
+inline void drawGrayWorkpiece(cv::Mat& img, double cx, double cy, double angleDeg, int tone) {
+    const double a = angleDeg * CV_PI / 180.0;
+    const double c = std::cos(a), s = std::sin(a);
+    auto L = [&](double lx, double ly) {
+        return cv::Point(static_cast<int>(std::lround(cx + lx * c - ly * s)),
+                         static_cast<int>(std::lround(cy + lx * s + ly * c)));
+    };
+    // 圆形凸台 + 双环
+    cv::circle(img, L(0, 0), 40, cv::Scalar(clampU8(tone - 14), clampU8(tone - 6), clampU8(tone + 4)),
+               cv::FILLED, cv::LINE_AA);
+    cv::circle(img, L(0, 0), 40, cv::Scalar(38, 42, 50), 3, cv::LINE_AA);
+    cv::circle(img, L(0, 0), 30, cv::Scalar(clampU8(tone + 14), clampU8(tone + 20), clampU8(tone + 26)),
+               cv::FILLED, cv::LINE_AA);
+    cv::circle(img, L(0, 0), 30, cv::Scalar(96, 102, 110), 1, cv::LINE_AA);
+    // 十字刻线
+    cv::line(img, L(-36, 0), L(36, 0), cv::Scalar(46, 50, 58), 3, cv::LINE_AA);
+    cv::line(img, L(0, -26), L(0, 26), cv::Scalar(46, 50, 58), 3, cv::LINE_AA);
+    // 3×3 点阵纹理
+    for (int dx = -1; dx <= 1; ++dx) {
+        for (int dy = -1; dy <= 1; ++dy) {
+            if (dx == 0 && dy == 0) continue;
+            cv::circle(img, L(dx * 14, dy * 14), 3, cv::Scalar(66, 72, 82), cv::FILLED,
+                       cv::LINE_AA);
+        }
+    }
+    // 轮缘四个亮点
+    for (double k : {-45.0, 45.0, 135.0, 225.0}) {
+        const cv::Point2f d = dirDeg(angleDeg + k);
+        cv::circle(img, cv::Point(static_cast<int>(std::lround(cx + d.x * 38)),
+                                  static_cast<int>(std::lround(cy + d.y * 38))),
+                   3, cv::Scalar(224, 228, 232), cv::FILLED, cv::LINE_AA);
+    }
+}
+
+inline SceneRender renderClassicScene(const std::string& key, uint32_t seed) {
+    SceneRender out;
+    if (key == "gray-match") {
+        Rand r(seed);
+        out.img = brushedMetal(r, 640, 480, 150);
+        struct GW { double cx, cy, ang; int tone; };
+        const std::vector<GW> fixed = {
+            {150, 140, -28.0, 158}, {465, 135, 12.0, 172},
+            {185, 352, 47.0, 150}, {455, 350, -65.0, 164}};
+        json angles = json::array();
+        int idx = 0;
+        for (const auto& g : fixed) {
+            drawGrayWorkpiece(out.img, g.cx, g.cy, g.ang, g.tone);
+            angles.push_back(json::object({{"index", ++idx}, {"cx", g.cx}, {"cy", g.cy},
+                                           {"angle", g.ang}}));
+        }
+        cv::GaussianBlur(out.img, out.img, cv::Size(3, 3), 0.5);
+        out.truth = {{"count", 4}, {"classes", json::object({{"工件", 4}})}, {"angles", angles}};
+    }
+    return out;
+}
+
+inline cv::Mat renderGrayMatchTemplate() {
+    Rand r(seedOf("gray-match-tpl", 777u));
+    cv::Mat img = brushedMetal(r, 120, 96, 150);
+    drawGrayWorkpiece(img, 60, 48, 0.0, 158);
+    cv::GaussianBlur(img, img, cv::Size(3, 3), 0.5);
+    return img;
+}
+
+// ---------------------------------------------------------------------------
 inline SceneRender renderScene(const SceneSpec& sc) {
     SceneRender out;
     const uint32_t seed = seedOf(sc.key, 0x5eed1234u);
@@ -1295,11 +1361,18 @@ inline SceneRender renderScene(const SceneSpec& sc) {
         out.truth["count"] = static_cast<int>(ro.items.size());
         out.truth["classes"] = counts;
         out.truth["angles"] = angles;
+    } else if (sc.task == "classic") {
+        SceneRender cr = renderClassicScene(sc.key, seed);
+        out.img = cr.img;
+        out.truth = cr.truth;
+        if (out.truth.is_null()) out.truth = json::object();
+        out.truth["key"] = sc.key;
+        out.truth["task"] = sc.task;
+        out.truth["name"] = sc.name;
     }
     return out;
 }
 
-// ---------------------------------------------------------------------------
 // DemoGen 单例
 // ---------------------------------------------------------------------------
 class DemoGen {
@@ -1447,6 +1520,25 @@ public:
     bool sceneTruth(const std::string& key, json& truth, std::string& err) {
         std::string bytes;
         return scenePng(key, false, bytes, truth, err);
+    }
+
+    // classic 场景的附属模板图（如 gray-match 的 0° 模板）
+    bool sceneTemplatePng(const std::string& key, std::string& bytes, std::string& err) {
+        cv::Mat img;
+        if (key == "gray-match") {
+            img = renderGrayMatchTemplate();
+        } else {
+            err = "该场景没有模板图: " + key;
+            return false;
+        }
+        if (img.empty()) {
+            err = "模板绘制失败";
+            return false;
+        }
+        std::vector<uchar> buf;
+        cv::imencode(".png", img, buf);
+        bytes.assign(reinterpret_cast<const char*>(buf.data()), buf.size());
+        return true;
     }
 
 private:

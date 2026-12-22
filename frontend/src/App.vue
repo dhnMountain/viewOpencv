@@ -974,6 +974,17 @@ const DEMO_SCHEMES = [
     params: { method: 'phash', maxDist: 12 } },
   { key: 'indmatch', sampleKey: 'indmatch', name: '工业件匹配', op: 'template_match',
     params: { method: 'ccoeff', threshold: 0.6, maxCount: 5, scaleMin: 0.8, scaleMax: 1.2, scaleSteps: 9, draw: true } },
+  // 灰度匹配（NCC · 对齐 VisionMaster）：旋转 + 金字塔 + 亚像素，场景/模板由后端自动生成
+  { key: 'graymatch', sampleKey: 'gray-match', name: '灰度匹配·旋转工件', op: 'template_match',
+    genSceneKey: 'gray-match',
+    genTemplateUrl: '/api/demo/scene/gray-match/template', genTemplateName: '示例·灰度匹配模板',
+    desc: '4 个旋转工件的角度定位（NCC 灰度匹配 + 金字塔）', chips: ['位置', '角度', '编号', '判定'],
+    params: { method: 'ccoeff', threshold: 0.7, maxCount: 4, scaleMin: 1.0, scaleMax: 1.0, scaleSteps: 1,
+              angleMin: -70, angleMax: 70, angleStep: 5, pyramid: 2, maxOverlap: 50,
+              searchMode: 'all', sort: 'score', subpixel: true, timeoutMs: 0,
+              draw: true, drawCenter: true, drawAngle: true, drawIndex: true },
+    chain: [{ op: 'condition', params: { source: 'n2', field: 'count', op: 'expectedCount', low: 4, draw: true } }],
+    hint: '灰度匹配（NCC）· 旋转工件：输出分数 / 中心 / 角度；角度范围、步长、金字塔可在参数面板调整' },
   // 视频示例放在最后：生成耗时较长，选中后显示实时进度。
   { key: 'contour_video', sampleKey: 'contour1280center', backendVideo: true,
     name: '轮廓匹配（运动视频）', op: 'contour_match',
@@ -1428,20 +1439,41 @@ async function generateDemo(key) {
       await refreshTemplates()
       await refreshSources()
     } else if (!yd) {
-      const scene = `/samples/ex-${sampleKey}-scene.png`
-      const blob = await fetch(scene).then(r => {
-        if (!r.ok) throw new Error(`场景图缺失: ${sampleKey}`)
-        return r.blob()
-      })
-      await api.upload('/api/source/upload?name=' + scene.split('/').pop(), blob)
-      await refreshSources()
-      sourceName = scene.split('/').pop()
+      // classic 示例：静态样本图 或 后端自动生成场景（graymatch）
+      let blob, fname;
+      if (d.genSceneKey) {
+        const resp = await fetch(`/api/demo/scene/${d.genSceneKey}`);
+        if (!resp.ok) throw new Error(`示例场景生成失败: ${d.genSceneKey}`);
+        blob = await resp.blob();
+        fname = `${d.genSceneKey}.png`;
+      } else {
+        const scene = `/samples/ex-${sampleKey}-scene.png`;
+        blob = await fetch(scene).then(r => {
+          if (!r.ok) throw new Error(`场景图缺失: ${sampleKey}`);
+          return r.blob();
+        });
+        fname = scene.split('/').pop();
+      }
+      await api.upload('/api/source/upload?name=' + fname, blob);
+      await refreshSources();
+      sourceName = fname;
     }
     const tpl = d.noTemplate
       ? null
       : (videoAsset
           ? { id: videoAsset, name: d.templateName || '示例·运动视频轮廓' }
-          : await registerSampleTemplate(sampleKey))
+          : (d.genTemplateUrl
+              ? await (async () => {
+                  const tb = await fetch(d.genTemplateUrl)
+                  if (!tb.ok) throw new Error(`模板图生成失败: ${d.genTemplateUrl}`)
+                  const res = await api.upload(
+                    `/api/templates?name=${encodeURIComponent(d.genTemplateName)}&group=${encodeURIComponent('内置示例')}`,
+                    await tb.blob()
+                  )
+                  await refreshTemplates()
+                  return { id: res.id, name: d.genTemplateName }
+                })()
+              : await registerSampleTemplate(sampleKey)))
     await loadSource()
 
     // 管线：数据源 →（可选灰度）→ 工具算子 →（可选后续算子）。

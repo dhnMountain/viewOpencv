@@ -9,6 +9,9 @@
 
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <map>
 #include <sstream>
 
 namespace ops {
@@ -185,19 +188,35 @@ public:
     }
 };
 
-// ---------- 模板匹配 ----------
+// ---------- 模板匹配（灰度匹配 · 对齐 VisionMaster：旋转 + 金字塔 + 亚像素） ----------
 class TemplateMatchOp : public Node {
 public:
     const OpInfo& info() const override {
         static OpInfo i{"template_match", "模板匹配", "匹配",
                         {assetParam(),
                          mkEnum("method", "匹配方法", {"ccoeff", "ccorr", "sqdiff"}, "ccoeff", true),
-                         mkFloat("threshold", "相似度阈值", 0.0, 1.0, 0.7, 0.01, true),
+                         mkFloat("threshold", "最小匹配分数", 0.0, 1.0, 0.7, 0.01, true),
                          mkInt("maxCount", "最多命中", 1, 50, 5),
                          mkFloat("scaleMin", "最小尺度", 0.25, 2.0, 1.0, 0.05, true),
                          mkFloat("scaleMax", "最大尺度", 0.25, 2.0, 1.0, 0.05, true),
                          mkInt("scaleSteps", "尺度采样数", 1, 32, 1),
-                         mkBool("draw", "画框", true)}};
+                         mkFloat("angleMin", "起始角度", -180, 180, 0, 1, true),
+                         mkFloat("angleMax", "终止角度", -180, 180, 0, 1, true),
+                         mkFloat("angleStep", "角度步长", 0.1, 45, 5, 0.1),
+                         mkInt("pyramid", "金字塔层数", 1, 4, 1),
+                         mkFloat("maxOverlap", "最大重叠率 %", 0, 100, 30, 1),
+                         mkEnum("searchMode", "搜索区域", {"all", "roi"}, "all"),
+                         mkFloat("roiX", "ROI X %", 0, 100, 0, 0.5),
+                         mkFloat("roiY", "ROI Y %", 0, 100, 0, 0.5),
+                         mkFloat("roiW", "ROI 宽 %", 0, 100, 100, 0.5),
+                         mkFloat("roiH", "ROI 高 %", 0, 100, 100, 0.5),
+                         mkEnum("sort", "排序", {"score", "x", "y"}, "score"),
+                         mkBool("subpixel", "亚像素精修", false),
+                         mkInt("timeoutMs", "超时 ms", 0, 10000, 0),
+                         mkBool("draw", "画框", true),
+                         mkBool("drawCenter", "绘制中心与坐标", false),
+                         mkBool("drawAngle", "绘制角度", false),
+                         mkBool("drawIndex", "绘制序号", false)}};
         return i;
     }
 
@@ -210,7 +229,23 @@ public:
         scaleMax_ = pNum(p, "scaleMax", 1.0, 0.25, 2.0);
         if (scaleMin_ > scaleMax_) std::swap(scaleMin_, scaleMax_);
         scaleSteps_ = pInt(p, "scaleSteps", 1, 1, 32);
+        angleMin_ = pNum(p, "angleMin", 0.0, -180.0, 180.0);
+        angleMax_ = pNum(p, "angleMax", 0.0, -180.0, 180.0);
+        angleStep_ = pNum(p, "angleStep", 5.0, 0.1, 45.0);
+        pyramid_ = pInt(p, "pyramid", 1, 1, 4);
+        maxOverlap_ = pNum(p, "maxOverlap", 30.0, 0.0, 100.0);
+        searchMode_ = pStr(p, "searchMode", "all");
+        roiX_ = pNum(p, "roiX", 0.0, 0.0, 100.0);
+        roiY_ = pNum(p, "roiY", 0.0, 0.0, 100.0);
+        roiW_ = pNum(p, "roiW", 100.0, 0.0, 100.0);
+        roiH_ = pNum(p, "roiH", 100.0, 0.0, 100.0);
+        sort_ = pStr(p, "sort", "score");
+        subpixel_ = pBool(p, "subpixel", false);
+        timeoutMs_ = pInt(p, "timeoutMs", 0, 0, 10000);
         draw_ = pBool(p, "draw", true);
+        drawCenter_ = pBool(p, "drawCenter", false);
+        drawAngle_ = pBool(p, "drawAngle", false);
+        drawIndex_ = pBool(p, "drawIndex", false);
     }
 
     void apply(const cv::Mat& in, cv::Mat& out, json& stats) override {
@@ -230,6 +265,14 @@ public:
         if (tplGray.cols > gray.cols || tplGray.rows > gray.rows) {
             out = in;
             stats["error"] = "模板大于输入图像";
+            return;
+        }
+
+        // v2 路径：启用角度搜索或金字塔粗到精；否则走旧实现（行为逐位不变）
+        const double angleLo = std::min(angleMin_, angleMax_);
+        const double angleHi = std::max(angleMin_, angleMax_);
+        if (pyramid_ >= 2 || angleHi - angleLo >= 0.01) {
+            applyV2(in, gray, tplGray, out, stats);
             return;
         }
 
@@ -372,6 +415,525 @@ public:
         }
     }
 
+    // ---------------- v2：旋转 + 金字塔灰度匹配（对齐 VisionMaster） ----------------
+    struct GMatch {
+        double score, cx, cy, w, h, angle;
+        int si;
+    };
+
+    bool higherBetter() const { return method_ != "sqdiff"; }
+    int methodId() const {
+        if (method_ == "ccorr") return cv::TM_CCORR_NORMED;
+        if (method_ == "sqdiff") return cv::TM_SQDIFF_NORMED;
+        return cv::TM_CCOEFF_NORMED;
+    }
+
+    // 模板绕中心旋转（画布扩到旋转外接框，边缘复制填充）
+    // 注意：getRotationMatrix2D 的正角在图像坐标系（y 向下）中为逆时针，
+    // 与项目约定的角度方向（obbCorners/drawAngle 用的 cos/sin 数学式，y 向下为顺时针）相反，
+    // 因此这里取负号，使匹配输出的角度与 OBB/绘制约定一致。
+    static cv::Mat rotateTpl(const cv::Mat& tpl, double angleDeg) {
+        if (std::fabs(angleDeg) < 1e-6) return tpl;
+        const double a = angleDeg * CV_PI / 180.0;
+        const int w = tpl.cols, h = tpl.rows;
+        const int bw = static_cast<int>(std::ceil(w * std::fabs(std::cos(a)) + h * std::fabs(std::sin(a))));
+        const int bh = static_cast<int>(std::ceil(w * std::fabs(std::sin(a)) + h * std::fabs(std::cos(a))));
+        cv::Mat M = cv::getRotationMatrix2D(cv::Point2f(w / 2.0f, h / 2.0f), -angleDeg, 1.0);
+        M.at<double>(0, 2) += (bw - w) / 2.0;
+        M.at<double>(1, 2) += (bh - h) / 2.0;
+        cv::Mat out(bh, bw, tpl.type());
+        cv::warpAffine(tpl, out, M, cv::Size(bw, bh), cv::INTER_LINEAR, cv::BORDER_REPLICATE);
+        return out;
+    }
+
+    static void cornersOf(double cx, double cy, double w, double h, double deg,
+                          cv::Point2f out[4]) {
+        const double a = deg * CV_PI / 180.0;
+        const double c = std::cos(a), s = std::sin(a);
+        const double dxw = w / 2.0 * c, dyw = w / 2.0 * s;
+        const double dxh = -h / 2.0 * s, dyh = h / 2.0 * c;
+        out[0] = cv::Point2f(static_cast<float>(cx + dxw + dxh), static_cast<float>(cy + dyw + dyh));
+        out[1] = cv::Point2f(static_cast<float>(cx + dxw - dxh), static_cast<float>(cy + dyw - dyh));
+        out[2] = cv::Point2f(static_cast<float>(cx - dxw - dxh), static_cast<float>(cy - dyw - dyh));
+        out[3] = cv::Point2f(static_cast<float>(cx - dxw + dxh), static_cast<float>(cy - dyw + dyh));
+    }
+
+    static double rotIoU(double cx1, double cy1, double w1, double h1, double a1,
+                         double cx2, double cy2, double w2, double h2, double a2) {
+        cv::Point2f pa[4], pb[4];
+        cornersOf(cx1, cy1, w1, h1, a1, pa);
+        cornersOf(cx2, cy2, w2, h2, a2, pb);
+        std::vector<cv::Point2f> va(pa, pa + 4), vb(pb, pb + 4);
+        std::vector<cv::Point2f> inter;
+        cv::intersectConvexConvex(va, vb, inter);
+        const double interArea = inter.empty() ? 0.0 : std::fabs(cv::contourArea(inter));
+        const double areaA = w1 * h1, areaB = w2 * h2;
+        const double uni = areaA + areaB - interArea;
+        if (interArea <= 0.0 || uni <= 1e-6) return 0.0;
+        return interArea / uni;
+    }
+
+    static double parabola(double l, double c, double r) {
+        const double den = l - 2 * c + r;
+        if (std::fabs(den) < 1e-12) return 0.0;
+        return std::clamp(0.5 * (l - r) / den, -0.5, 0.5);
+    }
+
+    static void hudText(cv::Mat& img, const std::string& text, cv::Point org, cv::Scalar col,
+                        double scale) {
+        cv::putText(img, text, org, cv::FONT_HERSHEY_SIMPLEX, scale, cv::Scalar(8, 10, 14), 3,
+                    cv::LINE_AA);
+        cv::putText(img, text, org, cv::FONT_HERSHEY_SIMPLEX, scale, col, 1, cv::LINE_AA);
+    }
+
+    static std::vector<double> sampleAngles(double a0, double a1, double step) {
+        if (a0 > a1) std::swap(a0, a1);
+        std::vector<double> v;
+        if (a1 - a0 < 0.01) {
+            v.push_back((a0 + a1) / 2.0);
+            return v;
+        }
+        step = std::max(0.1, step);
+        for (double a = a0; a < a1 - 1e-9; a += step) v.push_back(a);
+        v.push_back(a1);
+        return v;
+    }
+
+    void applyV2(const cv::Mat& inColor, const cv::Mat& grayIn, const cv::Mat& tplGray,
+                 cv::Mat& out, json& stats) {
+        const auto t0 = std::chrono::steady_clock::now();
+        auto timedOut = [&]() {
+            if (timeoutMs_ <= 0) return false;
+            const auto el = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0).count();
+            return el >= timeoutMs_;
+        };
+
+        // 搜索 ROI（百分比）
+        cv::Mat gray = grayIn;
+        cv::Point roiOff(0, 0);
+        if (searchMode_ == "roi") {
+            const int rx = std::clamp(static_cast<int>(std::lround(roiX_ / 100.0 * grayIn.cols)), 0, grayIn.cols - 1);
+            const int ry = std::clamp(static_cast<int>(std::lround(roiY_ / 100.0 * grayIn.rows)), 0, grayIn.rows - 1);
+            const int rw = std::clamp(static_cast<int>(std::lround(roiW_ / 100.0 * grayIn.cols)), 8, grayIn.cols - rx);
+            const int rh = std::clamp(static_cast<int>(std::lround(roiH_ / 100.0 * grayIn.rows)), 8, grayIn.rows - ry);
+            gray = grayIn(cv::Rect(rx, ry, rw, rh)).clone();
+            roiOff = cv::Point(rx, ry);
+        }
+
+        // 粗搜降采样系数（保证模板顶层 ≥ 8px）
+        int f = 1;
+        for (int i = 1; i < pyramid_; ++i) f *= 2;
+        while (f > 1 && (tplGray.cols / f < 8 || tplGray.rows / f < 8)) f /= 2;
+
+        std::vector<double> angles = sampleAngles(angleMin_, angleMax_, angleStep_);
+        std::vector<double> scales;
+        if (scaleSteps_ <= 1 || (scaleMin_ >= 0.999 && scaleMax_ <= 1.001)) scales.push_back(1.0);
+        else
+            for (int i = 0; i < scaleSteps_; ++i)
+                scales.push_back(scaleMin_ + (scaleMax_ - scaleMin_) * i / std::max(1, scaleSteps_ - 1));
+
+        // 缩放 + 旋转模板缓存
+        std::map<std::pair<int, double>, cv::Mat> tplCache;
+        auto tplFor = [&](int si, double angle) -> cv::Mat {
+            auto k = std::make_pair(si, angle);
+            auto it = tplCache.find(k);
+            if (it != tplCache.end()) return it->second;
+            const double s = scales[si];
+            cv::Mat base = tplGray;
+            if (std::fabs(s - 1.0) > 1e-6)
+                cv::resize(tplGray, base, cv::Size(), s, s, s < 1.0 ? cv::INTER_AREA : cv::INTER_CUBIC);
+            cv::Mat r = rotateTpl(base, angle);
+            tplCache[k] = r;
+            return r;
+        };
+
+        // 灰度金字塔缓存
+        std::map<int, cv::Mat> pyr;
+        auto levelImg = [&](int g) -> cv::Mat {
+            auto it = pyr.find(g);
+            if (it == pyr.end()) {
+                cv::Mat m;
+                if (g <= 1) m = gray;
+                else cv::resize(gray, m, cv::Size(), 1.0 / g, 1.0 / g, cv::INTER_AREA);
+                pyr[g] = m;
+            }
+            return pyr[g];
+        };
+
+        const int mId = methodId();
+        const bool hb = higherBetter();
+
+        // ---- 粗搜：顶层、角度步长 ×3、剪枝 ≥ 阈值×0.85 ----
+        struct Cand {
+            double score, cx, cy, angle;
+            int si;
+        };
+        std::vector<Cand> cands;
+        const double coarseThresh = threshold_ * 0.85;
+        if (f > 1) {
+            const std::vector<double> coarse =
+                sampleAngles(angleMin_, angleMax_, std::max(angleStep_ * 3.0, 1.0));
+            const cv::Mat& imgC = levelImg(f);
+            for (size_t si = 0; si < scales.size() && !timedOut(); ++si) {
+                for (double a : coarse) {
+                    if (timedOut()) break;
+                    cv::Mat t = tplFor(static_cast<int>(si), a);
+                    cv::Mat tc;
+                    if (f > 1) cv::resize(t, tc, cv::Size(), 1.0 / f, 1.0 / f, cv::INTER_AREA);
+                    else tc = t;
+                    if (tc.cols < 8 || tc.rows < 8 || tc.cols > imgC.cols || tc.rows > imgC.rows)
+                        continue;
+                    cv::Mat res;
+                    cv::matchTemplate(imgC, tc, res, mId);
+                    for (int k = 0; k < maxCount_; ++k) {
+                        double mv = 0;
+                        cv::Point ml;
+                        if (hb) cv::minMaxLoc(res, nullptr, &mv, nullptr, &ml);
+                        else {
+                            double mnv = 0;
+                            cv::minMaxLoc(res, &mnv, nullptr, &ml, nullptr);
+                            mv = 1.0 - mnv;
+                        }
+                        if (mv < coarseThresh) break;
+                        cands.push_back({mv, (ml.x + tc.cols / 2.0) * f,
+                                         (ml.y + tc.rows / 2.0) * f, a, static_cast<int>(si)});
+                        int mx = std::max(0, ml.x - tc.cols / 2);
+                        int my = std::max(0, ml.y - tc.rows / 2);
+                        int mw = std::min(res.cols - mx, tc.cols * 2);
+                        int mh = std::min(res.rows - my, tc.rows * 2);
+                        if (mw > 0 && mh > 0)
+                            cv::rectangle(res, cv::Rect(mx, my, mw, mh), hb ? -1.0 : 1.0,
+                                          cv::FILLED);
+                    }
+                }
+            }
+        } else {
+            // 无金字塔：每角度全图粗搜（等同精搜的前置）
+            for (size_t si = 0; si < scales.size() && !timedOut(); ++si) {
+                for (double a : angles) {
+                    if (timedOut()) break;
+                    cv::Mat t = tplFor(static_cast<int>(si), a);
+                    if (t.cols < 8 || t.rows < 8 || t.cols > gray.cols || t.rows > gray.rows)
+                        continue;
+                    cv::Mat res;
+                    cv::matchTemplate(gray, t, res, mId);
+                    for (int k = 0; k < maxCount_; ++k) {
+                        double mv = 0;
+                        cv::Point ml;
+                        if (hb) cv::minMaxLoc(res, nullptr, &mv, nullptr, &ml);
+                        else {
+                            double mnv = 0;
+                            cv::minMaxLoc(res, &mnv, nullptr, &ml, nullptr);
+                            mv = 1.0 - mnv;
+                        }
+                        if (mv < threshold_) break;
+                        cands.push_back({mv, ml.x + t.cols / 2.0, ml.y + t.rows / 2.0, a,
+                                         static_cast<int>(si)});
+                        int mx = std::max(0, ml.x - t.cols / 2);
+                        int my = std::max(0, ml.y - t.rows / 2);
+                        int mw = std::min(res.cols - mx, t.cols * 2);
+                        int mh = std::min(res.rows - my, t.rows * 2);
+                        if (mw > 0 && mh > 0)
+                            cv::rectangle(res, cv::Rect(mx, my, mw, mh), hb ? -1.0 : 1.0,
+                                          cv::FILLED);
+                    }
+                }
+            }
+        }
+
+        // 候选按分数排序 + 粗去重 + topN
+        std::sort(cands.begin(), cands.end(),
+                  [](const Cand& a, const Cand& b) { return a.score > b.score; });
+        {
+            std::vector<Cand> uniq;
+            for (const auto& c : cands) {
+                bool dup = false;
+                for (const auto& u : uniq) {
+                    const double d = std::hypot(c.cx - u.cx, c.cy - u.cy);
+                    if (d < std::max(tplGray.cols, tplGray.rows) * 0.5 &&
+                        std::fabs(c.angle - u.angle) < std::max(2.0, angleStep_ * 2.0)) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) uniq.push_back(c);
+            }
+            cands.swap(uniq);
+        }
+        const int topN = std::max(maxCount_, maxCount_ * 3);
+        if (static_cast<int>(cands.size()) > topN) cands.resize(topN);
+
+        // ---- 精修：逐层（顶层 → 1/1）局部 ROI，角度只在最优 ±2 步内细化 ----
+        struct Gm {
+            double score, cx, cy, w, h, angle;
+            int si;
+        };
+        std::vector<Gm> results;
+        for (const auto& cd : cands) {
+            if (timedOut()) break;
+            cv::Point2f c(static_cast<float>(cd.cx), static_cast<float>(cd.cy));
+            double bestScore = cd.score, bestAngle = cd.angle;
+            double bestW = 0, bestH = 0;
+            cv::Mat lastRes;
+            cv::Point lastLoc(0, 0);
+            cv::Size lastTs(0, 0);
+            std::vector<std::pair<double, double>> lastAngles;  // (angle, score)
+            for (int g = f; g >= 1; g /= 2) {
+                const cv::Mat& imgL = levelImg(g);
+                cv::Mat tf = tplFor(cd.si, bestAngle);
+                const int margin = static_cast<int>(std::max(tf.cols, tf.rows) * 0.25 / g) + 2;
+                const int rw = std::min(tf.cols / g + margin * 2, imgL.cols);
+                const int rh = std::min(tf.rows / g + margin * 2, imgL.rows);
+                const int rx = std::clamp(static_cast<int>(std::lround(c.x / g)) - rw / 2, 0,
+                                          std::max(0, imgL.cols - 8));
+                const int ry = std::clamp(static_cast<int>(std::lround(c.y / g)) - rh / 2, 0,
+                                          std::max(0, imgL.rows - 8));
+                const int rw3 = std::min(rw, imgL.cols - rx);
+                const int rh3 = std::min(rh, imgL.rows - ry);
+                if (rw3 < 8 || rh3 < 8) break;
+                const cv::Rect roiRect(rx, ry, rw3, rh3);
+                const cv::Mat roi = imgL(roiRect);
+                std::vector<double> as;
+                for (int d = -2; d <= 2; ++d) {
+                    const double a = std::clamp(
+                        bestAngle + d * angleStep_, std::min(angleMin_, angleMax_),
+                        std::max(angleMin_, angleMax_));
+                    bool ex = false;
+                    for (double v : as)
+                        if (std::fabs(v - a) < 1e-6) ex = true;
+                    if (!ex) as.push_back(a);
+                }
+                double lBest = -1e9, lAngle = bestAngle;
+                cv::Point lLoc(0, 0);
+                cv::Size lTs(0, 0);
+                cv::Mat lRes;
+                lastAngles.clear();
+                for (double a : as) {
+                    if (timedOut()) break;
+                    cv::Mat tf2 = tplFor(cd.si, a);
+                    cv::Mat tg;
+                    if (g > 1) cv::resize(tf2, tg, cv::Size(), 1.0 / g, 1.0 / g, cv::INTER_AREA);
+                    else tg = tf2;
+                    if (tg.cols < 8 || tg.rows < 8 || tg.cols > roi.cols || tg.rows > roi.rows)
+                        continue;
+                    cv::Mat res;
+                    cv::matchTemplate(roi, tg, res, mId);
+                    double mv = 0;
+                    cv::Point ml;
+                    if (hb) cv::minMaxLoc(res, nullptr, &mv, nullptr, &ml);
+                    else {
+                        double mnv = 0;
+                        cv::minMaxLoc(res, &mnv, nullptr, &ml, nullptr);
+                        mv = 1.0 - mnv;
+                    }
+                    lastAngles.emplace_back(a, mv);
+                    if (mv > lBest) {
+                        lBest = mv;
+                        lAngle = a;
+                        lLoc = ml;
+                        lTs = tg.size();
+                        lRes = res;
+                    }
+                }
+                if (lBest > -1e8) {
+                    bestScore = lBest;
+                    bestAngle = lAngle;
+                    c = cv::Point2f((roiRect.x + lLoc.x + lTs.width / 2.0f) * g + roiOff.x,
+                                    (roiRect.y + lLoc.y + lTs.height / 2.0f) * g + roiOff.y);
+                    cv::Mat tf3 = tplFor(cd.si, lAngle);
+                    bestW = tf3.cols;
+                    bestH = tf3.rows;
+                    if (g == 1) {
+                        lastRes = lRes;
+                        lastLoc = lLoc;
+                        lastTs = lTs;
+                    }
+                }
+                if (g == 1) break;
+            }
+            if (bestW <= 0) continue;
+
+            // 亚像素（x/y 用最终得分面，angle 用三个角度的得分）
+            double dx = 0, dy = 0, dAng = 0;
+            if (subpixel_) {
+                if (!lastRes.empty() && lastLoc.x > 0 && lastLoc.y > 0 &&
+                    lastLoc.x < lastRes.cols - 1 && lastLoc.y < lastRes.rows - 1) {
+                    const float* row = lastRes.ptr<float>(lastLoc.y);
+                    dx = parabola(row[lastLoc.x - 1], row[lastLoc.x], row[lastLoc.x + 1]);
+                    const float* rm1 = lastRes.ptr<float>(lastLoc.y - 1);
+                    const float* rp1 = lastRes.ptr<float>(lastLoc.y + 1);
+                    dy = parabola(rm1[lastLoc.x], lastRes.at<float>(lastLoc.y, lastLoc.x),
+                                  rp1[lastLoc.x]);
+                }
+                if (lastAngles.size() >= 3) {
+                    for (size_t i = 1; i + 1 < lastAngles.size(); ++i) {
+                        if (std::fabs(lastAngles[i].first - bestAngle) < 1e-6) {
+                            dAng = parabola(lastAngles[i - 1].second, lastAngles[i].second,
+                                            lastAngles[i + 1].second) * angleStep_;
+                            break;
+                        }
+                    }
+                }
+            }
+            results.push_back({bestScore, c.x + dx, c.y + dy, bestW, bestH,
+                               bestAngle + dAng, cd.si});
+        }
+
+        // 阈值过滤 → 旋转框重叠率去重 → 排序 → 截断
+        results.erase(std::remove_if(results.begin(), results.end(),
+                                     [this](const Gm& r) { return r.score < threshold_; }),
+                      results.end());
+        std::sort(results.begin(), results.end(),
+                  [](const Gm& a, const Gm& b) { return a.score > b.score; });
+        {
+            std::vector<Gm> keep;
+            for (const auto& r : results) {
+                bool dup = false;
+                for (const auto& k : keep) {
+                    if (rotIoU(r.cx, r.cy, r.w, r.h, r.angle,
+                           k.cx, k.cy, k.w, k.h, k.angle) * 100.0 > maxOverlap_) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) keep.push_back(r);
+                if (static_cast<int>(keep.size()) >= maxCount_) break;
+            }
+            results.swap(keep);
+        }
+        if (sort_ == "x")
+            std::sort(results.begin(), results.end(),
+                      [](const Gm& a, const Gm& b) { return a.cx < b.cx; });
+        else if (sort_ == "y")
+            std::sort(results.begin(), results.end(),
+                      [](const Gm& a, const Gm& b) { return a.cy < b.cy; });
+
+        // ---- 绘制与统计 ----
+        cv::Mat canvas;
+        if (inColor.channels() == 1) cv::cvtColor(inColor, canvas, cv::COLOR_GRAY2BGR);
+        else canvas = inColor.clone();
+        const int lineTh = std::max(2, static_cast<int>(canvas.cols / 460.0));
+        const double labelScale = std::max(0.55, canvas.cols / 900.0);
+        const int labelTh = std::max(1, static_cast<int>(labelScale * 2));
+        const cv::Scalar green(0, 220, 120);
+
+        json findings = json::array();
+        double best = 0.0, topScore = 0.0;
+        int idx = 0;
+        double bestScale = 1.0;
+        for (const auto& r : results) {
+            best = std::max(best, r.score);
+            topScore = std::max(topScore, r.score);
+            cv::Point2f cs[4];
+            cornersOf(r.cx, r.cy, r.w, r.h, r.angle, cs);
+            float mnx = 1e9f, mny = 1e9f, mxx = -1e9f, mxy = -1e9f;
+            for (int k = 0; k < 4; ++k) {
+                mnx = std::min(mnx, cs[k].x);
+                mny = std::min(mny, cs[k].y);
+                mxx = std::max(mxx, cs[k].x);
+                mxy = std::max(mxy, cs[k].y);
+            }
+            json pts = json::array();
+            for (int k = 0; k < 4; ++k)
+                pts.push_back(json::array({cs[k].x, cs[k].y}));
+            findings.push_back({{"label", assetId_},
+                                {"score", r.score},
+                                {"scale", scales[r.si]},
+                                {"x", static_cast<int>(mnx)}, {"y", static_cast<int>(mny)},
+                                {"w", static_cast<int>(mxx - mnx)}, {"h", static_cast<int>(mxy - mny)},
+                                {"cx", r.cx}, {"cy", r.cy}, {"angle", r.angle},
+                                {"points", pts}});
+            if (draw_) {
+                std::vector<cv::Point> poly;
+                for (int k = 0; k < 4; ++k)
+                    poly.emplace_back(static_cast<int>(std::lround(cs[k].x)),
+                                      static_cast<int>(std::lround(cs[k].y)));
+                cv::polylines(canvas, poly, true, green, lineTh, cv::LINE_AA);
+                const cv::Point c(static_cast<int>(std::lround(r.cx)),
+                                  static_cast<int>(std::lround(r.cy)));
+                const cv::Scalar infoCol(0, 255, 255);
+                if (drawCenter_) {
+                    cv::drawMarker(canvas, c, infoCol, cv::MARKER_CROSS, 16, 1, cv::LINE_AA);
+                    std::ostringstream coss;
+                    coss << "(" << c.x << "," << c.y << ") "
+                         << static_cast<int>(std::lround(r.w)) << "x"
+                         << static_cast<int>(std::lround(r.h));
+                    hudText(canvas, coss.str(), cv::Point(c.x + 7, c.y + 16), infoCol, 0.42);
+                }
+                if (drawAngle_) {
+                    const double a = r.angle * CV_PI / 180.0;
+                    const cv::Point tip(static_cast<int>(std::lround(r.cx + std::cos(a) * (r.w / 2 + 14))),
+                                        static_cast<int>(std::lround(r.cy + std::sin(a) * (r.w / 2 + 14))));
+                    cv::line(canvas, c, tip, infoCol, 2, cv::LINE_AA);
+                    cv::circle(canvas, tip, 4, infoCol, cv::FILLED, cv::LINE_AA);
+                    const cv::Point2f q(static_cast<float>(r.cx + 26.0), static_cast<float>(r.cy));
+                    const cv::Point2f t(static_cast<float>(r.cx + 26.0 * std::cos(a)),
+                                        static_cast<float>(r.cy + 26.0 * std::sin(a)));
+                    // 角度弧：0° → angle
+                    double diff = r.angle;
+                    cv::ellipse(canvas, c, cv::Size(26, 26), 0, 0, diff, infoCol, 1, cv::LINE_AA);
+                    std::ostringstream aoss;
+                    aoss << std::fixed << std::setprecision(1) << "ang " << r.angle << " deg";
+                    hudText(canvas, aoss.str(),
+                            cv::Point(std::clamp(c.x + 7, 0, std::max(0, canvas.cols - 100)),
+                                      std::clamp(c.y - 8, 12, canvas.rows - 6)),
+                            infoCol, 0.44);
+                }
+                if (drawIndex_) {
+                    hudText(canvas, "#" + std::to_string(idx + 1),
+                            cv::Point(std::clamp(c.x + 8, 0, std::max(0, canvas.cols - 40)),
+                                      std::clamp(c.y - 24, 12, canvas.rows - 6)),
+                            infoCol, 0.5);
+                }
+                std::ostringstream oss;
+                oss.setf(std::ios::fixed);
+                oss.precision(2);
+                oss << r.score;
+                const int baseY = std::max(static_cast<int>(14 + labelScale * 18),
+                                           static_cast<int>(mny) - 8);
+                cv::putText(canvas, oss.str(),
+                            cv::Point(std::clamp(static_cast<int>(mnx), 0,
+                                                 std::max(0, canvas.cols - 60)),
+                                      baseY),
+                            cv::FONT_HERSHEY_SIMPLEX, labelScale, green, labelTh, cv::LINE_AA);
+            }
+            ++idx;
+        }
+        if (scales.size() > 1 && !results.empty()) stats["scale"] = scales[results.front().si];
+
+        if (draw_ && findings.empty()) {
+            const cv::Scalar red(64, 64, 235);
+            cv::rectangle(canvas, cv::Rect(0, 0, canvas.cols - 1, canvas.rows - 1), red,
+                          lineTh + 2);
+            std::ostringstream oss;
+            oss.setf(std::ios::fixed);
+            oss.precision(2);
+            oss << "NO MATCH  " << topScore << " < " << threshold_;
+            int baseline = 0;
+            const cv::Size ts = cv::getTextSize(oss.str(), cv::FONT_HERSHEY_SIMPLEX,
+                                                labelScale, labelTh, &baseline);
+            const cv::Rect band(10, 10, ts.width + 20, ts.height + 20);
+            cv::Mat roi = canvas(cv::Rect(band.x, band.y,
+                                          std::min(band.width, canvas.cols - band.x),
+                                          std::min(band.height, canvas.rows - band.y)));
+            roi.convertTo(roi, -1, 0.35, 0);
+            cv::putText(canvas, oss.str(), cv::Point(band.x + 10, band.y + ts.height + 8),
+                        cv::FONT_HERSHEY_SIMPLEX, labelScale, red, labelTh, cv::LINE_AA);
+        }
+
+        out = canvas;
+        stats["count"] = static_cast<int>(findings.size());
+        stats["best"] = best;
+        stats["topScore"] = topScore;
+        stats["hit"] = !findings.empty();
+        stats["items"] = findings;
+        if (!assetId_.empty()) {
+            auto meta = AssetStore::instance().meta(assetId_);
+            if (meta.is_object()) stats["template"] = meta.value("name", assetId_);
+        }
+    }
+
 private:
     static ParamDef assetParam() {
         ParamDef d;
@@ -390,6 +952,15 @@ private:
     double scaleMin_ = 1.0, scaleMax_ = 1.0;
     int scaleSteps_ = 1;
     bool draw_ = true;
+    double angleMin_ = 0.0, angleMax_ = 0.0, angleStep_ = 1.0;
+    int pyramid_ = 1;
+    double maxOverlap_ = 30.0;
+    std::string searchMode_ = "all";
+    double roiX_ = 0.0, roiY_ = 0.0, roiW_ = 100.0, roiH_ = 100.0;
+    std::string sort_ = "score";
+    bool subpixel_ = false;
+    int timeoutMs_ = 0;
+    bool drawCenter_ = false, drawAngle_ = false, drawIndex_ = false;
 };
 
 } // namespace ops

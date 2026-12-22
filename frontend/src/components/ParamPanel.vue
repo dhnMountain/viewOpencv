@@ -421,7 +421,7 @@ const LABELS = {
   minDiffArea: '最小差异面积', diffOpenSize: '差异去噪核',
   edgePixels: '边缘像素', whitePixels: '白色像素', maxArea: '最大面积',
   levels: '金字塔层', timedOut: '超时', kpt1: '模板特征点', kpt2: '图像特征点',
-  threshold: '阈值', alpha: '系数', mean: '均值', std: '标准差',
+  threshold: '最小匹配分数', alpha: '系数', mean: '均值', std: '标准差',
   modelPoints: '模型点数', modelLoaded: '模型已加载', tplW: '模板宽', tplH: '模板高',
   points: '特征点数', saved: '已保存', storeKey: '模型编号',
   mmPerPixel: '像素尺寸 mm/px', minCoverage: '最小覆盖率',
